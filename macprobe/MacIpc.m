@@ -268,7 +268,13 @@ EX void Zxit(int code) { ended(code, __builtin_return_address(0), exit); }
 EX void Zexit(int code) { ended(code, __builtin_return_address(0), _exit); }
 // Steam's own way of starting a program: with flag 8 the command is an argument list.
 EX int ZreateSimpleProcess(char *const argv[], int flags, char *const env[], const char *folder) {
-    if (!(flags & 8) || !argv[0] || !strstr(argv[0], "Steam Helper")) { denied("start", flags & 8 ? argv[0] : (const char *)argv); return 0; }
+    if (!(flags & 8) || !argv[0] || !strstr(argv[0], "Steam Helper")) {
+        const char *line = flags & 8 ? NULL : (const char *)argv;
+        if (probe_log && line) probe_log("start (%x) in %s: %s", flags, folder ? folder : "-", line);
+        for (int i = 0; probe_log && !line && argv[i]; i++) probe_log("start (%x) in %s: argument %d: %s", flags, folder ? folder : "-", i, argv[i]);
+        for (int i = 0; probe_log && env && env[i]; i++) if (!strncmp(env[i], "STEAM_COMPAT", 12) || !strncmp(env[i], "SteamAppId", 10)) probe_log("start: with %s", env[i]);
+        return denied("start", "of a program") * 0;
+    }
     if (helper_start) helper_start(argv);
     return getpid();
 }

@@ -1,0 +1,34 @@
+"""Changes to Madeira's sources for our app and our iPhone SDK (16.5). Runs in the container; safe to run again."""
+import pathlib
+
+ROOT = pathlib.Path("/work/Madeira")
+MARK = "/* droiddeck */"
+
+
+def first(path, text):
+    f = ROOT / path
+    s = f.read_text()
+    if MARK not in s[:400]:
+        f.write_text(f"{MARK}\n{text}\n{s}")
+
+
+first("build/wineserver/fd_ios.c", "#include <sys/types.h>\n#include <sys/socket.h>\n#include <netinet/in.h>")
+first("build/ntdll-unix/server_ios.c", "#include <dispatch/dispatch.h>")
+# In the kernel's own headers, which only the Mac SDK has: sys/vnode.h, sys/conf.h, and sys/mman.h from iOS 18 on.
+first("wine/dlls/ntdll/unix/file.c", "#define VLNK 5\n#define D_TAPE 1\n#define D_DISK 2\n#define D_TTY 3")
+first("build/ntdll-unix/virtual_ios.c", "#include <sys/mman.h>\n#ifndef MADV_ZERO\n#define MADV_ZERO 11\n#endif")
+# Nettle's assembly is not detected when built here. Only the headers of this build are used; the app links the library in Madeira's repository.
+f = ROOT / "build/gnutls-ios/build.sh"
+f.write_text(f.read_text().replace("--enable-static --disable-shared --disable-documentation", "--enable-static --disable-shared --disable-assembler --disable-documentation"))
+# Server and client are one program here, and these four are in both.
+f = ROOT / "build/wineserver/build.sh"
+names = "supported_machines supported_machines_count native_machine server_start_time"
+s = f.read_text()
+if names not in s:
+    f.write_text(s.replace("COLLISIONS=(", "COLLISIONS=( " + names, 1))
+# Its files are in a folder of the app's data here, not in the app (Windows.m).
+f = ROOT / "build/ntdll-unix/loader_ios.c"
+s = f.read_text()
+if "windows_executable_path" not in s:
+    f.write_text(s.replace("_NSGetExecutablePath( exe_path,", "windows_executable_path( exe_path,"))
+    first("build/ntdll-unix/loader_ios.c", "#include <stdint.h>" + chr(10) + "extern int windows_executable_path( char *path, uint32_t *size );")

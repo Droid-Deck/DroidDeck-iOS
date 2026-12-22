@@ -1,0 +1,27 @@
+#!/bin/bash
+# Stands in for Apple's xcrun and the tools it finds (/opt/iphone/bin): answers the SDK questions and runs LLVM's tools for the iPhone.
+name=$(basename "$0") sdk=iphoneos
+if [ "$name" = xcrun ]; then
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --sdk|-sdk) sdk=$2; shift 2 ;;
+      --show-sdk-path|-show-sdk-path) [ $sdk = macosx ] && echo /this-computer || echo "$IPHONE_SDK"; exit ;;
+      --show-sdk-version|-show-sdk-version) sed -n 's/.*"Version" *: *"\([^"]*\)".*/\1/p' "$IPHONE_SDK/SDKSettings.json" | head -1; exit ;;
+      --find|-find|-f) echo "/opt/iphone/bin/$2"; exit ;;
+      *) break ;;
+    esac
+  done
+  name=$1; shift
+fi
+case $name in
+  clang|clang++)
+    if [[ " $* " == *" -isysroot /this-computer "* ]]; then  # a tool that runs during the build
+      args=(); for a in "$@"; do [ "$a" = -isysroot ] || [ "$a" = /this-computer ] || args+=("$a"); done
+      exec /usr/bin/$name-19 "${args[@]}"
+    fi
+    exec /usr/bin/$name-19 --target=arm64-apple-ios17.0 -isysroot "$IPHONE_SDK" -fuse-ld=lld -Qunused-arguments "$@" ;;
+  ar|ranlib|nm|strip|objcopy|lipo|otool) exec /usr/bin/llvm-$name-19 "$@" ;;
+  libtool) exec /usr/bin/llvm-libtool-darwin-19 "$@" ;;
+  install_name_tool) exec /usr/bin/llvm-install-name-tool-19 "$@" ;;
+  *) echo "xcrun: no $name here" >&2; exit 72 ;;
+esac

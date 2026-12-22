@@ -22,7 +22,8 @@
 !/macprobe/stand-ins-data.txt
 !/steamui-host/
 !/steamcfg/
-!/tool/
+!/wine/
+/wine/out/
 /edit1.py
 /ed.py
 /webhelper-orig.sh

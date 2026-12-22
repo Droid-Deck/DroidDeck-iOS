@@ -1,6 +1,7 @@
 // MacProbe: Valve's real steamui from the arm64 macOS client, running inside an iOS app.
 // Steam's Chromium helper is replaced by HtmlHost.mm (its message stream) and hosthtml.js (its pages, in WKWebView).
 #import <UIKit/UIKit.h>
+#include <sys/stat.h>
 #import <WebKit/WebKit.h>
 #import <Metal/Metal.h>
 #import "HtmlHost.h"
@@ -88,8 +89,19 @@ static void lay_out(void) {
     [fm createDirectoryAtPath:usual withIntermediateDirectories:YES attributes:nil error:nil];
     [fm removeItemAtPath:[usual stringByAppendingPathComponent:@"Steam"] error:nil];
     [fm createSymbolicLinkAtPath:[usual stringByAppendingPathComponent:@"Steam"] withDestinationPath:steam_dir error:nil];
+    // Steam Play, by Valve's own means: with this setting the client offers and uses compatibility tools as it does on Linux, among them ours.
+    NSString *tool = [steam_dir stringByAppendingPathComponent:@"compatibilitytools.d/ios-windows"];
+    [fm createDirectoryAtPath:tool withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *own = @{
+        [steam_dir stringByAppendingPathComponent:@"steam_dev.cfg"]: @"@sSteamCmdForcePlatformType linux\n",
+        [tool stringByAppendingPathComponent:@"compatibilitytool.vdf"]: @"\"compatibilitytools\"\n{\n\t\"compat_tools\"\n\t{\n\t\t\"ios-windows\"\n\t\t{\n"
+            "\t\t\t\"install_path\" \".\"\n\t\t\t\"display_name\" \"Windows games on iOS\"\n\t\t\t\"from_oslist\" \"windows\"\n\t\t\t\"to_oslist\" \"linux\"\n\t\t}\n\t}\n}\n",
+        [tool stringByAppendingPathComponent:@"toolmanifest.vdf"]: @"\"manifest\"\n{\n\t\"version\" \"2\"\n\t\"commandline\" \"/run %verb%\"\n}\n",
+        [tool stringByAppendingPathComponent:@"run"]: @"#!/bin/sh\n"};
+    for (NSString *path in own) [own[path] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    chmod([tool stringByAppendingPathComponent:@"run"].fileSystemRepresentation, 0755);
     chdir(steam_dir.fileSystemRepresentation);
-    setenv("HOME", home.fileSystemRepresentation, 1);
+    setenv("HOME",home.fileSystemRepresentation, 1);
     setenv("STEAM_BASE_FOLDER", steam_dir.fileSystemRepresentation, 1);
 }
 
@@ -146,9 +158,11 @@ static void tell_memory(void) {
     probe_log("memory: %llu MB in use, graphics %lu MB, by label%s", v.phys_footprint >> 20, (unsigned long)[MTLCreateSystemDefaultDevice() currentAllocatedSize] >> 20, line);
 }
 extern void leaks_start(void), sample_threads(void);
+extern bool game_test(void);
 extern void cef_host_show(UIView *in, NSString *steam), cef_host_fit(void), cef_host_start(void);
 static bool chromium;  // Documents/cef.txt: Valve's own Chromium draws the pages instead of WebKit
 static void run(void) {
+    if (game_test()) return;
     list_saved_login();
     if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();
     valve_folder = valve_choose([documents stringByAppendingPathComponent:@"valve"], steam_dir, ^(NSString *s) { say(s); });

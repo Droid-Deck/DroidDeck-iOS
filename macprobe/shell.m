@@ -1,7 +1,9 @@
-// The only part of the app that is signed. It lets dyld load unsigned files from memory, which works once JIT is unlocked, and starts the rest
-// of the app from Documents/dev/app.dylib, so a change there needs no signing: copy it over USB and start the app again (dev.sh).
+// The only part of the app that is signed. It lets dyld load unsigned files from memory, which works while a debugger that knows the requests
+// below is attached (jit_host.py), and starts the rest of the app from Documents/dev/app.dylib, so a change there needs no signing: copy it over
+// USB and start the app again (dev.sh).
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 #include <mach-o/dyld_images.h>
@@ -10,6 +12,7 @@
 #include <stdarg.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #define EX __attribute__((visibility("default")))
@@ -20,6 +23,37 @@ static void note(const char *fmt, ...) {
     va_list a; va_start(a, fmt); vfprintf(notes, fmt, a); va_end(a);
     fputc('\n', notes); fflush(notes);
 }
+
+// Code that is not signed. From iOS 26 on it runs only from pages that a debugger has written to, so the debugger is asked for each range.
+
+__attribute__((naked, noinline)) static void *ask(void *at, size_t n, const void *from, uint64_t what) {
+    __asm__("mov x16, x3");
+    __asm__("brk #0xf00d");
+    __asm__("ret");
+}
+enum { LEAVE, APPROVE, CHANGE };
+static bool has_debugger(void) {
+    struct kinfo_proc p = {0};
+    size_t n = sizeof p;
+    return !sysctl((int[]){CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()}, 4, &p, &n, NULL, 0) && p.kp_proc.p_flag & P_TRACED;
+}
+// Maps n bytes to run code from. writable is a second view of the same memory, the only one that can be written to; vm_deallocate it when done.
+EX void *shell_code(void *at, size_t n, bool fixed, void **writable) {
+    n = (n + vm_page_size - 1) & ~(vm_page_size - 1);
+    void *p = mmap(at, n, PROT_READ | PROT_EXEC, (fixed ? MAP_FIXED : 0) | MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) { note("no memory for %zu bytes of code at %p", n, at); return NULL; }
+    vm_address_t other = 0;
+    vm_prot_t now, most;
+    kern_return_t r = KERN_FAILURE;
+    if (ask(p, n, NULL, APPROVE) &&
+        !(r = vm_remap(mach_task_self(), &other, n, 0, VM_FLAGS_ANYWHERE, mach_task_self(), (vm_address_t)p, false, &now, &most, VM_INHERIT_NONE)) &&
+        !(r = vm_protect(mach_task_self(), other, n, false, VM_PROT_READ | VM_PROT_WRITE))) { *writable = (void *)other; return p; }
+    note("no permission for %zu bytes of code at %p (%d)", n, p, r);
+    if (other) vm_deallocate(mach_task_self(), other, n);
+    munmap(p, n);
+    return NULL;
+}
+EX void shell_leave_debugger(void) { if (has_debugger()) ask(NULL, 0, NULL, LEAVE); }
 
 // Files that dyld gets from memory
 
@@ -58,11 +92,16 @@ static void *my_mmap(void *at, size_t n, int prot, int flags, int fd, off_t from
                       (vm_address_t)v->data + from, true, &now, &most, VM_INHERIT_COPY) &&
             !mprotect((void *)to, n, prot)) return (void *)to;
     }
-    void *p = mmap(at, n, PROT_READ | PROT_WRITE, (flags & MAP_FIXED) | MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (p == MAP_FAILED) return p;
-    if ((size_t)from < v->size) memcpy(p, v->data + from, MIN(n, v->size - from));
-    if (prot & PROT_EXEC) sys_icache_invalidate(p, n);
-    if (mprotect(p, n, prot)) { note("no permission for %zu bytes at %p", n, p); munmap(p, n); return MAP_FAILED; }
+    void *p, *to;
+    if (prot & PROT_EXEC) { if (!(p = shell_code(at, n, flags & MAP_FIXED, &to))) { errno = EPERM; return MAP_FAILED; } }
+    else if ((to = p = mmap(at, n, PROT_READ | PROT_WRITE, (flags & MAP_FIXED) | MAP_PRIVATE | MAP_ANON, -1, 0)) == MAP_FAILED) return p;
+    if ((size_t)from < v->size) memcpy(to, v->data + from, MIN(n, v->size - from));
+    if (to == p) {
+        if (mprotect(p, n, prot)) { note("no permission for %zu bytes at %p", n, p); munmap(p, n); return MAP_FAILED; }
+        return p;
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)to, (n + vm_page_size - 1) & ~(vm_page_size - 1));
+    sys_icache_invalidate(p, n);
     return p;
 }
 static int my_fcntl(int fd, int what, void *with) {
@@ -75,16 +114,11 @@ static int my_fcntl(int fd, int what, void *with) {
 
 // dyld's own copies of two system calls are pointed at the functions above. No other thread runs yet.
 static bool redirect(uint32_t *at, void *to) {
-    vm_address_t base = (vm_address_t)at & ~(vm_page_size - 1);
-    vm_size_t size = (((vm_address_t)at + 16 + vm_page_size - 1) & ~(vm_page_size - 1)) - base;
-    kern_return_t a = vm_protect(mach_task_self(), base, size, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-    if (a) { note("dyld cannot be changed (%d)", a); return false; }
-    at[0] = 0x58000050; at[1] = 0xD61F0200;  // ldr x16, the address after the next instruction; br x16
-    memcpy(at + 2, &to, 8);
-    a = vm_protect(mach_task_self(), base, size, false, VM_PROT_READ | VM_PROT_EXECUTE);
-    if (a) note("dyld cannot run again (%d)", a);
-    sys_icache_invalidate(at, 16);
-    return !a;
+    struct { uint32_t code[2]; void *to; } jump = {{0x58000050, 0xD61F0200}, to};  // ldr x16, the address after the next instruction; br x16
+    bool done = ask(at, sizeof jump, &jump, CHANGE);
+    if (!done) note("dyld cannot be changed");
+    sys_icache_invalidate(at, sizeof jump);
+    return done;
 }
 static bool reach_dyld(void) {
     struct task_dyld_info info;
@@ -131,7 +165,7 @@ int main(int argc, char **argv) {
         uint32_t flags = 0;
         csops(getpid(), 0, &flags, sizeof flags);
         note("code flags %x", flags);
-        if (!(flags & 0x10000000)) problem = @"JIT isn't unlocked";
+        if (!has_debugger()) problem = @"JIT isn't unlocked";
         else if (access(app.fileSystemRepresentation, R_OK)) problem = @"The app's code hasn't been copied yet";
         else if (!reach_dyld()) problem = @"This iOS version needs an update of the app";
         else {
