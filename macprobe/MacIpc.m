@@ -1,0 +1,453 @@
+// In-process versions of the system calls iOS denies to apps (System V semaphores end the app with SIGSYS).
+// macport.py renames the imports: the first letter becomes Z, so the system's own versions are never picked.
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
+#include <sys/param.h>
+#include <errno.h>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <netinet/in.h>
+#include <semaphore.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/sem.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#define EX __attribute__((visibility("default")))
+extern void probe_log(const char *fmt, ...) __attribute__((weak_import));
+static int denied(const char *what, const char *detail) {
+    if (probe_log) probe_log("denied: %s %s", what, detail ? detail : "");
+    errno = EPERM;
+    return -1;
+}
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+
+#define SETS 8192
+#define PER_SET 25
+typedef struct { int used, n; key_t key; unsigned short seq, val[PER_SET]; pid_t pid[PER_SET]; time_t otime, ctime; int mode; } Set;
+static Set sets[SETS];
+static Set *find(int id) {
+    int i = id & 0xFFFF;
+    return id >= 0 && i < SETS && sets[i].used && sets[i].seq == (id >> 16) ? &sets[i] : NULL;
+}
+
+EX int Zemget(key_t key, int n, int flags) {
+    int id = -1, slot = -1;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < SETS; i++) {
+        if (!sets[i].used) { if (slot < 0) slot = i; continue; }
+        if (key == IPC_PRIVATE || sets[i].key != key) continue;
+        if ((flags & IPC_CREAT) && (flags & IPC_EXCL)) errno = EEXIST;
+        else if (n > sets[i].n) errno = EINVAL;
+        else id = sets[i].seq << 16 | i;
+        goto out;
+    }
+    if (key != IPC_PRIVATE && !(flags & IPC_CREAT)) errno = ENOENT;
+    else if (n < 1 || n > PER_SET) errno = EINVAL;
+    else if (slot < 0) errno = ENOSPC;
+    else {
+        unsigned short seq = (sets[slot].seq + 1) & 0x7FFF;
+        sets[slot] = (Set){.used = 1, .n = n, .key = key, .seq = seq, .ctime = time(NULL), .mode = flags & 0777};
+        id = seq << 16 | slot;
+    }
+out:
+    pthread_mutex_unlock(&lock);
+    return id;
+}
+
+EX int Zemctl(int id, int num, int cmd, ...) {
+    union semun arg = {0};
+    va_list a; va_start(a, cmd);
+    if (cmd == IPC_SET || cmd == IPC_STAT || cmd == GETALL || cmd == SETALL || cmd == SETVAL) arg = va_arg(a, union semun);
+    va_end(a);
+    int r = 0;
+    pthread_mutex_lock(&lock);
+    Set *s = find(id);
+    if (!s || ((cmd == GETVAL || cmd == SETVAL || cmd == GETPID) && (num < 0 || num >= s->n))) { errno = EINVAL; r = -1; }
+    else switch (cmd) {
+        case IPC_RMID: s->used = 0; pthread_cond_broadcast(&changed); break;
+        case IPC_SET: s->mode = arg.buf->sem_perm.mode & 0777; s->ctime = time(NULL); break;
+        case IPC_STAT:
+            memset(arg.buf, 0, sizeof *arg.buf);
+            arg.buf->sem_perm.uid = arg.buf->sem_perm.cuid = getuid();
+            arg.buf->sem_perm.gid = arg.buf->sem_perm.cgid = getgid();
+            arg.buf->sem_perm.mode = s->mode;
+            arg.buf->sem_nsems = s->n; arg.buf->sem_otime = s->otime; arg.buf->sem_ctime = s->ctime;
+            break;
+        case GETVAL: r = s->val[num]; break;
+        case GETPID: r = s->pid[num]; break;
+        case GETNCNT: case GETZCNT: break;
+        case GETALL: memcpy(arg.array, s->val, s->n * sizeof *s->val); break;
+        case SETVAL: s->val[num] = arg.val; s->ctime = time(NULL); pthread_cond_broadcast(&changed); break;
+        case SETALL: memcpy(s->val, arg.array, s->n * sizeof *s->val); s->ctime = time(NULL); pthread_cond_broadcast(&changed); break;
+        default: errno = EINVAL; r = -1;
+    }
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+
+EX int Zemop(int id, struct sembuf *ops, size_t count) {
+    int r = 0;
+    pthread_mutex_lock(&lock);
+    if (!find(id)) { errno = EINVAL; r = -1; }
+    while (!r) {
+        Set *s = find(id);
+        if (!s) { errno = EIDRM; r = -1; break; }
+        unsigned short v[PER_SET]; memcpy(v, s->val, sizeof v);
+        size_t i = 0;
+        for (; i < count; i++) {
+            if (ops[i].sem_num >= s->n) { errno = EFBIG; r = -1; break; }
+            unsigned short *p = &v[ops[i].sem_num];
+            int op = ops[i].sem_op;
+            if (op == 0 ? *p != 0 : *p + op < 0) break;
+            *p += op;
+        }
+        if (r) break;
+        if (i == count) {
+            memcpy(s->val, v, sizeof v); s->otime = time(NULL);
+            for (i = 0; i < count; i++) s->pid[ops[i].sem_num] = getpid();
+            pthread_cond_broadcast(&changed);
+            break;
+        }
+        if (ops[i].sem_flg & IPC_NOWAIT) { errno = EAGAIN; r = -1; break; }
+        pthread_cond_wait(&changed, &lock);
+    }
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+
+typedef struct Named { struct Named *next; char name[256]; unsigned value; int linked; } Named;
+static Named *named;
+EX sem_t *Zem_open(const char *name, int flags, ...) {
+    va_list a; va_start(a, flags);
+    unsigned value = 0;
+    if (flags & O_CREAT) { (void)va_arg(a, int); value = va_arg(a, unsigned); }
+    va_end(a);
+    pthread_mutex_lock(&lock);
+    Named *n = named;
+    while (n && !(n->linked && !strcmp(n->name, name))) n = n->next;
+    if (n && (flags & O_CREAT) && (flags & O_EXCL)) { errno = EEXIST; n = NULL; }
+    else if (!n && !(flags & O_CREAT)) errno = ENOENT;
+    else if (!n) {
+        n = calloc(1, sizeof *n);
+        strlcpy(n->name, name, sizeof n->name);
+        n->value = value; n->linked = 1; n->next = named; named = n;
+    }
+    pthread_mutex_unlock(&lock);
+    return n ? (sem_t *)n : SEM_FAILED;
+}
+EX int Zem_close(sem_t *s) { return 0; }
+EX int Zem_unlink(const char *name) {
+    int r = -1;
+    pthread_mutex_lock(&lock);
+    for (Named *n = named; n; n = n->next) if (n->linked && !strcmp(n->name, name)) { n->linked = 0; r = 0; }
+    pthread_mutex_unlock(&lock);
+    if (r) errno = ENOENT;
+    return r;
+}
+EX int Zem_post(sem_t *s) {
+    pthread_mutex_lock(&lock);
+    ((Named *)s)->value++; pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+EX int Zem_wait(sem_t *s) {
+    pthread_mutex_lock(&lock);
+    while (!((Named *)s)->value) pthread_cond_wait(&changed, &lock);
+    ((Named *)s)->value--;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+EX int Zem_trywait(sem_t *s) {
+    int r = 0;
+    pthread_mutex_lock(&lock);
+    if (((Named *)s)->value) ((Named *)s)->value--;
+    else { errno = EAGAIN; r = -1; }
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+
+// Shared memory as files in a folder of this run, so nothing stale is found after a restart.
+static void shm_path(const char *name, char *out) {
+    static char dir[PATH_MAX];
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    extern void shm_dir(void);
+    pthread_once(&once, shm_dir);
+    snprintf(dir, sizeof dir, "%s/shm.%d", getenv("TMPDIR") ?: "/tmp", getpid());
+    int n = snprintf(out, PATH_MAX, "%s/", dir);
+    for (; *name && n < PATH_MAX - 1; name++) out[n++] = *name == '/' ? '_' : *name;
+    out[n] = 0;
+}
+void shm_dir(void) {
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/shm.%d", getenv("TMPDIR") ?: "/tmp", getpid());
+    mkdir(dir, 0700);
+}
+EX int Zhm_open(const char *name, int flags, ...) {
+    char p[PATH_MAX]; shm_path(name, p);
+    return open(p, flags, 0600);
+}
+EX int Zhm_unlink(const char *name) { char p[PATH_MAX]; shm_path(name, p); return unlink(p); }
+
+// Steam starts its web helper as a process; HtmlHost.mm plays that part inside this one, so the start "succeeds".
+// Any other start is refused, or Steam waits ten seconds for its answer.
+EX pid_t Zork(void) {
+    void *at[24];
+    Dl_info i;
+    for (int n = backtrace(at, 24); n-- > 0;)
+        if (dladdr(at[n], &i) && i.dli_fname && strstr(i.dli_fname, "/chromehtml.dylib")) return getpid();
+    return denied("fork", NULL);
+}
+// Steam loads its libraries by several paths; all of them are this app's own copy.
+EX void *Zlopen(const char *path, int mode) {
+    static void *(*original)(const char *, int);
+    static char folder[PATH_MAX];
+    if (!original) {
+        Dl_info i;
+        original = (void *(*)(const char *, int))dlsym(RTLD_DEFAULT, "dlopen");
+        if (dladdr((void *)Zlopen, &i)) strlcpy(folder, i.dli_fname, sizeof folder);
+        char *end = strrchr(folder, '/');
+        if (end) *end = 0;
+    }
+    if (!path) return original(path, mode);
+    const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    char own[PATH_MAX];
+    // SdlShim.m answers for SDL.
+    const char *(*valve_ready)(const char *) = (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "valve_ready"), *ready = valve_ready ? valve_ready(base) : NULL;
+    if (ready) strlcpy(own, ready, sizeof own);
+    else snprintf(own, sizeof own, "%s/%s", folder, !strncmp(base, "libSDL3.", 8) ? "libMacShim.dylib" : base);
+    void *h = original(access(own, F_OK) ? path : own, mode);
+    if (probe_log) probe_log("dlopen %s%s%s", path, h ? "" : ": ", h ? "" : dlerror());
+    return h;
+}
+// Valve's web helper is a program of its own on a Mac; here it is a library running on a thread (CefHost.m sets these).
+EX const char *helper_path;
+EX void (*helper_start)(char *const argv[]);
+EX void *(*helper_symbol)(const char *name, void *found);
+static bool in_helper(const void *at) {
+    Dl_info i;
+    if (!dladdr(at, &i) || !i.dli_fname) return false;
+    return strstr(i.dli_fname, "/MacOS/Steam Helper") || strstr(i.dli_fname, "/Chromium Embedded Framework") || strstr(i.dli_fname, "/MacOS/libtier0_s.dylib");
+}
+static intptr_t answer_zero(void) { return 0; }
+// Stands in for a Mac function that neither the phone nor this library has, such as one a newer Steam starts to use.
+EX intptr_t Zabsorb(void) { return 0; }
+EX void *Zlsym(void *lib, const char *name) {
+    if (lib == RTLD_NEXT || lib == RTLD_SELF) lib = RTLD_DEFAULT;
+    void *f = dlsym(lib, name);
+    if (!f && in_helper(__builtin_return_address(0)) && (!strncmp(name, "SDL_", 4) || !strncmp(name, "IMG_", 4))) {
+        if (probe_log) probe_log("helper: no %s", name);
+        f = (void *)answer_zero;
+    }
+    return helper_symbol && in_helper(__builtin_return_address(0)) ? helper_symbol(name, f) : f;
+}
+// The helper may end; the app must not.
+static void ended(int code, void *from, void (*really)(int)) {
+    if (probe_log) probe_log("exit(%d) called from %s", code, in_helper(from) ? "the web helper" : "Steam");
+    if (in_helper(from)) {
+        void *at[40];
+        int n = backtrace(at, 40);
+        backtrace_symbols_fd(at, n, 2);
+        for (;;) pause();
+    }
+    really(code);
+}
+EX void Zxit(int code) { ended(code, __builtin_return_address(0), exit); }
+EX void Zexit(int code) { ended(code, __builtin_return_address(0), _exit); }
+// Steam's own way of starting a program: with flag 8 the command is an argument list.
+EX int ZreateSimpleProcess(char *const argv[], int flags, char *const env[], const char *folder) {
+    if (!(flags & 8) || !argv[0] || !strstr(argv[0], "Steam Helper")) { denied("start", flags & 8 ? argv[0] : (const char *)argv); return 0; }
+    if (helper_start) helper_start(argv);
+    return getpid();
+}
+// On a Mac Steam's program, libraries and files share one folder; here the files are in the app's data (STEAM_BASE_FOLDER).
+EX int ZNSGetExecutablePath(char *out, uint32_t *size) {
+    if (helper_path && in_helper(__builtin_return_address(0))) {
+        if (*size < strlen(helper_path) + 1) { *size = (uint32_t)strlen(helper_path) + 1; return -1; }
+        strlcpy(out, helper_path, *size);
+        return 0;
+    }
+    int n = snprintf(NULL, 0, "%s/steam_osx", getenv("STEAM_BASE_FOLDER"));
+    if (*size < n + 1) { *size = n + 1; return -1; }
+    snprintf(out, *size, "%s/steam_osx", getenv("STEAM_BASE_FOLDER"));
+    return 0;
+}
+EX int Zladdr(const void *at, Dl_info *i) {
+    static __thread char path[PATH_MAX];
+    int r = dladdr(at, i);
+    const char *f = r ? i->dli_fname : NULL;  // Steam finds its folder through its libraries, which are kept as packaged
+    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/Documents/dev/"))) {
+        snprintf(path, sizeof path, "%s/%s", getenv("STEAM_BASE_FOLDER"), strrchr(f, '/') + 1);
+        i->dli_fname = path;
+    }
+    return r;
+}
+// Address space. An app gets 63 GB of it; Chromium reserves two pools of 16 GB, and each of its script engines three tables of 512 MB, of which
+// only the start is ever used. When nothing else is free, tables go to the end of a pool: the pool would need 4 GB of real memory, more than an
+// app may use, to get there. What is given back there stays reserved, so that nothing else lands inside a pool.
+#define GB ((size_t)1 << 30)
+enum { TABLE = 513 << 20, TABLES = 23 };
+static struct { uintptr_t from; int count; bool lent[TABLES]; } pools[2];
+static int pool_count;
+static struct { uintptr_t at; size_t size; } oversize;  // a reservation larger than a pool, of which the aligned part is kept
+static pthread_mutex_t lending = PTHREAD_MUTEX_INITIALIZER;
+
+static void *lend(void) {
+    void *p = MAP_FAILED;
+    pthread_mutex_lock(&lending);
+    for (int k = 0; k < pool_count; k++) for (int i = 0; i < pools[k].count && p == MAP_FAILED; i++)
+        if (!pools[k].lent[i]) { pools[k].lent[i] = true; p = (void *)(pools[k].from + (size_t)i * TABLE); }
+    pthread_mutex_unlock(&lending);
+    return p;
+}
+EX int Zunmap(void *at, size_t size) {
+    uintptr_t p = (uintptr_t)at;
+    if (p == oversize.at && size < oversize.size && pool_count < 2) {
+        uintptr_t start = (p + size + 16 * GB - 1) / (16 * GB) * (16 * GB), end = MIN(start + 16 * GB, oversize.at + oversize.size);
+        if (end > start + 5 * GB) {
+            pools[pool_count].from = start + 4 * GB;
+            pools[pool_count].count = (int)MIN((end - start - 4 * GB) / TABLE, TABLES);
+            pool_count++;
+        }
+        oversize.at = 0;
+    }
+    for (int k = 0; k < pool_count; k++) {
+        if (p < pools[k].from || p >= pools[k].from + (size_t)pools[k].count * TABLE) continue;
+        if (mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED) return -1;
+        if (size >= GB / 2) { pthread_mutex_lock(&lending); pools[k].lent[(p - pools[k].from) / TABLE] = false; pthread_mutex_unlock(&lending); }
+        return 0;
+    }
+    return munmap(at, size);
+}
+EX void *Zmap(void *at, size_t size, int prot, int flags, int fd, off_t offset) {
+    bool reserve = prot == PROT_NONE && flags & MAP_ANON && !(flags & (MAP_FIXED | MAP_JIT));
+    // The second pool needs 32 GB to cut an aligned 16 GB from. Only 31 GB are left, and the pool never reaches the missing end.
+    const uintptr_t place = 32 * GB, top = 63 * GB;
+    if (size == 32 * GB && reserve) {
+        void *p = mmap((void *)place, top - place, prot, flags, fd, offset);
+        if (p == (void *)place) { oversize.at = place; oversize.size = top - place; return p; }
+        if (p != MAP_FAILED) munmap(p, top - place);
+    }
+    void *p = mmap(at, size, prot, flags, fd, offset);
+    if (p != MAP_FAILED && reserve && size > 16 * GB) { oversize.at = (uintptr_t)p; oversize.size = size; }
+    if (p == MAP_FAILED && reserve && size >= GB / 2 && size <= TABLE) p = lend();
+    if (p == MAP_FAILED && probe_log) { int e = errno; probe_log("memory: %zu MB refused (protection %x, flags %x): %d", size >> 20, prot, flags, e); errno = e; }
+    return p;
+}
+EX int Zystem(const char *c) { return c ? denied("system", c) : 0; }
+// Steam asks lsof who holds a local port before it trusts a connection. The answer comes from this process's own sockets:
+// itself, or nobody when any connection on the port has its other end outside the app.
+static int port_of(int fd, int (*name)(int, struct sockaddr *, socklen_t *)) {
+    struct sockaddr_storage a; socklen_t n = sizeof a;
+    if (name(fd, (struct sockaddr *)&a, &n)) return 0;
+    if (a.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&a)->sin_port);
+    return a.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6 *)&a)->sin6_port) : 0;
+}
+static bool only_we_use(int port) {
+    int own[1024], peer[1024], n = 0, found = 0;
+    for (int fd = 0; fd < getdtablesize() && fd < 4096 && n < 1024; fd++) {
+        int p = port_of(fd, getpeername);
+        if (p) { own[n] = port_of(fd, getsockname); peer[n++] = p; }
+    }
+    for (int i = 0; i < n; i++) {
+        if (own[i] != port) continue;
+        bool ours = false;
+        for (int j = 0; j < n; j++) ours |= own[j] == peer[i] && peer[j] == port;
+        if (!ours) return false;
+        found++;
+    }
+    return found > 0;
+}
+EX FILE *Zopen(const char *c, const char *m) {
+    int port;
+    if (sscanf(c, "/usr/sbin/lsof -F up -i TCP@127.0.0.1:%d", &port) == 1) {
+        static __thread char answer[64];
+        snprintf(answer, sizeof answer, "p%d\nu%d\n", getpid(), getuid());
+        bool ok = only_we_use(port);
+        if (probe_log) probe_log("port %d is used by %s", port, ok ? "this app only" : "someone else");
+        return ok ? fmemopen(answer, strlen(answer), "r") : NULL;
+    }
+    denied("popen", c);
+    return NULL;
+}
+EX int Zclose(FILE *f) { return fclose(f); }
+EX int Zxecv(const char *p, char *const v[]) { return denied("execv", p); }
+EX int Zxecvp(const char *p, char *const v[]) { return denied("execvp", p); }
+EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, char *const v[], char *const e[]) {
+    if (strstr(p, "Steam Helper")) { if (pid) *pid = getpid(); return 0; }
+    denied("posix_spawn", p);
+    return EPERM;
+}
+// A socket's path holds 104 characters and iOS app folders have long names, so socket files get a short name in the temporary folder.
+static const struct sockaddr *shorter(const struct sockaddr *a, socklen_t *n, struct sockaddr_un *room) {
+    if (!a || a->sa_family != AF_UNIX) return a;
+    const char *path = ((const struct sockaddr_un *)a)->sun_path;
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 104 && path[i]; i++) h = (h ^ (uint8_t)path[i]) * 16777619u;
+    memset(room, 0, sizeof *room);
+    room->sun_family = AF_UNIX;
+    const char *tmp = getenv("TMPDIR") ?: "/tmp";
+    snprintf(room->sun_path, sizeof room->sun_path, "%s%ss%08x", tmp, tmp[strlen(tmp) - 1] == '/' ? "" : "/", h);
+    *n = sizeof *room;
+    return (const struct sockaddr *)room;
+}
+EX int Zind(int fd, const struct sockaddr *a, socklen_t n) {
+    struct sockaddr_un room;
+    const struct sockaddr *b = shorter(a, &n, &room);
+    if (b != a) unlink(room.sun_path);
+    int r = bind(fd, b, n);
+    if (b != a && probe_log) probe_log("socket %s: %s", room.sun_path, r ? strerror(errno) : "listening");
+    return r;
+}
+EX int Zonnect(int fd, const struct sockaddr *a, socklen_t n) {
+    struct sockaddr_un room;
+    const struct sockaddr *b = shorter(a, &n, &room);
+    return connect(fd, b, n);
+}
+// iOS tells apps nothing about sleep through IOKit, and Chromium adds the missing source to its run loop.
+extern CFRunLoopSourceRef IONotificationPortGetRunLoopSource(void *port);
+static void nothing(void *info) {}
+EX CFRunLoopSourceRef ZONotificationPortGetRunLoopSource(void *port) {
+    if (port) return IONotificationPortGetRunLoopSource(port);
+    static CFRunLoopSourceRef quiet;
+    if (!quiet) quiet = CFRunLoopSourceCreate(NULL, 0, &(CFRunLoopSourceContext){.perform = nothing});
+    return quiet;
+}
+// Chromium makes its own allocator the whole process's. On a Mac that process is only the web helper; here it includes Steam and
+// iOS, whose memory from before the change it cannot free. So the system's allocator stays, and Chromium sees the list it expects.
+#include <malloc/malloc.h>
+static malloc_zone_t *chromium_zone;
+EX void Zalloc_zone_register(malloc_zone_t *z) { if (!chromium_zone) chromium_zone = z; }
+EX void Zalloc_zone_unregister(malloc_zone_t *z) {}
+EX kern_return_t Zalloc_get_all_zones(task_t task, memory_reader_t reader, vm_address_t **zones, unsigned *count) {
+    kern_return_t r = malloc_get_all_zones(task, reader, zones, count);
+    static vm_address_t list[256];
+    if (r || !chromium_zone) return r;
+    unsigned n = *count < 255 ? *count : 255;
+    list[0] = (vm_address_t)chromium_zone;
+    memcpy(list + 1, *zones, n * sizeof *list);
+    *zones = list; *count = n + 1;
+    return r;
+}
+// The Mac's audio device functions exist inside iOS, but using them starts an audio server in the app, and iOS ends the app for it.
+#define NO_AUDIO_DEVICES(name) EX int32_t name(void) { return 0x77686F3F; }  // 'who?': unknown property
+EX uint8_t ZudioObjectHasProperty(void) { return 0; }
+NO_AUDIO_DEVICES(ZudioObjectGetPropertyData) NO_AUDIO_DEVICES(ZudioObjectGetPropertyDataSize) NO_AUDIO_DEVICES(ZudioObjectSetPropertyData)
+NO_AUDIO_DEVICES(ZudioObjectIsPropertySettable) NO_AUDIO_DEVICES(ZudioObjectAddPropertyListener)
+NO_AUDIO_DEVICES(ZudioObjectRemovePropertyListener) NO_AUDIO_DEVICES(ZudioObjectAddPropertyListenerBlock)
+NO_AUDIO_DEVICES(ZudioObjectRemovePropertyListenerBlock) NO_AUDIO_DEVICES(ZudioDeviceCreateIOProcID) NO_AUDIO_DEVICES(ZudioDeviceDestroyIOProcID)
+NO_AUDIO_DEVICES(ZudioDeviceStart) NO_AUDIO_DEVICES(ZudioDeviceStop) NO_AUDIO_DEVICES(ZudioHardwareCreateAggregateDevice)
+NO_AUDIO_DEVICES(ZudioHardwareAddPropertyListener) NO_AUDIO_DEVICES(ZudioHardwareRemovePropertyListener)
+NO_AUDIO_DEVICES(ZudioHardwareDestroyAggregateDevice) NO_AUDIO_DEVICES(ZudioDeviceDuck)
