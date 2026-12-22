@@ -52,7 +52,7 @@ llvm()   {  # build/llvm-ios/build.sh, with the iPhone's compiler for the second
   ninja -C $T/llvm-ios-build -j $J $(ninja -C $T/llvm-ios-build -t targets all | grep -o '^lib/libLLVM[A-Za-z0-9_]*\.a' | sort -u) >> llvm.log 2>&1 || { tail -15 llvm.log; return 1; }
   ls $T/llvm-ios-build/lib/libLLVM*.a | wc -l
 }
-dxmt()   { python3 /ours/shaders.py && MADEIRA_ALLOW_NO_D3D12=1 bash build/dxmt-ios/build.sh; }
+dxmt()   { python3 /ours/shaders.py && cp /ours/include/format build/dxmt-ios/shader-headers/ && MADEIRA_ALLOW_NO_D3D12=1 bash build/dxmt-ios/build.sh; }
 
 . /ours/link.sh
 for step in "$@"; do echo "=== $step"; $step; done

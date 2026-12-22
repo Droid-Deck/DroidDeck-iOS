@@ -1,0 +1,22 @@
+// std::format, which the C++ library of our iPhone SDK does not have yet. DXMT only uses it with plain {}.
+#pragma once
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+namespace std {
+template <class T> string droiddeck_text(const T &v) {
+    if constexpr (is_same_v<T, bool>) return v ? "true" : "false";
+    else if constexpr (is_arithmetic_v<T>) return to_string(v);
+    else return string(v);
+}
+template <class... A> string format(string_view pattern, const A &...a) {
+    string values[sizeof...(A) + 1] = {droiddeck_text(a)...}, out;
+    size_t n = 0, at;
+    while ((at = pattern.find("{}")) != string_view::npos && n < sizeof...(A)) {
+        out.append(pattern.substr(0, at)).append(values[n++]);
+        pattern.remove_prefix(at + 2);
+    }
+    return out.append(pattern);
+}
+}

@@ -32,3 +32,29 @@ s = f.read_text()
 if "windows_executable_path" not in s:
     f.write_text(s.replace("_NSGetExecutablePath( exe_path,", "windows_executable_path( exe_path,"))
     first("build/ntdll-unix/loader_ios.c", "#include <stdint.h>" + chr(10) + "extern int windows_executable_path( char *path, uint32_t *size );")
+# Metal calls that the phone has and our SDK does not (include/newer-metal.h, include/format).
+def swap(path, pairs):
+    f = ROOT / path
+    s = f.read_text()
+    for old, new in pairs:
+        if new not in s:
+            assert old in s, (path, old)
+            s = s.replace(old, new)
+    f.write_text(s)
+
+
+NEWER = '#include "/ours/include/newer-metal.h"'
+METAL = "dxmt/src/winemetal/unix/winemetal_unix.c"
+swap(METAL, [
+    ("(obj_handle_t)MTLCopyAllDevices()", "(obj_handle_t)[[NSArray alloc] initWithObjects:MTLCreateSystemDefaultDevice(), nil]"),
+    ("[(id<MTLDevice>)params->handle recommendedMaxWorkingSetSize]", "[(id<NewerMTLDevice>)params->handle recommendedMaxWorkingSetSize]"),
+    ("![MTLFXFrameInterpolatorDescriptor supportsDevice", "![NSClassFromString(@" + chr(34) + "MTLFXFrameInterpolatorDescriptor" + chr(34) + ") supportsDevice"),
+    ("[[MTLFXFrameInterpolatorDescriptor alloc]", "[[NSClassFromString(@" + chr(34) + "MTLFXFrameInterpolatorDescriptor" + chr(34) + ") alloc]"),
+])
+first(METAL, NEWER)
+first("madeira-d3d12/tests/native/msc_canary.mm", NEWER)
+swap(METAL, [("[[MTLResidencySetDescriptor alloc]", "[[NSClassFromString(@" + chr(34) + "MTLResidencySetDescriptor" + chr(34) + ") alloc]")])
+first("dxmt/src/airconv/dxbc_instructions.hpp", "#include <string>")
+# Our library is loaded without sharing its names with the rest of the app, so it has to look in itself.
+swap(METAL, [("dlsym(RTLD_DEFAULT", "dlsym(RTLD_SELF")])
+swap("build/ntdll-unix/signal_arm64_ios.c", [("dlsym( RTLD_DEFAULT, " + chr(34) + "madeira_get_present_count", "dlsym( RTLD_SELF, " + chr(34) + "madeira_get_present_count")])

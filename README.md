@@ -12,9 +12,9 @@ phone, checked against Valve's hashes, and never changed on disk. Nothing of Val
   a page is not used again. Checked with a real update, 1797451042 to 1797911173.
 - Steam Play: `steam_dev.cfg` with Valve's own `@sSteamCmdForcePlatformType linux` turns on compatibility tools. No code is patched.
 
-- Windows programs: an x86-64 console program runs to its end inside the app, through Wine (ARM64EC) and FEX.
+- Windows programs: x86-64 Direct3D 11 programs run inside the app and draw on the iPhone's GPU, through Wine (ARM64EC), FEX and DXMT.
 
-Not yet: Direct3D (DXMT is being built), and starting a game from Steam. iOS apps cannot start other programs, so everything runs inside the app.
+Not yet: starting a game from Steam. iOS apps cannot start other programs, so everything runs inside the app.
 
 ## How it works
 
@@ -27,7 +27,7 @@ Not yet: Direct3D (DXMT is being built), and starting a game from Steam. iOS app
 | Mac-only functions and classes that iOS lacks | `macprobe/Mac*.m`, `Sdl*.m`, `genstubs.py` |
 | Chromium's pages on screen, touch and windows | `macprobe/CefHost.m` |
 | Chromium's Mac graphics library on the iPhone's GPU | `macprobe/MetalFix.m` |
-| Starts Windows programs | `macprobe/Games.m`, `wine/Windows.m` |
+| Starts Windows programs | `macprobe/Games.m`, `wine/Windows.m`, `wine/GameWindow.m` |
 | Builds Wine for the iPhone, without a Mac | `wine/` |
 
 From iOS 26 on, code that is not signed runs only from memory that a debugger has approved. `jit_host.py` on the PC starts the app with the phone's

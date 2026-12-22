@@ -8,7 +8,7 @@
 extern int wineserver_start(const char *prefix), wineserver_is_running(void), wineserver_ready;
 extern int wine_process_start(const char *prefix), wine_process_is_running(void), wine_process_exit_code(void);
 extern void wine_set_ui_log_callback(void (*f)(const char *));
-extern void winios_set_compositor_frame(double x, double y, double w, double h);
+extern void game_window_show(void), game_window_hide(void);
 
 static void (*note)(const char *fmt, ...);
 static NSString *folder;
@@ -54,9 +54,9 @@ static bool code_pool(size_t size) {
 }
 
 // files: folder with arm64ec-windows, aarch64-windows, nls and prefix-template.tar.gz. prefix: the game's Windows folder (Steam's compatdata/<id>/pfx).
-// program: a Windows path. Returns at once; windows_running tells when it is over.
+// program: a Windows path. Returns at once; over is called with the exit code when the program and what it started have ended.
 __attribute__((visibility("default"))) bool windows_start(const char *files, const char *prefix, const char *program, const char *arguments, const char *start_in,
-                                                          void (*log)(const char *, ...)) {
+                                                          void (*log)(const char *, ...), void (*over)(int code)) {
     note = log;
     folder = @(files);
     wine_set_ui_log_callback(from_wine);
@@ -70,20 +70,24 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     void (*leave)(void) = dlsym(RTLD_DEFAULT, "shell_leave_debugger");
     if (leave) leave();
     char *place = strdup(prefix);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        CGSize s = UIScreen.mainScreen.bounds.size;
-        winios_set_compositor_frame(0, 0, MAX(s.width, s.height), MIN(s.width, s.height));
-    });
+    if (!getenv("MADEIRA_SCREEN_W")) { setenv("MADEIRA_SCREEN_W", "1280", 1); setenv("MADEIRA_SCREEN_H", "720", 1); }
+    dispatch_async(dispatch_get_main_queue(), ^{ game_window_show(); });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int bad = wineserver_start(place);
         for (int i = 0; !bad && i < 500 && !__atomic_load_n(&wineserver_ready, __ATOMIC_ACQUIRE); i++) usleep(20000);
-        if (bad || !wineserver_ready) { note("windows: the server did not start (%d)", bad); return; }
-        bad = wine_process_start(place);
+        if (bad || !wineserver_ready) note("windows: the server did not start (%d)", bad = bad ? bad : -1);
+        else bad = wine_process_start(place);
         note("windows: %s in %s: %s", getenv("MADEIRA_EXE"), place, bad ? "did not start" : "started");
+        while (!bad && wine_process_is_running()) usleep(100000);
+        int code = bad ? bad : wine_process_exit_code();
+        note("windows: ended with %d", code);
+        dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
+        free(place);
+        if (over) over(code);
     });
     return true;
 }
-__attribute__((visibility("default"))) bool windows_running(int *code) {
-    if (code) *code = wine_process_exit_code();
-    return wine_process_is_running();
+// What @available becomes; Apple's compiler brings it, the one that builds this does not.
+int32_t __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t patch) {
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){major, minor, patch}];
 }

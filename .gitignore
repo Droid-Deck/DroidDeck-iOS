@@ -1,6 +1,7 @@
 # Only our own source goes in. Valve's files, logs, keys, device data and downloads stay out, so everything is ignored unless named here.
 /*
 !/.gitignore
+!/.gitattributes
 !/LICENSE
 !/README.md
 !/docs/

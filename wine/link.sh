@@ -4,20 +4,20 @@ link() {
   local F=(-arch arm64 -miphoneos-version-min=17.0 -O2 -fobjc-arc -fblocks -Wno-everything -DmainBundle=windowsBundle
            -I$A -I$A/Winios -Ibuild -I$W/include -I$W/build-macos/include)
   local dx=(); if [ -f $A/libdxmt_combined.a ]; then dx=($A/libdxmt_combined.a); else F+=(-DNO_DXMT); fi
-  mkdir -p $O; rm -f $O/bad $O/Windows.m.o
+  mkdir -p $O; rm -f $O/bad $O/{Windows,GameWindow}.m.o
   for f in $A/{WineProcessBridge,WineServerBridge,IOSDisplayShim,PadOutput,PhonePointer}.m $A/{JITAllocator,PrefixExtractor,wine_stubs}.c \
-           $A/Winios/*.m $A/Winios/*.c /ours/Windows.m; do
-    n=$(basename $f); x=(); case $f in */Windows.m) x=(-UmainBundle) ;; *.c) x=(-fno-objc-arc) ;; esac
+           $A/Winios/*.m $A/Winios/*.c /ours/*.m; do
+    n=$(basename $f); x=(); case $f in /ours/*) x=(-UmainBundle) ;; *.c) x=(-fno-objc-arc) ;; esac
     [ $O/$n.o -nt $f ] && continue
     { xcrun clang "${F[@]}" "${x[@]}" -c $f -o $O/$n.o 2> $O/$n.err || { rm -f $O/$n.o; echo "$n:"; grep -m6 error $O/$n.err; touch $O/bad; }; } &
     [ $(jobs -r | wc -l) -lt $J ] || wait -n || true
   done
   wait; [ ! -e $O/bad ] || return 1
   local fw=(); for n in UIKit Foundation CoreFoundation CoreGraphics QuartzCore Metal IOSurface GameController CoreText AVFoundation AudioToolbox CoreMedia \
-    CoreVideo VideoToolbox Security SystemConfiguration CoreHaptics OpenGLES CoreMotion Network ImageIO IOKit; do fw+=(-framework $n); done
+    CoreVideo VideoToolbox MetalFX Security SystemConfiguration CoreHaptics OpenGLES CoreMotion Network ImageIO IOKit; do fw+=(-framework $n); done
   xcrun clang -arch arm64 -miphoneos-version-min=17.0 -dynamiclib -install_name @rpath/libwindows.dylib -Wl,-adhoc_codesign -Wl,-dead_strip \
     $O/*.o $A/lib{ntdll_unix,win32u_unix,wineserver,gnutls,hogweed,nettle,gmp,avformat,avcodec,swresample,avutil}.a "${dx[@]}" \
-    -liconv -lz -lresolv -lc++ "${fw[@]}" -Wl,--error-limit=0 -o /ours/out/libwindows.dylib 2> $O/link.err || {
+    -liconv -lz -lsqlite3 -lresolv -lc++ "${fw[@]}" -Wl,--error-limit=0 -o /ours/out/libwindows.dylib 2> $O/link.err || {
       grep -oE "undefined symbol: .*" $O/link.err | sort | uniq -c | head -90; grep error $O/link.err | grep -v undefined | head -20; return 1; }
   ls -la /ours/out/libwindows.dylib
 }
