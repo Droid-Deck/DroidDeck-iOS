@@ -24,13 +24,15 @@ extern void steam_page_run(const char *script);  // CefHost.m
 // The reader can miss a release or a whole game. Track ownership at the transition.
 static bool game_input;
 static Pad held;
+// A real stick rests near its middle, not at it: these are XInput's dead zones.
+static bool rests(int16_t x, int16_t y) { return abs(x) < 7849 && abs(y) < 7849; }
 static void release_neutral(Pad p) {
     held.low &= p.low;
     held.high &= p.high;
-    if (!p.lx && !p.ly) held.lx = held.ly = 0;
-    if (!p.rx && !p.ry) held.rx = held.ry = 0;
-    if (!p.lt) held.lt = 0;
-    if (!p.rt) held.rt = 0;
+    if (rests(p.lx, p.ly)) held.lx = held.ly = 0;
+    if (rests(p.rx, p.ry)) held.rx = held.ry = 0;
+    if (p.lt < 3855) held.lt = 0;
+    if (p.rt < 3855) held.rt = 0;
 }
 static void transfer_input(bool game) {
     pthread_mutex_lock(&lock);
@@ -39,6 +41,7 @@ static void transfer_input(bool game) {
         held = together;
         held.low &= ~PAD_STEAM;
         held.high &= ~PAD_HIGH_QUICK;
+        release_neutral(together);
         changes++;
         pthread_cond_broadcast(&changed);
     }

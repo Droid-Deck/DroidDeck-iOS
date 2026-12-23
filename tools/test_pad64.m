@@ -9,10 +9,12 @@ static int route=-1;
 EX int steam_input_pad(uint8_t *out){memset(out,0,20);return route;}
 void steam_page_run(const char *s){}
 void cef_host_compose(int state){}
+void gamescope_start(UIWindow *w){}
+void gamescope_compose(bool game,int state){}
 static void show(int state){controls_game(show,state);}
 int main(void) {
     Pad s,g;
-    int leaked=0, fresh=0, reserved=0,wrong=0;
+    int leaked=0, fresh=0, reserved=0,wrong=0,dead=0;
     for(route=-1; route<=1; route++) for(int i=0;i<10;i++){
         real=on_screen=(Pad){0};publish();
         show(0);
@@ -35,7 +37,10 @@ int main(void) {
         pad_read_steam(&s);if(s.low!=PAD_Y)wrong++;
         controls_composition(0);pad_read(&g);if(g.low)leaked++;
         on_screen=(Pad){0};publish();controls_game(NULL,0);
+        // A stick that rests beside its middle is not held.
+        real=(Pad){.lx=200};publish();show(0);real.lx=20000;publish();pad_read(&g);if(g.lx!=20000)dead++;
+        controls_game(NULL,0);
     }
-    printf("transitions=30 leakedReads=%d fresh=%d reserved=%d wrongRoute=%d\n",leaked,fresh,reserved,wrong);
-    return leaked||fresh!=30||reserved!=30||wrong;
+    printf("transitions=30 leakedReads=%d fresh=%d reserved=%d wrongRoute=%d deadSticks=%d\n",leaked,fresh,reserved,wrong,dead);
+    return leaked||fresh!=30||reserved!=30||wrong||dead;
 }
