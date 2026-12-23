@@ -22,6 +22,9 @@ case $name in
     exec /usr/bin/$name-19 --target=arm64-apple-ios17.0 -isysroot "$IPHONE_SDK" -fuse-ld=lld -Qunused-arguments "$@" ;;
   ar|ranlib|nm|strip|objcopy|lipo|otool) exec /usr/bin/llvm-$name-19 "$@" ;;
   libtool) exec /usr/bin/llvm-libtool-darwin-19 "$@" ;;
+  # Apple's shader compiler is not here: shaders.py has what it makes of DXMT's one file
+  metal) while [ "$1" != -o ]; do shift; done; exec touch "$2" ;;
+  metallib) exec cp /work/Madeira/build/dxmt-ios/shader-headers/"$(basename "$2" .metallib)".metallib "$2" ;;
   install_name_tool) exec /usr/bin/llvm-install-name-tool-19 "$@" ;;
   *) echo "xcrun: no $name here" >&2; exit 72 ;;
 esac

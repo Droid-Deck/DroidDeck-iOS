@@ -86,9 +86,11 @@ swap("wine/dlls/ntdll/unixlib.h", [
 WRAP = "static NTSTATUS ios_wrap_13(void *a) { return ios_wrap_unix_call(13, a, unixcall_ios_sync_pe_write); }\n"
 swap("build/ntdll-unix/loader_ios.c", [
     (WRAP, WRAP + "extern void ios_jit_sync_write(void *addr, size_t size);\nstatic ULONG_PTR find_named_export( HMODULE module, const IMAGE_EXPORT_DIRECTORY *exports, const char *name );\nstatic inline void *get_rva( void *module, ULONG_PTR addr );\nstatic const void *get_module_data_dir( HMODULE module, ULONG dir, ULONG *size );\n#include \"steamclient_valve.h\"\n"
-     "static NTSTATUS ios_wrap_14(void *a) { return ios_wrap_unix_call(14, a, steamclient_setup_trampolines); }\n"),
+     "static NTSTATUS ios_wrap_14(void *a) { return ios_wrap_unix_call(14, a, steamclient_setup_trampolines); }\n"
+     "static NTSTATUS wow64_steamclient_setup_trampolines(void *args)\n{\n    ULONG const *params32 = args;\n    struct steamclient_setup_trampolines_params params;\n"
+     "    params.src_mod = ios_wow_host_ptr( params32[0] );\n    params.tgt_mod = ios_wow_host_ptr( params32[1] );\n    return steamclient_setup_trampolines( &params );\n}\n"),
     ("    ios_wrap_13,                                        /* loader TLS index */\n", "    ios_wrap_13,                                        /* loader TLS index */\n    ios_wrap_14,\n"),
-    ("    wow64_ios_unsupported,               /* ios_sync_pe_write */\n", "    wow64_ios_unsupported,               /* ios_sync_pe_write */\n    wow64_ios_unsupported,               /* steamclient_setup_trampolines */\n"),
+    ("    wow64_ios_unsupported,               /* ios_sync_pe_write */\n", "    wow64_ios_unsupported,               /* ios_sync_pe_write */\n    wow64_steamclient_setup_trampolines,\n"),
 ])
 # lsteamclient has more calls than any library of Wine's.
 swap("build/ntdll-unix/signal_arm64_ios.c", [("IOS_UNIXLIB_MAX_CODE     0x1000", "IOS_UNIXLIB_MAX_CODE     0x4000"), ('IOS_UNIXLIB_MAX_CODE_STR "0x1000"', 'IOS_UNIXLIB_MAX_CODE_STR "0x4000"')])

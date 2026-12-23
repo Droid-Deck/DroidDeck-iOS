@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs in the container (see make.sh). Builds the iPhone half of Wine: headers, wineserver, ntdll and win32u, as static libraries in app/Madeira.
-#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | link
+#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | wow | steam | link
 set -e
 R=/work/Madeira W=$R/wine J=$(nproc)
 export JOBS=$J
@@ -71,6 +71,9 @@ steam() {
   make -C $B -j$J dlls/lsteamclient/arm64ec-windows/lsteamclient.dll programs/steam_helper/arm64ec-windows/steam.exe > $B/steam.log 2>&1 || { grep -E 'error|\*\*\*' $B/steam.log | head -30; return 1; }
   local T=$R/app/Madeira/arm64ec-windows O=/work/obj-steam S="$R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin/llvm-strip --strip-debug" f
   $S -o $T/lsteamclient.dll $B/dlls/lsteamclient/arm64ec-windows/lsteamclient.dll; $S -o $T/steam.exe $B/programs/steam_helper/arm64ec-windows/steam.exe
+  # A 32-bit program's memory starts at a multiple of 4 GB here, not at 0
+  grep -q ios_wow_base $P/lsteamclient/steamclient_structs.h || sed -i -e 's,^#if defined(WINE_UNIX_LIB),#if defined(__cplusplus) \&\& defined(WINE_UNIX_LIB)\nextern "C" ULONG_PTR ios_wow_base(void);\n#else\n#define ios_wow_base() 0\n#endif\n&,' \
+    -e 's,return (Type)(UINT_PTR)this->value;,return this->value ? (Type)(ios_wow_base() + (UINT_PTR)this->value) : (Type)0;,' -e '/assert( (UINT64)ptr == (UINT_PTR)ptr );/d' $P/lsteamclient/steamclient_structs.h
   # Windows key numbers to a Mac's: only for the overlay, which is not here
   sed -i 's,^#error You must implement VK.*,uint32_t manual_convert_nNativeKeyCode( uint32_t win_vk ) { return 0; },' $P/lsteamclient/unix_steam_input_manual.cpp
   mkdir -p $O; rm -f $O/bad
@@ -88,5 +91,25 @@ steam() {
   ls -la $T/lsteamclient.dll $T/steam.exe $O/lib.a
 }
 
+# 32-bit programs: the i386 files of ours.txt. Wine's own half and FEX's for them come with the rest.
+wow() {
+  local T=$R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin B=$W/build-i386 D=$R/dxmt/build-pe-i386 TO=/ours/out/i386-windows n f
+  [ -f $B/Makefile ] || { mkdir -p $B; (cd $B && ../configure --with-wine-tools=../build-tools --enable-archs=i386 --without-x --without-vulkan --without-freetype --without-gnutls --disable-tests \
+    --enable-winegstreamer > configure.log 2>&1) || { tail -20 $B/configure.log; return 1; }; }
+  n=$(grep -v '^#' /ours/ours.txt | tr ' ' '\n' | grep -vE '^(wow64|xtajit|services|steam|d3d|dxgi|winemetal|madeira|winevulkan|vulkan)' | sed 's/\.[^.]*$//')
+  bash build/wine-i386/build.sh $n > $B/ours.log 2>&1 || { tail -20 $B/ours.log; return 1; }
+  mkdir -p $B/tools/winebuild; ln -sf $W/build-tools/tools/winebuild/winebuild $B/tools/winebuild/winebuild
+  if [ ! -f $D/build.ninja ]; then
+    printf "[binaries]\nc = 'gcc'\ncpp = 'g++'\n" > /work/native.txt
+    { echo "[binaries]"; for f in c:clang cpp:clang++ ar:ar strip:strip windres:windres dlltool:dlltool; do echo "${f%%:*} = '$T/i686-w64-mingw32-${f#*:}'"; done
+      printf "[properties]\nneeds_exe_wrapper = true\n[host_machine]\nsystem = 'windows'\ncpu_family = 'x86'\ncpu = 'i686'\nendian = 'little'\n"; } > /work/i386.txt
+    (cd dxmt && meson setup --cross-file /work/i386.txt --native-file /work/native.txt --buildtype release -Dwine_build_path=$B -Dwine_builtin_dll=true build-pe-i386) > dxmt-i386.log 2>&1 || { tail -20 dxmt-i386.log; return 1; }
+  fi
+  meson compile -C $D >> dxmt-i386.log 2>&1 || { grep -E 'error|FAILED' dxmt-i386.log | head -20; return 1; }
+  mkdir -p $TO
+  for f in d3d11/d3d11 dxgi/dxgi d3d10/d3d10core winemetal/winemetal d3d9/d3d9; do $T/i686-w64-mingw32-strip -o app/Madeira/i386-windows/$(basename $f).dll $D/src/$f.dll; done
+  cp app/Madeira/i386-windows/*.* $TO/
+  ls $TO | wc -l
+}
 . /ours/link.sh
 for step in "$@"; do echo "=== $step"; $step; done

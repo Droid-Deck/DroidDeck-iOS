@@ -1,6 +1,6 @@
 // Starts Windows programs: loads Wine (wine/Windows.m, libwindows.dylib) when the first one is asked for.
 // Documents/windows holds libwindows.dylib and the folders it needs (dev.sh windows).
-#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
@@ -29,9 +29,7 @@ static bool load(void) {
 static NSString *put_together(NSString *proton) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *own = windows_folder(), *files = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files"];
-    NSString *valves = [files stringByAppendingPathComponent:@"lib/wine/aarch64-windows"];
-    NSArray *theirs = [fm contentsOfDirectoryAtPath:valves error:nil];
-    if (!theirs.count) { probe_log("windows: no files in %s", valves.fileSystemRepresentation); return nil; }
+    if (![fm fileExistsAtPath:[files stringByAppendingPathComponent:@"lib/wine/aarch64-windows/ntdll.dll"]]) { probe_log("windows: no files in %s", files.fileSystemRepresentation); return nil; }
     NSString *to = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"run/windows"];
     [fm removeItemAtPath:to error:nil];
     [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
@@ -45,8 +43,9 @@ static NSString *put_together(NSString *proton) {
         [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
         NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
         for (NSString *f in mine) ours += !symlink([from stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
-        // Each file of Valve's holds the code for ARM programs and that for x64 ones.
-        for (NSString *f in theirs)
+        // Each file of Valve's holds the code for ARM programs and that for x64 ones. Those for 32-bit programs are apart.
+        NSString *valves = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/i386-windows" : @"lib/wine/aarch64-windows"];
+        for (NSString *f in [fm contentsOfDirectoryAtPath:valves error:nil])
             if (![mine containsObject:f] && ![without containsObject:f]) valve += !symlink([valves stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
     }
     probe_log("windows: %d files of Proton's and %d of ours", valve, ours);
@@ -79,6 +78,9 @@ bool game_test(void) {
     for (NSString *s in [text componentsSeparatedByString:@"\n"]) [line addObject:[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
     while (line.count < 3) [line addObject:@""];
     probe_log("windows: test of %s", line[0].UTF8String);
+    NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
+    for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:common error:nil])
+        if ([n hasPrefix:@"Proton"] && !windows) windows = put_together([NSString stringWithFormat:@"%@/%@/proton", common, n]);
     game_start([documents stringByAppendingPathComponent:@"windows-test"], line[0], line[1], line[2], NULL, NULL, NULL);
     return true;
 }
@@ -139,16 +141,18 @@ void game_prepare(void) {
     load_steam();
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
+extern void leaks_game(bool starts);
 // A game's connections to Steam end with its process; here they are closed for it.
 static void (*game_over)(int code);
 static void ended(int code) {
+    leaks_game(false);
     void *client = create_interface ? create_interface("SteamClient017", NULL) : NULL;
     int closed = 0;
     for (int pipe = 1; client && pipe <= 16; pipe++) closed += ((bool (*)(void *, int))slot(client, 1))(client, pipe);
     probe_log("game: %d connections to Steam closed", closed);
     if (game_over) game_over(code);
 }
-__attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
+static bool run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     int n = 0;
     while (argv[n]) n++;
     if (n < 3) return false;
@@ -177,6 +181,7 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
     NSArray *parts = [[program substringFromIndex:at.location + 11] pathComponents];  // common/<game>/...
     NSString *game = parts.count > 2 ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
     game_over = over;
+    leaks_game(true);
     if (!(windows = put_together(@(argv[0])))) return false;
     link_fonts(@(argv[0]), prefix);
     pid_t (*number)(void) = dlsym(RTLD_DEFAULT, "running_game");
@@ -184,6 +189,28 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
     setenv("MADEIRA_STEAM_APPID", id, 1);
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);
+}
+// Rare: the last game left something behind that only a new start of the app clears. Steam itself says nothing then.
+static void ask_to_close(void) {
+    static UIWindow *window;
+    if (window) return;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)s];
+    window.windowLevel = UIWindowLevelAlert;
+    window.rootViewController = [UIViewController new];
+    window.hidden = NO;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"The game can't start" message:@"The last game didn't close completely. Close DroidDeck and open it again, then you can play." preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { window.hidden = YES; window = nil; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Close DroidDeck" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { _exit(0); }]];
+    [window.rootViewController presentViewController:a animated:YES completion:nil];
+}
+// Steam's threads have no autorelease pool.
+__attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
+    @autoreleasepool {
+        bool good = run(argv, env, folder, over);
+        bool (*again)(void) = lib ? dlsym(lib, "windows_can_start") : NULL;
+        if (!good && again && !again()) dispatch_async(dispatch_get_main_queue(), ^{ ask_to_close(); });
+        return good;
+    }
 }
 __attribute__((visibility("default"))) void game_stop(void) {
     void (*stop)(void) = lib ? dlsym(lib, "windows_stop") : NULL;

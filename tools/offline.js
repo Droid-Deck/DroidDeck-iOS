@@ -1,0 +1,1 @@
+(async()=>{const S=SteamClient.User;S.GoOffline();await new Promise(r=>setTimeout(r,6000));const a=await SteamClient.User.GetLoginUsers?.().catch(()=>0);return JSON.stringify({offline:App?.m_CurrentUser?.bIsOfflineMode,logged:App?.GetServicesInitialized?.()})})()

@@ -22,7 +22,7 @@ You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, ab
 3. Open DroidDeck. It downloads what it needs, asks StikDebug to unlock it, and Steam starts.
 
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees either
-as a Steam Deck's controls. In a game, STEAM opens Steam's menu over it: resume or quit from there.
+as a Steam Deck's controls. In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
 
 ## How it works
 
@@ -79,10 +79,11 @@ bash dev.sh clean      # back to what the app came with
 | Tool | |
 |---|---|
 | `tools/install` | signs an IPA and installs it, for `dev.sh install` |
-| `tools/again.sh <name> <times>` | starts Steam, then plays and quits a game that many times, with memory use and crashes |
+| `tools/soak.sh <times>` | plays and quits a game that many times, with memory use and crashes. Take Steam offline first (`tools/offline.js`) |
+| `tools/touch.py <steps>` | touches the on-screen controls and takes screenshots, but only while the app is in front |
 | `tools/win.sh <seconds> <program>` | runs one Windows program without Steam |
 | `tools/cdp.py <page> <file>` | runs JavaScript in one of Steam's pages |
-| `tools/pshot.sh`, `tools/slog.sh`, `tools/crash.sh` | screenshot, Steam's logs, newest crash report |
+| `tools/slog.sh`, `tools/crash.sh` | Steam's logs, newest crash report |
 | `tools/stacks.py`, `tools/whereis.py` | where every thread is; which function an address belongs to |
 | `tools/scfind.py`, `tools/objcfn.py`, `tools/findref.py`, `tools/arm.py` | read libraries |
 

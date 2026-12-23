@@ -30,6 +30,7 @@ def blocks(data, magic, size):
 
 def write(name, data):
     (OUT / (name + ".h")).write_text("unsigned char %s[] = {%s};\nunsigned int %s_len = %d;\n" % (name, ",".join(map(str, data)), name, len(data)))
+    (OUT / (name + ".metallib")).write_bytes(data)
     print("  %s: %d bytes" % (name, len(data)))
 
 

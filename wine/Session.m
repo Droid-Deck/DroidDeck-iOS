@@ -130,6 +130,44 @@ static uint64_t free_places(void) {
     return all;
 }
 
+// The heap. Wine has one of its own for every program: once its variables are as they were, nothing knows what it had allocated.
+// The system's free and realloc find out by themselves which heap something is in.
+static malloc_zone_t *heap;
+#define HEAP (heap && WINE ? heap : NULL)
+void *malloc(size_t size) { malloc_zone_t *h = HEAP; return h ? malloc_zone_malloc(h, size) : REAL(malloc)(size); }
+void *calloc(size_t n, size_t size) { malloc_zone_t *h = HEAP; return h ? malloc_zone_calloc(h, n, size) : REAL(calloc)(n, size); }
+void *realloc(void *p, size_t size) { malloc_zone_t *h = p ? NULL : HEAP; return h ? malloc_zone_malloc(h, size) : REAL(realloc)(p, size); }
+int posix_memalign(void **p, size_t step, size_t size) {
+    malloc_zone_t *h = HEAP;
+    if (!h) return REAL(posix_memalign)(p, step, size);
+    void *got = malloc_zone_memalign(h, step, size);
+    if (got) *p = got;
+    return got ? 0 : ENOMEM;
+}
+char *strndup(const char *s, size_t most) {
+    malloc_zone_t *h = HEAP;
+    if (!h) return REAL(strndup)(s, most);
+    size_t n = strnlen(s, most);
+    char *new = malloc_zone_malloc(h, n + 1);
+    if (new) { memcpy(new, s, n); new[n] = 0; }
+    return new;
+}
+char *strdup(const char *s) {
+    malloc_zone_t *h = HEAP;
+    if (!h) return REAL(strdup)(s);
+    size_t n = strlen(s) + 1;
+    char *new = malloc_zone_malloc(h, n);
+    return new ? memcpy(new, s, n) : NULL;
+}
+static size_t drop_heap(void) {
+    malloc_statistics_t about = {0};
+    malloc_zone_t *old = heap;
+    malloc_zone_statistics(old, &about);
+    heap = NULL;
+    malloc_destroy_zone(old);
+    return about.size_in_use;
+}
+
 // Files. Only what Wine opens; whoever closes one, its number may be somebody else's from then on. So Wine closes nothing else: it could be Steam's.
 enum { FILES = 10240 };
 static uint64_t file[FILES];  // the system's number for the file itself: some are closed where it does not show here, and then somebody else has theirs
@@ -181,32 +219,44 @@ int close(int fd) {
     CLOSED(fd);
     return REAL(close)(fd);
 }
-int fclose(FILE *f) { CLOSED(fileno(f)); return REAL(fclose)(f); }
+enum { STREAMS = 64 };
+static FILE *stream[STREAMS];  // Wine's; what it still has open is closed as a stream, not as a file
+static void swap_stream(FILE *from, FILE *to) { for (int i = 0; i < STREAMS; i++) if (__sync_bool_compare_and_swap(&stream[i], from, to)) return; }
+FILE *fopen(const char *path, const char *how) {
+    FILE *f = REAL(fopen)(path, how);
+    if (f) { CLOSED(fileno(f)); if (WINE) swap_stream(NULL, f); }
+    return f;
+}
+int fclose(FILE *f) { swap_stream(f, NULL); CLOSED(fileno(f)); return REAL(fclose)(f); }
 int closedir(DIR *d) { CLOSED(dirfd(d)); return REAL(closedir)(d); }
 static int close_files(void) {
     int n = 0;
+    for (int i = 0; i < STREAMS; i++) if (stream[i]) { fclose(stream[i]); n++; }
     for (int i = 0; i < FILES; i++) if (file[i] && (file[i] == 1 || file[i] == file_number(i))) { CLOSED(i); REAL(close)(i); n++; } else file[i] = 0;
     return n;
 }
 
 // Metal's objects, as far as DXMT owns them: how many references it has. A table with open addressing; a place once used keeps its object's address.
 enum { OBJECTS = 1 << 17 };
-static struct { void *object; int references; } object[OBJECTS];
+static struct { void *object; int references; void (*end)(void *); } object[OBJECTS];  // end: for what is not an object of Metal's
 static os_unfair_lock objects_lock = OS_UNFAIR_LOCK_INIT;
 static int objects_used;
-static void refer(void *o, int by) {
+static void refer(void *o, int by, void (*end)(void *)) {
     if (!o) return;
     uint32_t i = ((uint64_t)o >> 4) * 0x9E3779B1u % OBJECTS;
     os_unfair_lock_lock(&objects_lock);
     while (object[i].object && object[i].object != o) i = (i + 1) % OBJECTS;
     if (!object[i].object && by > 0 && objects_used < OBJECTS * 3 / 4) { object[i].object = o; objects_used++; }
-    if (object[i].object && object[i].references + by >= 0) object[i].references += by;
+    if (object[i].object && object[i].references + by >= 0) { object[i].references += by; object[i].end = end; }
     os_unfair_lock_unlock(&objects_lock);
 }
-void *metal_owned(void *o) { refer(o, 1); return o; }
-void metal_released(void *o) { refer(o, -1); }
+void *metal_owned(void *o) { refer(o, 1, NULL); return o; }
+void metal_released(void *o) { refer(o, -1, NULL); }
+void metal_made(void *o, void (*end)(void *)) { refer(o, 1, end); }
+void metal_ended(void *o) { refer(o, -1, NULL); }
 static int release_objects(void) {
     int n = 0, odd = 0;
+    for (int i = 0; i < OBJECTS; i++) if (object[i].references && object[i].end) { object[i].end(object[i].object); object[i].references = 0; n++; }
     for (int i = 0; i < OBJECTS; i++) if (object[i].references) {
         long has = malloc_size(object[i].object) ? CFGetRetainCount(object[i].object) : 0;
         if (has < object[i].references && odd++ < 20) note("windows: object %p (%s) has %ld references, %d were counted", object[i].object, has ? object_getClassName((__bridge id)object[i].object) : "gone", has, object[i].references);
@@ -344,6 +394,7 @@ static int files_before;
 // whatever is opened next.
 static int standard[3];
 static void put_back_standard(void) { for (int i = 0; i < 3; i++) if (standard[i] >= 0) { REAL(dup2)(standard[i], i); REAL(close)(standard[i]); } }
+__attribute__((visibility("default"))) bool windows_can_start(void) { return !unclean; }
 bool session_begin(NSString *folder) {
     if (!started) {
         pthread_key_create(&living, leaving);
@@ -354,6 +405,8 @@ bool session_begin(NSString *folder) {
     over = false; helpers = loops = 0;
     files_before = open_files();
     for (int i = 0; i < 3; i++) standard[i] = REAL(dup)(i);
+    heap = malloc_create_zone(0, 0);
+    malloc_set_zone_name(heap, "Windows");
     return true;
 }
 // After Wine's first thread has ended. signals: puts the app's signal handlers back.
@@ -393,5 +446,6 @@ void session_end(void (*signals)(void)) {
     restore_variables();
     for (int i = 0; i < keys && i < KEYS; i++) pthread_key_delete(key[i]);
     keys = 0;
-    note("windows: cleaned up in %.0f ms: %llu MB of addresses, %d files (%d more open than before), %d references to Metal's objects", (CFAbsoluteTimeGetCurrent() - began) * 1000, freed >> 20, files, open_files() - files_before, metal);
+    size_t in_heap = drop_heap();
+    note("windows: cleaned up in %.0f ms: %zu MB of heap, %llu MB of addresses, %d files (%d more open than before), %d references to Metal's objects", (CFAbsoluteTimeGetCurrent() - began) * 1000, in_heap >> 20, freed >> 20, files, open_files() - files_before, metal);
 }

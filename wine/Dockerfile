@@ -2,7 +2,7 @@
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git make cmake ninja-build meson pkg-config python3 python3-setuptools python3-mako perl xz-utils zip unzip \
-      flex bison gettext autoconf automake libtool m4 file rsync gcc g++ libc6-dev clang-19 lld-19 llvm-19 glslang-tools \
+      flex bison gettext autoconf automake libtool m4 file rsync xxd gcc g++ libc6-dev clang-19 lld-19 llvm-19 glslang-tools \
     && rm -rf /var/lib/apt/lists/*
 ARG MINGW=20260421
 RUN curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/$MINGW/llvm-mingw-$MINGW-ucrt-ubuntu-22.04-x86_64.tar.xz | tar -xJ -C /opt \

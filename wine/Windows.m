@@ -169,7 +169,8 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     remember();
     if (!code_pool()) { restore(); return false; }
     give_room();
-    unlink([folder.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"madeira-log.txt"].fileSystemRepresentation);  // one game at a time
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    unlink([documents stringByAppendingPathComponent:@"madeira-log.txt"].fileSystemRepresentation);  // one game at a time
     steam = client;
     for (int i = 0; env && env[i]; i++) {  // Steam gives a game all of its own settings and more; the additions are the game's
         char name[128], *is = strchr(env[i], '=');
@@ -180,7 +181,9 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     setenv("MADEIRA_EXE", program, 1);
     // SDL reads Xbox controllers from USB reports, which there are none of here, unless told not to. Then it asks XInput.
     if (!getenv("SDL_JOYSTICK_RAWINPUT")) setenv("SDL_JOYSTICK_RAWINPUT", "0", 1);
-    if (!getenv("MADEIRA_PROBES")) setenv("MADEIRA_PROBES", "0", 1);  // measuring that stops all threads up to 500 times a second
+    setenv("MADEIRA_PROBES", "0", 0);  // measuring that stops all threads up to 500 times a second
+    setenv("MADEIRA_LEAN_DIAG", "1", 0);  // walks through all memory every ten minutes, not every one
+    setenv("DXMT_CENSUS_THROTTLE", "1", 0);  // DXMT's report on its memory every 10 seconds, not several times a second between frames
     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
     if (start_in && *start_in) setenv("MADEIRA_WORKDIR", start_in, 1); else unsetenv("MADEIRA_WORKDIR");
     [NSFileManager.defaultManager createDirectoryAtPath:@(prefix) withIntermediateDirectories:YES attributes:nil error:nil];

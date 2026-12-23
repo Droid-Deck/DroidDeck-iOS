@@ -123,6 +123,12 @@ for name, args, call in [("NtWaitForAlertByThreadId", "const void *address, cons
     swap("wine/dlls/ntdll/unix/sync.c", [("NTSTATUS WINAPI %s( %s )\n{" % (name, args),
          "static NTSTATUS plain_%s( %s );\nextern void in_plain_wait( int yes );\nNTSTATUS WINAPI %s( %s )\n{\n    NTSTATUS status;\n    in_plain_wait( 1 );\n"
          "    status = plain_%s( %s );\n    in_plain_wait( 0 );\n    return status;\n}\nstatic NTSTATUS plain_%s( %s )\n{" % (name, args, name, args, name, call, name, args))])
+# The thread that paces a program's sound only sleeps once nothing plays any more
+swap("build/ntdll-unix/audio_null_ios.c", [
+    ("static NTSTATUS ios_timer_loop(void *args) {\n", "extern void in_plain_wait( int yes );\nstatic NTSTATUS ios_timer_loop(void *args) {\n"),
+    ("            usleep(10000); /* device period, 10 ms */\n", "            in_plain_wait( 1 );\n            usleep(10000); /* device period, 10 ms */\n            in_plain_wait( 0 );\n"),
+    ("        mach_wait_until(deadline);\n        t = mach_absolute_time();\n", "        in_plain_wait( 1 );\n        mach_wait_until(deadline);\n        in_plain_wait( 0 );\n        t = mach_absolute_time();\n"),
+])
 # The helpers that Madeira starts end with the program: Session.m.
 HELPER = "extern void session_helper( void ); extern int session_over( void ), session_sleep( unsigned us );"
 SIGNALS = "build/ntdll-unix/signal_arm64_ios.c"
@@ -177,6 +183,15 @@ if "metal_owned" not in text:
         text = text.replace(a, b)
 if text != owned(text):
     f.write_text(owned(text))
+# So are its files of translated shaders, and the shaders themselves.
+swap("dxmt/src/winemetal/unix/cache.c", [("int\n_CacheReader_alloc_init(void *obj) {", "extern void *metal_owned(void *o);  // Session.m\nint\n_CacheReader_alloc_init(void *obj) {")] + [
+    ("(obj_handle_t)[[Cache%s alloc] initWithPath:path version:params->version];" % n, "(obj_handle_t)metal_owned([[Cache%s alloc] initWithPath:path version:params->version]);" % n) for n in ("Reader", "Writer")])
+swap(METAL, [("static NTSTATUS\nthunk_SM50Initialize(void *args) {", """extern void metal_made(void *thing, void (*end)(void *)), metal_ended(void *thing);  // Session.m
+static int shader_made(int bad, void *shader) { if (!bad) metal_made(*(void **)shader, (void (*)(void *))SM50Destroy); return bad; }
+#define SM50Initialize(code, size, shader, about, error) shader_made(SM50Initialize(code, size, shader, about, error), shader)
+#define SM50Destroy(shader) (metal_ended(shader), SM50Destroy(shader))
+static NTSTATUS
+thunk_SM50Initialize(void *args) {""")])
 # One pool of memory for code serves all programs that Steam starts, one after the other (Windows.m), so what is known about it outlives them:
 # where iOS no longer runs code, and what is free. These variables are in a section that Session.m does not touch.
 f = ROOT / "build/ntdll-unix/virtual_ios.c"

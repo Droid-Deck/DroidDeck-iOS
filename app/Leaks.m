@@ -1,4 +1,5 @@
-// Development only, on with Documents/leaks.txt: remembers one in 32 allocations until it is freed, and logs which code keeps the most.
+// Development only, on with Documents/leaks.txt: remembers each allocation of 4 KB or more, and one in 32 of the others, until it is freed. Logs which code
+// keeps the most of what was allocated while a game ran.
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -14,16 +15,18 @@ static uint32_t now_s;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 
 static uint32_t mix(uintptr_t p) { return (uint32_t)((p >> 4) * 0x9E3779B97F4A7C15ull >> 32); }
-static bool sampled(uintptr_t p) { return p && !(mix(p) & 31); }
+enum { LARGE = 4096 };
+static bool sampled(uintptr_t p) { return !(mix(p) & 31); }
+static uint32_t weight(uint32_t size) { return size >= LARGE ? 1 : 32; }
 static void heard(uint32_t type, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t result, uint32_t skip) {
     bool zone = type & 8, alloc = type & 2, gone = type & 4;
     uintptr_t freed = gone ? (zone ? b : a) : 0, size = alloc ? (gone ? (zone ? c : b) : (zone ? b : a)) : 0;
-    if (sampled(freed)) {
+    if (freed) {
         os_unfair_lock_lock(&lock);
-        for (uint32_t i = mix(freed) >> 5, n = 0; n < 64; i++, n++) if (kept[i % SLOTS].at == freed) { kept[i % SLOTS].at = 1; break; }
+        for (uint32_t i = mix(freed) >> 5, n = 0; n < 64 && kept[i % SLOTS].at; i++, n++) if (kept[i % SLOTS].at == freed) { kept[i % SLOTS].at = 1; break; }
         os_unfair_lock_unlock(&lock);
     }
-    if (alloc && sampled(result)) {
+    if (alloc && result && (size >= LARGE || sampled(result))) {
         Kept k = {result, (uint32_t)size, now_s};
         backtrace(k.by, DEPTH);
         os_unfair_lock_lock(&lock);
@@ -46,15 +49,15 @@ static void tell(uint32_t from, uint32_t to) {  // what was allocated in this sp
         Kept *k = &copy[i];
         if (k->at < 2 || k->when < from || k->when >= to) continue;
         NSData *key = [NSData dataWithBytes:k->by + 2 length:8 * sizeof(void *)];
-        bytes[key] = @([bytes[key] unsignedLongValue] + k->size); count[key] = @([count[key] intValue] + 1); example[key] = @(i);
-        all += k->size;
+        bytes[key] = @([bytes[key] unsignedLongValue] + k->size * weight(k->size)); count[key] = @([count[key] intValue] + weight(k->size)); example[key] = @(i);
+        all += k->size * weight(k->size);
     }
-    probe_log("leaks: %zu MB allocated from %u to %u s and still there", all * 32 >> 20, from, to);
+    probe_log("leaks: %zu MB allocated from %u to %u s and still there", all >> 20, from, to);
     int shown = 0;
     for (NSData *key in [bytes keysSortedByValueUsingComparator:^(id x, id y) { return [y compare:x]; }]) {
-        if (shown++ == 6) break;
+        if (shown++ == 14) break;
         Kept *k = &copy[[example[key] intValue]];
-        probe_log("leaks: %lu KB in %d pieces, such as one of %u bytes:", [bytes[key] unsignedLongValue] * 32 >> 10, [count[key] intValue] * 32, k->size);
+        probe_log("leaks: %lu KB in %d pieces, such as one of %u bytes:", [bytes[key] unsignedLongValue] >> 10, [count[key] intValue], k->size);
         for (int f = 2; f < DEPTH && k->by[f]; f++) { char s[300]; where(s, sizeof s, k->by[f]); probe_log("leaks:     %.200s", s); }
     }
     free(copy);
@@ -99,13 +102,15 @@ void sample_threads(void) {
     for (mach_msg_type_number_t j = 0; j < n; j++) mach_port_deallocate(mach_task_self(), all[j]);
     vm_deallocate(mach_task_self(), (vm_address_t)all, n * sizeof *all);
 }
+static uint32_t began, ended;
+void leaks_game(bool starts) { if (starts) { began = now_s; ended = 0; } else ended = now_s; }
 void leaks_start(void) {
     kept = calloc(SLOTS, sizeof *kept);
     dispatch_queue_t q = dispatch_queue_create("leaks", NULL);
     static dispatch_source_t t;
     t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
     dispatch_source_set_timer(t, DISPATCH_TIME_NOW, NSEC_PER_SEC, 0);
-    dispatch_source_set_event_handler(t, ^{ now_s++; if (now_s == 24) tell(10, 20); });
+    dispatch_source_set_event_handler(t, ^{ now_s++; if (ended && now_s == ended + 8) tell(began, ended + 1); });
     dispatch_resume(t);
     malloc_logger = heard;
 }
