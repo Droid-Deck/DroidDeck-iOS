@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+extern int screen_wide, screen_tall;  // the display Steam is told of; its page fills it
 typedef struct { uint32_t flags, format; int w, h, pitch; void *pixels; int refs; void *reserved; } Surface;
 typedef struct Window {
     uint32_t id;

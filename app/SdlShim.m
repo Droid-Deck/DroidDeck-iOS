@@ -3,11 +3,12 @@
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include "SdlWindows.h"
 
 #define EX __attribute__((visibility("default")))
 typedef struct { int x, y, w, h; } Area;
 typedef struct { uint32_t display, format; int w, h; float density, rate; int num, den; void *internal; } Mode;
-enum { WIDE = 1280, TALL = 800, XRGB8888 = 0x16161804 };
+enum { XRGB8888 = 0x16161804 };
 
 EX bool SDL_Init(uint32_t f) { return true; }
 EX bool SDL_InitSubSystem(uint32_t f) { return true; }
@@ -31,9 +32,10 @@ EX uint32_t *SDL_GetDisplays(int *count) {
     if (count) *count = 1;
     return d;
 }
-EX bool SDL_GetDisplayBounds(uint32_t id, Area *r) { *r = (Area){0, 0, WIDE, TALL}; return true; }
+EX bool SDL_GetDisplayBounds(uint32_t id, Area *r) { *r = (Area){0, 0, screen_wide, screen_tall}; return true; }
 EX const Mode *SDL_GetDesktopDisplayMode(uint32_t id) {
-    static const Mode m = {1, XRGB8888, WIDE, TALL, 1, 60, 60, 1, NULL};
+    static Mode m = {1, XRGB8888, 0, 0, 1, 60, 60, 1, NULL};
+    m.w = screen_wide; m.h = screen_tall;
     return &m;
 }
 EX float SDL_GetDisplayContentScale(uint32_t id) { return 1; }

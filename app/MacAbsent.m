@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <math.h>
+#include "SdlWindows.h"
 
 #define EX __attribute__((visibility("default")))
 #define SAYS(code, name) EX int32_t name(void) { return code; }
@@ -51,4 +52,4 @@ EX int32_t CGGetOnlineDisplayList(uint32_t room, uint32_t *ids, uint32_t *count)
 }
 EX uint32_t CGDisplayIsBuiltin(uint32_t id) { return 1; }
 EX float SDL_roundf(float x) { return roundf(x); }
-EX bool SDL_GetDisplayUsableBounds(uint32_t id, int *r) { r[0] = r[1] = 0; r[2] = 1280; r[3] = 800; return true; }
+EX bool SDL_GetDisplayUsableBounds(uint32_t id, int *r) { r[0] = r[1] = 0; r[2] = screen_wide; r[3] = screen_tall; return true; }

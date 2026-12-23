@@ -11,6 +11,7 @@
 extern void probe_log(const char *fmt, ...) __attribute__((weak_import));
 EX void (*sdl_window_changed)(Window *w, int what);
 EX Window *sdl_last_window;
+EX int screen_wide = 1280, screen_tall = 800;
 
 static pthread_mutex_t lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 static bool from_helper(void *at) {
@@ -108,6 +109,7 @@ static Window *make(const char *title, int x, int y, int w, int h, uint64_t flag
     bool anywhere = (x & 0xFFFF0000) == 0x2FFF0000 || (x & 0xFFFF0000) == 0x1FFF0000;  // SDL's "centered" and "undefined"
     n->x = anywhere ? 0 : x; n->y = anywhere ? 0 : y;
     n->w = w > 0 ? w : 1; n->h = h > 0 ? h : 1;
+    if (flags & W_FULLSCREEN) { n->x = n->y = 0; n->w = screen_wide; n->h = screen_tall; }
     n->flags = flags; n->parent = parent; n->title = strdup(title ? title : "");
     if (probe_log) probe_log("window %u: %dx%d at %d,%d flags %llx \"%s\"", n->id, n->w, n->h, n->x, n->y, flags, n->title);
     sdl_last_window = n;
@@ -153,7 +155,7 @@ EX bool SDL_SetWindowMaximumSize(Window *w, int a, int b) { if (!w) return false
 static void changed(Window *w, int what) { if (sdl_window_changed) sdl_window_changed(w, what); }
 EX bool SDL_SetWindowSize(Window *w, int a, int b) {
     if (!w) return false;
-    if ((w->w == a && w->h == b) || a < 1 || b < 1) return true;
+    if ((w->w == a && w->h == b) || a < 1 || b < 1 || w->flags & W_FULLSCREEN) return true;
     w->w = a; w->h = b;
     changed(w, WINDOW_SIZED); tell(w, 0x206, a, b); tell(w, 0x207, a, b);
     return true;
@@ -161,7 +163,7 @@ EX bool SDL_SetWindowSize(Window *w, int a, int b) {
 EX bool SDL_SetWindowPosition(Window *w, int a, int b) {
     if (!w) return false;
     if ((a & 0xFFFF0000) == 0x2FFF0000 || (a & 0xFFFF0000) == 0x1FFF0000) a = b = 0;
-    if (w->x == a && w->y == b) return true;
+    if ((w->x == a && w->y == b) || w->flags & W_FULLSCREEN) return true;
     w->x = a; w->y = b;
     changed(w, WINDOW_MOVED); tell(w, 0x205, a, b);
     return true;

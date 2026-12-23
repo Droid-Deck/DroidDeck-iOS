@@ -17,7 +17,7 @@
 
 #define EX __attribute__((visibility("default")))
 void probe_log(const char *fmt, ...);
-enum { WIDE = 1280, TALL = 800 };
+static int page_wide = 1280, page_tall = 800;  // at least the Deck's screen, in the shape of this one up to 16:9, which most games have too
 
 @interface CefScreen : UIView
 @end
@@ -72,7 +72,7 @@ static cef_rect_t rect_of(Page *p) {  // on the screen, from its top left corner
     Window *w = p->window;
     if (w) return (cef_rect_t){w->x, w->y, w->w, w->h};
     PageView *v = (__bridge PageView *)p->view;
-    CGRect f = v.frame, in = v.superview ? v.superview.frame : CGRectMake(0, 0, WIDE, TALL);
+    CGRect f = v.frame, in = v.superview ? v.superview.frame : CGRectMake(0, 0, page_wide, page_tall);
     return (cef_rect_t){f.origin.x, in.size.height - f.origin.y - f.size.height, MAX(f.size.width, 1), MAX(f.size.height, 1)};
 }
 static void place(Page *p) {  // main thread
@@ -104,7 +104,7 @@ static int CEF_CALLBACK get_screen_point(cef_render_handler_t *h, cef_browser_t 
 }
 static int CEF_CALLBACK get_screen_info(cef_render_handler_t *h, cef_browser_t *b, cef_screen_info_t *s) {
     s->device_scale_factor = 1; s->depth = 32; s->depth_per_component = 8; s->is_monochrome = 0;
-    s->rect = s->available_rect = (cef_rect_t){0, 0, WIDE, TALL};
+    s->rect = s->available_rect = (cef_rect_t){0, 0, page_wide, page_tall};
     RELEASE(b);
     return 1;
 }
@@ -182,7 +182,7 @@ static void CEF_CALLBACK on_accelerated_paint(cef_render_handler_t *h, cef_brows
 static Page *page_for(cef_client_t *client, Window *w, PageView *in, cef_rect_t at) {
     Page *p = calloc(1, sizeof *p);
     PageView *v = [PageView new];
-    if (!in) { in = [PageView new]; in.frame = CGRectMake(0, 0, w ? w->w : WIDE, w ? w->h : TALL); }
+    if (!in) { in = [PageView new]; in.frame = CGRectMake(0, 0, w ? w->w : page_wide, w ? w->h : page_tall); }
     v.frame = CGRectMake(at.x, in.frame.size.height - at.y - at.height, at.width, at.height);
     v.superview = in; v.page = p;
     p->view = CFBridgingRetain(v);
@@ -563,7 +563,12 @@ static cef_mouse_event_t event_at(Page *p, CGPoint at, uint32_t held) {
 // Main thread: puts the screen into the app's view, scaled to fit.
 void cef_host_show(UIView *in, NSString *steam) {
     steam_dir = steam;
-    screen = [[CefScreen alloc] initWithFrame:CGRectMake(0, 0, WIDE, TALL)];
+    CGSize s = UIScreen.mainScreen.bounds.size;
+    UIEdgeInsets edge = in.window.safeAreaInsets;
+    CGFloat shape = (MAX(s.width, s.height) - 2 * MAX(MAX(edge.top, edge.bottom), MAX(edge.left, edge.right))) / MIN(s.width, s.height);
+    if (shape > 1.6) page_wide = (int)(800 * MIN(shape, 16 / 9.)) & ~1; else page_tall = (int)(1280 / shape) & ~1;
+    probe_log("Steam's screen: %dx%d", page_wide, page_tall);
+    screen = [[CefScreen alloc] initWithFrame:CGRectMake(0, 0, page_wide, page_tall)];
     screen.clipsToBounds = YES;
     screen.backgroundColor = UIColor.blackColor;
     [in addSubview:screen];
@@ -586,11 +591,12 @@ void cef_host_compose(int state) {
 }
 void cef_host_fit(void) {
     CGSize s = screen.superview.bounds.size;
-    CGFloat k = MIN(s.width / WIDE, s.height / TALL);
+    CGFloat k = MIN(s.width / page_wide, s.height / page_tall);
     screen.transform = CGAffineTransformMakeScale(k, k);
     screen.center = CGPointMake(s.width / 2, s.height / 2);
 }
 void cef_host_start(void) {
     void *shim = dlopen([own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"].fileSystemRepresentation, RTLD_NOW);
     *(void (**)(char *const *))dlsym(shim, "helper_start") = start_helper;
+    *(int *)dlsym(shim, "screen_wide") = page_wide; *(int *)dlsym(shim, "screen_tall") = page_tall;
 }

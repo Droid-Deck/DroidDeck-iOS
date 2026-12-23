@@ -2,6 +2,7 @@
 #import "Absorb.h"
 #import <objc/runtime.h>
 #include <stdarg.h>
+#include "SdlWindows.h"
 
 #define hit shim_hit
 extern void probe_log(const char *fmt, ...) __attribute__((weak_import));
@@ -33,14 +34,14 @@ EX int CGGetActiveDisplayList(uint32_t max, uint32_t *ids, uint32_t *count) {
     return 0;
 }
 EX int CGGetDisplaysWithRect(CGRect r, uint32_t max, uint32_t *ids, uint32_t *count) { return CGGetActiveDisplayList(max, ids, count); }
-EX CGRect CGDisplayBounds(uint32_t d) { return CGRectMake(0, 0, 1280, 800); }
+EX CGRect CGDisplayBounds(uint32_t d) { return CGRectMake(0, 0, screen_wide, screen_tall); }
 EX CGColorSpaceRef CGDisplayCopyColorSpace(uint32_t d) { return CGColorSpaceCreateWithName(kCGColorSpaceSRGB); }
 // Lists of other programs' windows and of login items: there are none, and callers do not expect NULL.
 EX CFArrayRef CGWindowListCopyWindowInfo(uint32_t o, uint32_t w) { return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks); }
 EX CFArrayRef LSSharedFileListCopySnapshot(void *l, uint32_t *seed) { return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks); }
 FAIL(FSRefMakePath, -43) FAIL(LSSharedFileListItemResolve, -43)
-EX size_t CGDisplayPixelsWide(uint32_t d) { return 1280; }
-EX size_t CGDisplayPixelsHigh(uint32_t d) { return 800; }
+EX size_t CGDisplayPixelsWide(uint32_t d) { return screen_wide; }
+EX size_t CGDisplayPixelsHigh(uint32_t d) { return screen_tall; }
 EX size_t CGDisplayBitsPerPixel(uint32_t d) { return 32; }
 EX CGSize CGDisplayScreenSize(uint32_t d) { return CGSizeMake(147, 71); }
 EX double CGDisplayModeGetRefreshRate(void *m) { return 60; }
@@ -76,8 +77,8 @@ static void learn(id object, NSInvocation *i, bool self_back) {
     learn(self, i, r);
 }
 // Results that travel in floating-point registers need real methods.
-- (CGRect)frame { return CGRectMake(0, 0, 1280, 800); }
-- (CGRect)bounds { return CGRectMake(0, 0, 1280, 800); }
+- (CGRect)frame { return CGRectMake(0, 0, screen_wide, screen_tall); }
+- (CGRect)bounds { return CGRectMake(0, 0, screen_wide, screen_tall); }
 - (CGRect)contentRectForFrameRect:(CGRect)r { return r; }
 - (CGRect)frameRectForContentRect:(CGRect)r { return r; }
 - (CGRect)convertRectToScreen:(CGRect)r { return r; }
@@ -101,7 +102,7 @@ EX @interface NSScreen : MSAbsorb
 @implementation NSScreen
 + (NSScreen *)mainScreen { static NSScreen *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [NSScreen new]; }); return s; }
 + (NSArray *)screens { return @[ [self mainScreen] ]; }
-- (CGRect)frame { return CGRectMake(0, 0, 1280, 800); }
+- (CGRect)frame { return CGRectMake(0, 0, screen_wide, screen_tall); }
 - (CGRect)visibleFrame { return self.frame; }
 - (CGFloat)backingScaleFactor { return 1; }
 - (CGFloat)maximumExtendedDynamicRangeColorComponentValue { return 1; }
