@@ -288,6 +288,8 @@ static void ended(int code, void *from, void (*really)(int)) {
     }
     really(code);
 }
+// Valve's libraries for the Mac know SteamOS too and ask one function whether they are on it. Yes, as on a Steam Deck: its boot video, menus and settings.
+EX int Zlat_IsSteamOS(void) { return 1; }
 EX void Zxit(int code) { ended(code, __builtin_return_address(0), exit); }
 EX void Zexit(int code) { ended(code, __builtin_return_address(0), _exit); }
 // Steam's own way of starting a program: with flag 8 the command is an argument list.

@@ -106,22 +106,19 @@ static void lay_out(void) {
     setenv("STEAM_BASE_FOLDER", steam_dir.fileSystemRepresentation, 1);
 }
 
-// An earlier build of this app signed in and Steam kept the login, but steamui signs in by itself only for an account on its list.
-static void list_saved_login(void) {
-    NSUserDefaults *def = NSUserDefaults.standardUserDefaults;
-    NSString *account = [def stringForKey:@"page_account"], *sid = [def stringForKey:@"page_steamid"];
-    NSString *users = [steam_dir stringByAppendingPathComponent:@"config/loginusers.vdf"], *reg = [steam_dir stringByAppendingPathComponent:@"registry.vdf"];
-    NSString *now = [NSString stringWithContentsOfFile:users encoding:NSUTF8StringEncoding error:nil];
-    if (!account.length || !sid.length || [now containsString:@"AccountName"]) return;
-    [[NSString stringWithFormat:@"\"users\"\n{\n\t\"%@\"\n\t{\n\t\t\"AccountName\"\t\t\"%@\"\n\t\t\"PersonaName\"\t\t\"%@\"\n\t\t\"RememberPassword\"\t\t\"1\"\n"
-      "\t\t\"WantsOfflineMode\"\t\t\"0\"\n\t\t\"SkipOfflineModeWarning\"\t\t\"0\"\n\t\t\"AllowAutoLogin\"\t\t\"1\"\n\t\t\"MostRecent\"\t\t\"1\"\n"
-      "\t\t\"Timestamp\"\t\t\"%ld\"\n\t}\n}\n", sid, account, account, time(NULL)] writeToFile:users atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    NSString *r = [NSString stringWithContentsOfFile:reg encoding:NSUTF8StringEncoding error:nil];
+// A value in Steam's registry, unless Steam has written one there.
+static void registry_default(NSString *name, NSString *value) {
+    NSString *file = [steam_dir stringByAppendingPathComponent:@"registry.vdf"];
+    NSString *r = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
     if (!r.length) r = @"\"Registry\"\n{\n\t\"HKCU\"\n\t{\n\t\t\"Software\"\n\t\t{\n\t\t\t\"Valve\"\n\t\t\t{\n\t\t\t\t\"Steam\"\n\t\t\t\t{\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n";
-    NSString *add = [NSString stringWithFormat:@"\t\"Steam\"\n\t\t\t\t{\n\t\t\t\t\t\"AutoLoginUser\"\t\t\"%@\"\n\t\t\t\t\t\"RememberPassword\"\t\t\"1\"\n", account];
-    if (![r containsString:@"AutoLoginUser"])
-        [[r stringByReplacingOccurrencesOfString:@"\t\"Steam\"\n\t\t\t\t{\n" withString:add] writeToFile:reg atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    probe_log("listed the saved login for automatic sign-in");
+    if ([r rangeOfString:[NSString stringWithFormat:@"\"%@\"", name] options:NSCaseInsensitiveSearch].length) return;
+    NSRange at = NSMakeRange(0, 0);
+    for (NSString *next in @[@"\"Valve\"", @"\"Steam\"", @"{"]) {
+        at = [r rangeOfString:next options:NSCaseInsensitiveSearch range:NSMakeRange(NSMaxRange(at), r.length - NSMaxRange(at))];
+        if (!at.length) return;
+    }
+    [[r stringByReplacingCharactersInRange:NSMakeRange(NSMaxRange(at), 0) withString:[NSString stringWithFormat:@"\n\t\t\t\t\t\"%@\"\t\t\"%@\"", name, value]]
+        writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
 // What the app's memory is made of, by the system's own labels, for the log
@@ -164,7 +161,8 @@ extern void cef_host_show(UIView *in, NSString *steam), cef_host_fit(void), cef_
 static bool chromium;  // Documents/cef.txt: Valve's own Chromium draws the pages instead of WebKit
 static void run(void) {
     if (game_test()) return;
-    list_saved_login();
+    // SteamOS's own first setup is about plugging in a keyboard and updating the system.
+    for (NSString *n in @[@"CompletedOOBEStage1", @"CompletedOOBE"]) registry_default(n, @"1");
     if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();
     valve_folder = valve_choose([documents stringByAppendingPathComponent:@"valve"], steam_dir, ^(NSString *s) { say(s); });
     if (!valve_folder) return;

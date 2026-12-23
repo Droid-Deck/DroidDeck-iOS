@@ -26,7 +26,7 @@ static const char owned[] = " semget semctl semop sem_open sem_close sem_unlink 
     " AudioObjectSetPropertyData AudioObjectIsPropertySettable AudioObjectAddPropertyListener AudioObjectRemovePropertyListener"
     " AudioObjectAddPropertyListenerBlock AudioObjectRemovePropertyListenerBlock AudioDeviceCreateIOProcID AudioDeviceDestroyIOProcID AudioDeviceStart"
     " AudioDeviceStop AudioDeviceDuck AudioHardwareAddPropertyListener AudioHardwareRemovePropertyListener AudioHardwareCreateAggregateDevice"
-    " AudioHardwareDestroyAggregateDevice ";
+    " AudioHardwareDestroyAggregateDevice Plat_IsSteamOS ";
 static const char owned_by_game[] = " getpid getenv ";  // a game's own instance also has its own process number and environment
 static bool for_game;
 static bool is_owned(const char *name) {
