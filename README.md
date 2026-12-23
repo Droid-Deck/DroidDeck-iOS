@@ -46,7 +46,8 @@ scripts, plus one that copies approved code. Once Steam has drawn its first page
 Wine, FEX and DXMT come from [Madeira](https://github.com/willfaust/Madeira), which made them work in one iOS process, with parts of Valve's
 [Proton](https://github.com/ValveSoftware/Proton) on top. `wine/make.sh` has the exact versions. A game gets Proton's own Windows files as Steam
 downloaded them, except those in `wine/ours.txt`, which are tied to the lower half and come from this build, and those in `wine/without.txt`, which need
-a Linux program that is not here.
+a Linux program that is not here. Its Windows folder begins as a copy of Proton's too, under the same path and user as on a Steam Deck, so Steam finds the
+saves for its cloud. Direct3D goes through DXMT to Metal; OpenGL through [Mesa](https://mesa3d.org) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK).
 
 ## Building
 
@@ -58,7 +59,7 @@ gets it from, and `app/windows-pack.json`, which says where it is, into a commit
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources
-bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt steam wow link
+bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa steam wow fex link
 python wine/pack.py
 ```
 
@@ -90,4 +91,5 @@ bash dev.sh clean      # back to what the app came with
 
 ## License
 
-GPL-3.0, like DroidDeck. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.
+GPL-3.0, like DroidDeck. The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1) and
+GnuTLS (LGPL-2.1) under their own licenses; `wine/make.sh` fetches the source of each. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.

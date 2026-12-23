@@ -9,6 +9,7 @@
   SteamClient.Apps.RunGame(String(app), "", -1, 100);
   const started = await until(() => status() === 4, 20);
   await wait(15);
+  if (status() !== 4) return "started in " + started + ", but ended by itself";
   SteamClient.Apps.TerminateApp(String(app), false);
   const ended = await until(() => status() !== 4, 15);
   await wait(2);

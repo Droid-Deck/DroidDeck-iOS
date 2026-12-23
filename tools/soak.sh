@@ -9,6 +9,6 @@ for i in $(seq "${1:-10}"); do
   timeout 60 $PY tools/pull.py Documents/probe.log logs/probe.log >/dev/null
   echo "$i  $app $said  $(grep -a -c 'game 9.* ended with' logs/probe.log) ended  $(grep -a 'places with' logs/probe.log | tail -1 | grep -o '[0-9]* not the.*')  $(grep -a 'cleaned up' logs/probe.log | tail -1 | cut -c12-130)  $(grep -a 'memory: ' logs/probe.log | tail -1 | grep -o '[0-9]* MB in use')"
   case $said in started*) ;; *) break;; esac
-  [[ $said == *never* ]] && break
+  [[ $said == *never* || $said == *itself* ]] && break
 done
 bash tools/crash.sh | head -20

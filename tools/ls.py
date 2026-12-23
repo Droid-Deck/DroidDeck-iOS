@@ -14,4 +14,7 @@ async def main():
             i = await s.stat(at + "/" + n)
             print(i.get("st_mtime"), i.get("st_ifmt"), i.get("st_size"), n, i.get("LinkTarget") or "")
 
-asyncio.run(main())
+try:
+    asyncio.run(main())
+except Exception as e:
+    raise SystemExit(f"{sys.argv[1]}: {e}")
