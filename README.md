@@ -44,6 +44,11 @@ performance overlay, which is [MangoHud](https://github.com/flightlessmango/Mang
 these are missing in it. "Allow Tearing" changes nothing, because iOS never shows half a picture, and there is no HDR. A game's resolution is in its
 properties, and night mode in the quick settings.
 
+| | |
+|---|---|
+| ![MangoHud over Castle Crashers](docs/mangohud.webp) MangoHud at its fullest level | ![The Performance tab over Stardew Valley](docs/performance.webp) The Performance tab |
+| ![Geometry Wars held at 30 fps by its own profile](docs/profile.webp) A profile for one game, here with 30 fps | ![Steam's menu over a blurred game](docs/steam-menu.webp) Steam's menu over a game |
+
 ## How it works
 
 iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all run inside the one app.
