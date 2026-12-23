@@ -7,6 +7,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <malloc/malloc.h>
+#include <objc/runtime.h>
 #include <os/lock.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -104,8 +106,25 @@ kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t
 kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return REAL(vm_deallocate)(task, at, size); }
 kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
 kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return REAL(mach_vm_deallocate)(task, at, size); }
+// A place that was given back where it does not show here belongs to somebody else by now: the system's malloc says so in the kind of the memory.
+static bool somebody_elses(int kind) { return (kind >= 2 && kind <= 12) || kind == VM_MEMORY_STACK; }
+static void check_places(void) {
+    int parts = 0, foreign = 0;
+    for (int i = 0; i < places; i++) for (vm_address_t at = place[i].from; at < place[i].to;) {
+        vm_size_t size = 0;
+        natural_t depth = 0;
+        struct vm_region_submap_info_64 about;
+        mach_msg_type_number_t n = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&about, &n) || at >= place[i].to) break;
+        parts++;
+        if (somebody_elses(about.user_tag) && foreign++ < 20) note("windows: %lu KB at %lx are not the program's (kind %d)", size >> 10, at, about.user_tag);
+        at += size;
+    }
+    note("windows: %d places with %d parts, %d not the program's", places, parts, foreign);
+}
 static uint64_t free_places(void) {
     uint64_t all = 0;
+    check_places();
     for (int i = 0; i < places; i++) { all += place[i].to - place[i].from; REAL(munmap)((void *)place[i].from, place[i].to - place[i].from); }
     places = 0;
     return all;
@@ -187,7 +206,12 @@ static void refer(void *o, int by) {
 void *metal_owned(void *o) { refer(o, 1); return o; }
 void metal_released(void *o) { refer(o, -1); }
 static int release_objects(void) {
-    int n = 0;
+    int n = 0, odd = 0;
+    for (int i = 0; i < OBJECTS; i++) if (object[i].references) {
+        long has = malloc_size(object[i].object) ? CFGetRetainCount(object[i].object) : 0;
+        if (has < object[i].references && odd++ < 20) note("windows: object %p (%s) has %ld references, %d were counted", object[i].object, has ? object_getClassName((__bridge id)object[i].object) : "gone", has, object[i].references);
+    }
+    if (odd) note("windows: %d objects with too few references", odd);
     @autoreleasepool {
         for (int i = 0; i < OBJECTS; i++) for (; object[i].references; object[i].references--, n++) CFRelease(object[i].object);
     }

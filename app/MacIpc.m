@@ -596,6 +596,11 @@ EX kern_return_t Zalloc_get_all_zones(task_t task, memory_reader_t reader, vm_ad
     *zones = list; *count = n + 1;
     return r;
 }
+// So Chromium has two allocators here, and in places gives one's memory to the other: Skia takes its from Chromium's and enlarges it with realloc.
+static bool chromiums(const void *p) { return p && chromium_zone && chromium_zone->size(chromium_zone, p); }
+EX void Zree(void *p) { if (chromiums(p)) chromium_zone->free(chromium_zone, p); else free(p); }
+EX void *Zealloc(void *p, size_t size) { return chromiums(p) ? chromium_zone->realloc(chromium_zone, p, size) : realloc(p, size); }
+EX size_t Zalloc_size(const void *p) { return chromiums(p) ? chromium_zone->size(chromium_zone, p) : malloc_size(p); }
 // The Mac's audio device functions exist inside iOS, but using them starts an audio server in the app, and iOS ends the app for it.
 #define NO_AUDIO_DEVICES(name) EX int32_t name(void) { return 0x77686F3F; }  // 'who?': unknown property
 EX uint8_t ZudioObjectHasProperty(void) { return 0; }

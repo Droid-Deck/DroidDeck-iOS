@@ -29,9 +29,11 @@ static const char owned[] = " semget semctl semop sem_open sem_close sem_unlink 
     " AudioHardwareDestroyAggregateDevice Plat_IsSteamOS ";
 static const char owned_by_game[] = " getpid getenv ";  // a game's own instance also has its own process number and environment
 static bool for_game;
-static bool is_owned(const char *name) {
+static const char owned_by_browser[] = " free realloc malloc_size ";
+static bool is_owned(const char *file, const char *name) {
     char want[128];
-    return snprintf(want, sizeof want, " %s ", name + 1) < (int)sizeof want && (strstr(owned, want) || (for_game && strstr(owned_by_game, want)));
+    return snprintf(want, sizeof want, " %s ", name + 1) < (int)sizeof want &&
+        (strstr(owned, want) || (for_game && strstr(owned_by_game, want)) || (strstr(file, "Chromium") && strstr(owned_by_browser, want)));
 }
 
 static NSMutableDictionary<NSString *, NSString *> *names;  // Valve's file name -> the name it is loaded under
@@ -42,7 +44,7 @@ typedef struct { Library list[128]; int count, moved, missing; const char *file;
 
 // Where an import is to be looked up: its own library if that has it, otherwise any loaded one. NULL name: keep the given one.
 static int choose(Imports *im, const char *name, int ordinal, bool weak, char *renamed) {
-    if (is_owned(name)) { snprintf(renamed, 256, "_Z%s", name + 2); im->moved++; return FLAT; }
+    if (is_owned(im->file, name)) { snprintf(renamed, 256, "_Z%s", name + 2); im->moved++; return FLAT; }
     if (ordinal < 1 || ordinal > im->count) return ordinal;
     Library *l = &im->list[ordinal - 1];
     if (l->ours || (l->handle && dlsym(l->handle, name + 1))) return ordinal;
