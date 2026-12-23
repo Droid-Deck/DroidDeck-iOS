@@ -6,10 +6,11 @@ license = "GPL-3.0-only"
 publish = false
 
 [dependencies]
-idevice = { version = "0.1.68", features = ["usbmuxd"] }
+# Its default is another TLS library than isideload's, and rustls refuses to choose between two
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd"] }
 isideload = "0.6.3"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
 rootcause = "0.13.0"
 rpassword = "7"
-tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "sync"] }
 tracing-subscriber = "0.3.23"

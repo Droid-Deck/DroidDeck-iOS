@@ -1,15 +1,22 @@
 //! install login            signs in with an Apple ID; the password is typed here and kept in the system's credential store
+//! install check            tries the connections that signing in needs, without an Apple ID
 //! install logout           forgets the login; the signing key stays, so that signing in again does not need another certificate
 //! install <app.ipa>        signs the app and installs it on the iPhone connected over USB; prints the id it has there
 //!
 //! A free Apple ID will do. An existing certificate is never revoked: when Apple allows no more, this stops and says so.
 
-use std::io::{Write, stdin, stdout};
+use std::{
+    io::{Write, stdin, stdout},
+    sync::Arc,
+};
 
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection};
 use isideload::{
-    anisette::remote_v3::RemoteV3AnisetteProvider,
-    auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
+    anisette::{AnisetteDataGenerator, remote_v3::RemoteV3AnisetteProvider},
+    auth::{
+        apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
+        grandslam::GrandSlam,
+    },
     dev::developer_session::DeveloperSession,
     sideload::{
         SideloaderBuilder,
@@ -23,6 +30,7 @@ use isideload::{
 };
 use keyring::Entry;
 use rootcause::prelude::*;
+use tokio::sync::RwLock;
 
 const SERVICE: &str = "droiddeck-install";
 const ANISETTE: &str = "https://mac-ani.jkcoxson.com";
@@ -45,13 +53,26 @@ async fn code(asked: TwoFactorCallbackParams) -> Result<TwoFactorCallbackRespons
     Ok(if code.is_empty() { TwoFactorCallbackResponse::Abort } else { TwoFactorCallbackResponse::SubmitCode(code) })
 }
 
+fn storage() -> Box<KeyringStorage> {
+    Box::new(KeyringStorage::new(SERVICE.into()))
+}
+
+// Apple only lets a Mac sign in. This server answers for one; it never gets the Apple ID or the password.
+fn anisette() -> Result<RemoteV3AnisetteProvider, Report> {
+    let url = std::env::var("ANISETTE").unwrap_or(ANISETTE.into());
+    Ok(RemoteV3AnisetteProvider::default_provider()?.set_serial_number("0".into()).set_storage(storage()).set_url(&url))
+}
+
+async fn check() -> Result<(), Report> {
+    let mut data = AnisetteDataGenerator::new(Arc::new(RwLock::new(anisette()?)));
+    let apple = Arc::new(GrandSlam::new(data.get_client_info().await?, false, None).await?);
+    data.get_anisette_data(apple).await?;
+    Ok(())
+}
+
 async fn sign_in(email: &str, password: &str) -> Result<Signer, Report> {
-    let storage = || Box::new(KeyringStorage::new(SERVICE.into()));
-    let anisette = std::env::var("ANISETTE").unwrap_or(ANISETTE.into());
     let mut account = AppleAccount::builder(email)
-        .anisette_provider(
-            RemoteV3AnisetteProvider::default_provider()?.set_serial_number("0".into()).set_storage(storage()).set_url(&anisette),
-        )
+        .anisette_provider(anisette()?)
         .login(password, Box::new(|asked| Box::pin(code(asked))))
         .await?;
     let session = DeveloperSession::from_account(&mut account).await?;
@@ -76,6 +97,10 @@ async fn main() -> Result<(), Report> {
             entry("password")?.set_password(&password)?;
             println!("Signed in. The login is in the system's credential store as {SERVICE}; `install logout` removes it.");
         }
+        Some("check") => {
+            check().await?;
+            println!("Everything up to the Apple ID works.");
+        }
         Some("logout") => {
             for name in ["apple-id", "password"] {
                 let _ = entry(name)?.delete_credential();
@@ -96,7 +121,7 @@ async fn main() -> Result<(), Report> {
             signer.install_app(&phone, app.into(), true, None::<fn(f32) -> std::future::Ready<()>>, None).await?;
             println!("{}", signer.get_team().await?.team_id);
         }
-        _ => bail!("install login | logout | <app.ipa>"),
+        _ => bail!("install login | check | logout | <app.ipa>"),
     }
     Ok(())
 }
