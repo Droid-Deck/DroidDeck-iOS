@@ -25,6 +25,8 @@ static bool wanted(NSString *package) {
     return [programs containsObject:package] || ([package hasSuffix:@"_all"] && ![package hasPrefix:@"bins_"]);
 }
 static bool shared(NSString *package) { return [package hasSuffix:@"_all"]; }
+// What Windows games need of Steam. Only the Linux client brings it, as Proton is part of that one.
+static NSString *const FOR_WINDOWS = @"bins_misc_linuxarm64";
 
 static NSData *fetch(NSString *name, NSString *to) {  // to: a file, for the large ones
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -72,7 +74,7 @@ static bool unpack_one(const uint8_t *from, size_t size, int method, uint32_t cr
     inflateEnd(&z); free(out);
     return r == Z_STREAM_END && sum == crc;
 }
-static bool unpack(NSData *zip, NSString *into) {
+static bool unpack(NSData *zip, NSString *into, bool (^want)(NSString *name)) {
     const uint8_t *d = zip.bytes; size_t n = zip.length, e = n < 22 ? 0 : n - 22;
     while (e && u32(d + e) != 0x06054b50) e--;
     if (!e) return false;
@@ -82,6 +84,7 @@ static bool unpack(NSData *zip, NSString *into) {
         if (c + 46 > d + n || u32(c) != 0x02014b50) return false;
         NSString *name = [[[NSString alloc] initWithBytes:c + 46 length:u16(c + 28) encoding:NSUTF8StringEncoding] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
         if (!name || [name hasPrefix:@"/"] || [[name componentsSeparatedByString:@"/"] containsObject:@".."]) return false;
+        if (want && !want(name)) continue;
         NSString *to = [into stringByAppendingPathComponent:name], *folder = [name hasSuffix:@"/"] ? to : to.stringByDeletingLastPathComponent;
         if (![made containsObject:folder]) { [FM createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil]; [made addObject:folder]; }
         if ([name hasSuffix:@"/"]) continue;
@@ -110,15 +113,14 @@ static NSArray<NSString *> *versions(void) {  // complete ones, newest first
     return a;
 }
 
-// Valve's list: "name" { "file" "..." "sha2" "..." }. Returns the version now installed completely, or nil.
-static NSString *update(void (^tell)(NSString *)) {
+// Valve's list: "name" { "file" "..." "sha2" "..." }. Returns its version.
+static NSString *read_list(NSString *system, NSMutableDictionary *files, NSMutableDictionary *hashes) {
     NSString *channel = [[NSString stringWithContentsOfFile:[base stringByAppendingPathComponent:@"channel"] encoding:NSUTF8StringEncoding error:nil]
         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSData *raw = fetch(channel.length ? [NSString stringWithFormat:@"steam_client_%@_osx", channel] : @"steam_client_osx", nil);
+    NSData *raw = fetch(channel.length ? [NSString stringWithFormat:@"steam_client_%@_%@", channel, system] : [@"steam_client_" stringByAppendingString:system], nil);
     NSString *list = raw ? [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding] : nil;
     if (!list) return nil;
     NSString *version = nil;
-    NSMutableDictionary *files = [NSMutableDictionary new], *hashes = [NSMutableDictionary new];
     NSScanner *s = [NSScanner scannerWithString:list];
     NSMutableArray *words = [NSMutableArray new];
     while (!s.atEnd) {
@@ -135,10 +137,23 @@ static NSString *update(void (^tell)(NSString *)) {
         if ([words[i] isEqual:@"sha2"] && package) hashes[package] = words[i + 1];
     }
     if (!version.longLongValue || !files.count) { probe_log("update: Valve's list is not understood"); return nil; }
-    if (has(version, @"complete")) return version;
+    return version;
+}
+
+// Returns the version now installed completely, or nil.
+static NSString *update(void (^tell)(NSString *)) {
+    NSMutableDictionary *files = [NSMutableDictionary new], *hashes = [NSMutableDictionary new], *linux_files = [NSMutableDictionary new], *linux_hashes = [NSMutableDictionary new];
+    NSString *version = read_list(@"osx", files, hashes);
+    if (!version) return nil;
+    NSString *windows = [@"have/" stringByAppendingString:FOR_WINDOWS];
+    if (has(version, @"complete") && has(version, windows)) return version;
+    if (read_list(@"linuxarm64", linux_files, linux_hashes) && linux_files[FOR_WINDOWS]) {
+        files[FOR_WINDOWS] = linux_files[FOR_WINDOWS];
+        hashes[FOR_WINDOWS] = linux_hashes[FOR_WINDOWS];
+    }
 
     NSString *before = versions().firstObject;
-    NSArray *names = [[files.allKeys filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *p, NSDictionary *x) { return wanted(p); }]]
+    NSArray *names = [[files.allKeys filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *p, NSDictionary *x) { return wanted(p) || [p isEqual:FOR_WINDOWS]; }]]
         sortedArrayUsingSelector:@selector(compare:)];
     [FM createDirectoryAtPath:at(version, @"have") withIntermediateDirectories:YES attributes:nil error:nil];
     probe_log("update: Steam %s, %lu packages", version.UTF8String, names.count);
@@ -160,7 +175,7 @@ static NSString *update(void (^tell)(NSString *)) {
             if (!d) return nil;
             if (![sha256(d) isEqual:hash]) { probe_log("update: %s does not match Valve's hash", p.UTF8String); return nil; }
             [FM createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
-            if (!unpack(d, to)) return nil;
+            if (!unpack(d, to, [p isEqual:FOR_WINDOWS] ? ^bool(NSString *f) { return [f hasPrefix:@"legacycompat/"] || (![f containsString:@"/"] && [f hasSuffix:@".dll"]); } : nil)) return nil;
             unlink(zip.fileSystemRepresentation);
             probe_log("update: %s, %.1f MB, hash matches", p.UTF8String, d.length / 1e6);
         }
@@ -219,6 +234,8 @@ NSString *valve_choose(NSString *folder, NSString *steam, void (^tell)(NSString 
     if (!fresh) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ update(^(NSString *s) {}); });
     return [base stringByAppendingPathComponent:use];
 }
+// Steam's own Windows files, as the Linux client has them in legacycompat.
+NSString *valve_for_windows(void) { return in_use ? at(in_use, [FOR_WINDOWS stringByAppendingPathComponent:@"legacycompat"]) : nil; }
 // Steam's pages are on screen: this version works. Only it and one older working version are kept.
 void valve_works(void) {
     if (!in_use || has(in_use, @"good")) return;

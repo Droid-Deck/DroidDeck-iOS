@@ -6,6 +6,7 @@
 
 extern void probe_log(const char *fmt, ...);
 extern void *shell_view(const char *path, size_t *size, bool *known);
+extern NSString *valve_for_windows(void);
 
 static void *lib;
 static NSString *windows_folder(void) {
@@ -77,8 +78,7 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
     NSMutableDictionary *links = [@{[apps stringByAppendingPathComponent:@"common"]: [library stringByAppendingPathComponent:@"steamapps/common"],
                             [apps stringByAppendingPathComponent:@"workshop"]: [library stringByAppendingPathComponent:@"steamapps/workshop"]} mutableCopy];
     // Valve's Windows files for this, from the Linux client. Games check that they are genuine; Wine loads lsteamclient in the place of steamclient (Windows.m).
-    const char *home = value(env, "STEAM_COMPAT_CLIENT_INSTALL_PATH");
-    NSString *legacy = [@(home ?: "") stringByAppendingPathComponent:@"legacycompat"];
+    NSString *legacy = valve_for_windows();
     for (NSString *f in [fm contentsOfDirectoryAtPath:legacy error:nil]) links[[steam stringByAppendingPathComponent:f]] = [legacy stringByAppendingPathComponent:f];
     for (NSString *link in links) {  // the app's folder changes when it is installed again
         [fm removeItemAtPath:link error:nil];
