@@ -7,6 +7,10 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sys/event.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <netinet/in.h>
 #include <semaphore.h>
@@ -179,6 +183,24 @@ EX int Zem_trywait(sem_t *s) {
     return r;
 }
 
+// The one service that launchd would find for Steam runs in this app (ipcserver).
+static mach_port_t ipctool;
+static bool is_ipctool(const char *name) { return !strcmp(name, "com.valvesoftware.steam.ipctool"); }
+extern kern_return_t bootstrap_check_in(mach_port_t, const char *, mach_port_t *), bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
+EX kern_return_t Zootstrap_check_in(mach_port_t from, const char *name, mach_port_t *to) {
+    if (!is_ipctool(name)) return bootstrap_check_in(from, name, to);
+    kern_return_t r = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, to);
+    if (!r) ipctool = *to;
+    if (probe_log) probe_log("ipcserver: serves on %x (%d)", ipctool, r);
+    return r;
+}
+EX kern_return_t Zootstrap_look_up(mach_port_t from, const char *name, mach_port_t *to) {
+    if (!is_ipctool(name)) return bootstrap_look_up(from, name, to);
+    for (int i = 0; !ipctool && i < 100; i++) usleep(10000);
+    *to = ipctool;
+    return ipctool ? mach_port_insert_right(mach_task_self(), ipctool, ipctool, MACH_MSG_TYPE_MAKE_SEND) : 1102;
+}
+
 // Shared memory as files in a folder of this run, so nothing stale is found after a restart.
 static void shm_path(const char *name, char *out) {
     static char dir[PATH_MAX];
@@ -256,6 +278,8 @@ EX void *Zlsym(void *lib, const char *name) {
 // The helper may end; the app must not.
 static void ended(int code, void *from, void (*really)(int)) {
     if (probe_log) probe_log("exit(%d) called from %s", code, in_helper(from) ? "the web helper" : "Steam");
+    Dl_info i;
+    if (dladdr(from, &i) && strstr(i.dli_fname, "/ipcserver")) for (;;) pause();
     if (in_helper(from)) {
         void *at[40];
         int n = backtrace(at, 40);
@@ -391,10 +415,125 @@ EX FILE *Zopen(const char *c, const char *m) {
 EX int Zclose(FILE *f) { return fclose(f); }
 EX int Zxecv(const char *p, char *const v[]) { return denied("execv", p); }
 EX int Zxecvp(const char *p, char *const v[]) { return denied("execvp", p); }
+// A game runs inside this app (Games.m), but Steam keeps track of it as a program of its own. So it gets a process number, and what Steam asks the
+// system about that number is answered here.
+extern bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) __attribute__((weak_import));
+extern void game_stop(void) __attribute__((weak_import));
+static struct { pid_t pid; bool running, collected; int code, queues[16], count; } game;
+static pthread_mutex_t game_lock = PTHREAD_MUTEX_INITIALIZER;
+static char **game_env;
+// For the game's own instance of Steam's library (ValveLoad.m)
+EX pid_t Zetpid(void) { return game.running ? game.pid : getpid(); }
+EX char *Zetenv(const char *name) {
+    size_t n = strlen(name);
+    for (char **e = game_env; e && *e; e++) if (!strncmp(*e, name, n) && (*e)[n] == '=') return *e + n + 1;
+    return getenv(name);
+}
+static bool is_game(uintptr_t pid) { return game.pid && pid == (uintptr_t)game.pid; }
+static void game_over(int code) {
+    pthread_mutex_lock(&game_lock);
+    game.running = false;
+    game.code = code & 255;
+    for (int i = 0; i < game.count; i++) {
+        struct kevent e = {.ident = game.pid, .filter = EVFILT_USER, .fflags = NOTE_TRIGGER};
+        kevent(game.queues[i], &e, 1, NULL, 0, NULL);
+    }
+    game.count = 0;
+    pthread_mutex_unlock(&game_lock);
+    if (probe_log) probe_log("game %d ended with %d", game.pid, code);
+}
+static __thread char spawn_folder[PATH_MAX];
+EX int Zosix_spawn_file_actions_addchdir_np(void *actions, const char *folder) { strlcpy(spawn_folder, folder, sizeof spawn_folder); return 0; }
 EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, char *const v[], char *const e[]) {
     if (strstr(p, "Steam Helper")) { if (pid) *pid = getpid(); return 0; }
+    if (strstr(p, "/ios-windows/") && game_run && !game.running) {
+        static int last = 90000;  // above any number the system gives out in practice
+        pthread_mutex_lock(&game_lock);
+        game.pid = ++last;
+        game.running = true;
+        game.collected = false;
+        int n = 0;
+        while (e && e[n]) n++;
+        game_env = calloc(n + 1, sizeof *game_env);  // never freed: the game's library may still read the last one
+        for (int i = 0; i < n; i++) game_env[i] = strdup(e[i]);
+        game.count = 0;
+        pthread_mutex_unlock(&game_lock);
+        bool ok = game_run(v, e, spawn_folder, game_over);
+        spawn_folder[0] = 0;
+        if (probe_log) probe_log("game %d %s", game.pid, ok ? "started" : "did not start");
+        if (!ok) { game.running = false; return ENOEXEC; }
+        if (pid) *pid = game.pid;
+        return 0;
+    }
     denied("posix_spawn", p);
     return EPERM;
+}
+EX int Zevent(int queue, const struct kevent *change, int changes, struct kevent *event, int events, const struct timespec *wait) {
+    struct kevent own[8];
+    for (int i = 0; probe_log && i < changes; i++)
+        if (is_game(change[i].ident)) probe_log("game: kevent on %lu, filter %d flags %x notes %x", change[i].ident, change[i].filter, change[i].flags, change[i].fflags);
+    for (int i = 0; i < changes && changes <= 8; i++) {
+        own[i] = change[i];
+        if (change[i].filter != EVFILT_PROC || !is_game(change[i].ident)) continue;
+        pthread_mutex_lock(&game_lock);
+        bool there = game.running;
+        if (there && (change[i].flags & EV_ADD) && game.count < 16) game.queues[game.count++] = queue;
+        pthread_mutex_unlock(&game_lock);
+        if (!there && (change[i].flags & EV_ADD)) { errno = ESRCH; return -1; }
+        own[i].filter = EVFILT_USER;
+        own[i].fflags = 0;
+        own[i].flags |= change[i].flags & EV_ADD ? EV_ONESHOT : 0;
+    }
+    int n = kevent(queue, changes <= 8 ? own : change, changes, event, events, wait);
+    for (int i = 0; i < n; i++) if (event[i].filter == EVFILT_USER && is_game(event[i].ident)) {
+        event[i].filter = EVFILT_PROC;
+        event[i].fflags = NOTE_EXIT | NOTE_EXITSTATUS;
+        event[i].data = game.code << 8;
+        if (probe_log) probe_log("game: Steam is told of the end");
+    }
+    return n;
+}
+EX int Zill(pid_t pid, int signal) {
+    if (!is_game(pid < 0 ? -pid : pid)) return kill(pid, signal);
+    if (!game.running) { if (!game.collected) return 0; errno = ESRCH; return -1; }
+    if (signal && probe_log) probe_log("game %d: signal %d", pid, signal);
+    if (signal && game_stop) game_stop();
+    return 0;
+}
+// Like any child, a game that ended stays known until its end has been collected.
+EX pid_t Zaitpid(pid_t pid, int *status, int options) {
+    if (!is_game(pid)) return waitpid(pid, status, options);
+    while (game.running && !(options & WNOHANG)) usleep(50000);
+    if (game.running) return 0;
+    if (status) *status = game.code << 8;
+    game.collected = true;
+    return pid;
+}
+EX int Zaitid(idtype_t kind, id_t id, siginfo_t *info, int options) {
+    if (kind != P_PID || !is_game(id)) return waitid(kind, id, info, options);
+    while (game.running && !(options & WNOHANG)) usleep(50000);
+    memset(info, 0, sizeof *info);
+    if (game.running) return 0;
+    if (game.collected) { errno = ECHILD; return -1; }
+    info->si_signo = SIGCHLD;
+    info->si_code = CLD_EXITED;
+    info->si_pid = game.pid;
+    info->si_status = game.code;
+    if (!(options & WNOWAIT)) game.collected = true;
+    return 0;
+}
+EX int Zysctl(int *name, u_int count, void *out, size_t *size, void *in, size_t in_size) {
+    if (count != 4 || name[0] != CTL_KERN || name[1] != KERN_PROC || name[2] != KERN_PROC_PID || !is_game(name[3])) return sysctl(name, count, out, size, in, in_size);
+    if (!game.running) { if (size) *size = 0; return 0; }
+    int own[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    int r = sysctl(own, 4, out, size, NULL, 0);
+    if (!r && out && *size >= sizeof(struct kinfo_proc)) {
+        struct kinfo_proc *k = out;
+        k->kp_proc.p_pid = game.pid;
+        k->kp_eproc.e_ppid = getpid();
+        k->kp_proc.p_stat = SRUN;
+    }
+    return r;
 }
 // A socket's path holds 104 characters and iOS app folders have long names, so socket files get a short name in the temporary folder.
 static const struct sockaddr *shorter(const struct sockaddr *a, socklen_t *n, struct sockaddr_un *room) {

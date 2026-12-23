@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs in the container (see make.sh). Builds the iPhone half of Wine: headers, wineserver, ntdll and win32u, as static libraries in app/Madeira.
-#   inside.sh setup | headers | libs | server | ntdll | win32u | llvm | dxmt | link
+#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | link
 set -e
 R=/work/Madeira W=$R/wine J=$(nproc)
 export JOBS=$J
@@ -8,7 +8,7 @@ ln -sfn /work/sdk /work/iPhoneOS.sdk; export IPHONE_SDK=/work/iPhoneOS.sdk  # CM
 cd $R
 
 setup() {
-  python3 /ours/changes.py
+  python3 /ours/valve.py; python3 /ours/changes.py
   mkdir -p toolchains
   ln -sfn /opt/llvm-mingw toolchains/llvm-mingw-20260421-ucrt-macos-universal
   grep -q wine-opengl-done .git/droiddeck 2>/dev/null || { git -C wine apply ../patches/wine-opengl-winios.patch && echo wine-opengl-done >> .git/droiddeck; }
@@ -53,6 +53,40 @@ llvm()   {  # build/llvm-ios/build.sh, with the iPhone's compiler for the second
   ls $T/llvm-ios-build/lib/libLLVM*.a | wc -l
 }
 dxmt()   { python3 /ours/shaders.py && cp /ours/include/format build/dxmt-ios/shader-headers/ && MADEIRA_ALLOW_NO_D3D12=1 bash build/dxmt-ios/build.sh; }
+# Wine's Windows files that Valve's changes are in
+dlls() { bash build/wine-pe/build-ntdll.sh > dlls.log 2>&1 || { grep -E 'error|\*\*\*' dlls.log | head -20; tail -3 dlls.log; return 1; }; mkdir -p /ours/out/arm64ec-windows; cp -v app/Madeira/arm64ec-windows/ntdll.dll /ours/out/arm64ec-windows/; }
+# Valve's own connection between a Windows game and Steam, from Proton: lsteamclient.dll with its other half for the phone, and steam.exe.
+steam() {
+  local P=/work/proton B=$W/build-arm64ec
+  mkdir -p $W/dlls/lsteamclient $W/programs/steam_helper
+  cp -u $P/lsteamclient/*.[ch] $P/lsteamclient/*.spec $W/dlls/lsteamclient/; cp -u $P/steam_helper/*.c $W/programs/steam_helper/
+  grep -v 'UNIXLIB\|\.cpp' $P/lsteamclient/Makefile.in > $W/dlls/lsteamclient/Makefile.in; cp $P/steam_helper/Makefile.in $W/programs/steam_helper/
+  if ! grep -q steam_helper $W/configure; then
+    sed -i -e 's,^wine_fn_config_makefile dlls/lz32 .*,wine_fn_config_makefile dlls/lsteamclient enable_lsteamclient\n&,' \
+           -e 's,^wine_fn_config_makefile programs/subst .*,wine_fn_config_makefile programs/steam_helper enable_steam_helper\n&,' \
+           -e 's|^ *programs/\*,\*.* arm64ec|          programs/steam_helper,*) ;;  # it must match the games\n&|' $W/configure
+    grep -c 'lsteamclient\|steam_helper' $W/configure
+    (cd $B && ./config.status --recheck && ./config.status) > $B/steam.log 2>&1 || { tail -20 $B/steam.log; return 1; }
+  fi
+  make -C $B -j$J dlls/lsteamclient/arm64ec-windows/lsteamclient.dll programs/steam_helper/arm64ec-windows/steam.exe > $B/steam.log 2>&1 || { grep -E 'error|\*\*\*' $B/steam.log | head -30; return 1; }
+  local T=$R/app/Madeira/arm64ec-windows O=/work/obj-steam S="$R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin/llvm-strip --strip-debug" f
+  $S -o $T/lsteamclient.dll $B/dlls/lsteamclient/arm64ec-windows/lsteamclient.dll; $S -o $T/steam.exe $B/programs/steam_helper/arm64ec-windows/steam.exe
+  # Windows key numbers to a Mac's: only for the overlay, which is not here
+  sed -i 's,^#error You must implement VK.*,uint32_t manual_convert_nNativeKeyCode( uint32_t win_vk ) { return 0; },' $P/lsteamclient/unix_steam_input_manual.cpp
+  mkdir -p $O; rm -f $O/bad
+  for f in $P/lsteamclient/*.cpp; do
+    [ $O/$(basename $f).o -nt $f ] && continue
+    { xcrun clang++ -arch arm64 -miphoneos-version-min=17.0 -O2 -std=c++17 -fvisibility=hidden -Wno-everything -DWINE_UNIX_LIB -D__WINESRC__ -DWINE_IOS=1 -DNOMINMAX \
+        -DSTEAM_API_EXPORTS -Dprivate=public -Dprotected=public -I$P/lsteamclient -I$W/build-macos/include -I$W/include -Ddlopen=steam_dlopen -Ddlsym=steam_dlsym \
+        -D__wine_unix_call_funcs=lsteamclient_unix_call_funcs -D__wine_unix_call_wow64_funcs=lsteamclient_unix_call_wow64_funcs \
+        -c $f -o $O/$(basename $f).o 2> $O/$(basename $f).err || { rm -f $O/$(basename $f).o; echo "$(basename $f):"; grep -m4 error $O/$(basename $f).err; touch $O/bad; }; } &
+    [ $(jobs -r | wc -l) -lt $J ] || wait -n || true
+  done
+  wait; [ ! -e $O/bad ] || return 1
+  rm -f $O/lib.a; xcrun ar rcs $O/lib.a $O/*.o
+  mkdir -p /ours/out/arm64ec-windows; cp $T/lsteamclient.dll $T/steam.exe /ours/out/arm64ec-windows/
+  ls -la $T/lsteamclient.dll $T/steam.exe $O/lib.a
+}
 
 . /ours/link.sh
 for step in "$@"; do echo "=== $step"; $step; done

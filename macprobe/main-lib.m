@@ -21,6 +21,7 @@ static NSString *documents, *steam_dir;
 NSString *valve_folder;  // Valve's packages as downloaded and unpacked
 extern bool valve_open(NSString *folder, NSString *links);
 extern void *valve_load(const char *name);
+extern int (*valve_program(const char *name))(int, char **);
 extern NSString *valve_choose(NSString *folder, NSString *steam, void (^tell)(NSString *));
 extern void *shell_view(const char *path, size_t *size, bool *known);
 EX NSString *own_folder(void) { return [documents stringByAppendingPathComponent:@"dev"]; }
@@ -181,6 +182,11 @@ static void run(void) {
         if (!strcmp(libs[i], "chromehtml")) chrome = lib;
     }
     probe_log("all of Steam's libraries loaded");
+    int (*serve)(int, char **) = valve_program("ipcserver");
+    if (serve) {
+        NSThread *t = [[NSThread alloc] initWithBlock:^{ char *args[] = {"ipcserver", NULL}; serve(1, args); }];
+        t.name = @"ipcserver"; [t start];
+    }
     catch_crashes();
     if (chromium) cef_host_start();
     else if (!html_host_start(chrome, ^(int cmd, uint32_t browser, NSData *body) { from_steam(cmd, browser, body); })) { probe_log("no web host"); return; }

@@ -1,0 +1,94 @@
+# Puts Valve's changes to Wine (the ones in Proton) into Madeira's Wine, file by file: a three-way merge of
+# Madeira's file, upstream Wine 11.0 and Proton's Wine, which is 11.0 with Valve's changes. Runs in the container.
+#   /work/valve-wine   ValveSoftware/wine at the commit Proton pins
+#   /work/base-wine    the upstream Wine it is based on
+import difflib, pathlib, re, subprocess, sys
+
+ROOT, VALVE, BASE = pathlib.Path("/work/Madeira"), pathlib.Path("/work/valve-wine"), pathlib.Path("/work/base-wine")
+KEEP = ROOT / ".git/droiddeck-valve"  # Madeira's files as they were, so that this can run again
+# file: changes of Valve's that need more than this file. They are left out until that is there too.
+LATER = {
+    "dlls/ntdll/loader.c": r"tls|exception_directory|heap|env_str|compat_wine_nt|compat___wine|libarm64ecfex|ObjectId|BirthVolumeId|fid",
+}
+FILES = ["dlls/ntdll/loader.c", "include/winternl.h"]
+ONLY = {"include/winternl.h": r"LDR_DONT_CALL_DLLMAIN"}  # just these
+
+
+def text(path):
+    return path.read_text(encoding="utf-8", errors="surrogateescape").replace("\r\n", "\n")
+
+
+def put(path, s):
+    if not path.exists() or text(path) != s:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(s, encoding="utf-8", errors="surrogateescape", newline="\n")
+
+
+def chosen(name):
+    """Valve's file without the changes that have to wait."""
+    old, new = text(BASE / name).splitlines(True), text(VALVE / name).splitlines(True)
+    if name not in LATER and name not in ONLY:
+        return "".join(new)
+    out = []
+    for op, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        change = "".join(old[a:b] + new[c:d])
+        wait = name in LATER and re.search(LATER[name], change, re.I) or name in ONLY and not re.search(ONLY[name], change)
+        out += old[a:b] if op == "equal" or wait else new[c:d]
+    return "".join(out)
+
+
+def merge(name):
+    first = KEEP / name
+    if not first.exists():
+        put(first, text(ROOT / "wine" / name))
+    put(KEEP / "base", text(BASE / name))
+    put(KEEP / "valve", chosen(name))
+    clash = subprocess.run(["git", "merge-file", "-p", first, KEEP / "base", KEEP / "valve"], capture_output=True).returncode
+    done = subprocess.run(["git", "merge-file", "-p", "--ours", first, KEEP / "base", KEEP / "valve"], capture_output=True)
+    put(ROOT / "wine" / name, done.stdout.decode("utf-8", "surrogateescape"))
+    print(name, f"({clash} places kept as Madeira has them)" if clash else "")
+
+
+for name in FILES:
+    merge(name)
+
+
+# The other half of the loader's redirection of steamclient64.dll to lsteamclient.dll. The phone runs a copy of each program's code, which has to change too.
+def swap(path, pairs):
+    s = text(ROOT / path)
+    for old, new in pairs:
+        if new not in s:
+            assert old in s, (path, old)
+            s = s.replace(old, new)
+    put(ROOT / path, s)
+
+
+s = text(VALVE / "dlls/ntdll/unix/loader.c")
+s = s[s.index("static void *steamclient_srcs"):s.index("BOOL debugstr_pc_impl")]
+s = s.replace("PROT_READ|PROT_WRITE|PROT_EXEC", "PROT_READ|PROT_WRITE")
+for old, new in [("page_mask = info.PageSize - 1;", "page_mask = 0x3fff; /* the phone's pages, not Windows' */"),
+                 ("size = (src_sec[i].Misc.VirtualSize + page_mask)", "size = ((UINT_PTR)src_mod + src_sec[i].VirtualAddress - (UINT_PTR)addr + src_sec[i].Misc.VirtualSize + page_mask)")]:
+    assert old in s, old
+    s = s.replace(old, new)
+s, n = re.subn(r"(memcpy\(\(char \*\)src_addr \+ sizeof\(mov\) \+ sizeof\(tgt_addr\), jmp, sizeof\(jmp\)\);)",
+               r"\1\n    ios_jit_sync_write(src_addr, sizeof(mov) + sizeof(tgt_addr) + sizeof(jmp));", s)
+assert n == 2
+put(ROOT / "build/ntdll-unix/steamclient_valve.h", s)
+
+h = text(VALVE / "dlls/ntdll/unixlib.h")
+params = h[h.index("struct steamclient_setup_trampolines_params"):]
+params = params[:params.index("};") + 3]
+swap("wine/dlls/ntdll/unixlib.h", [
+    ("struct ios_sync_pe_write_params\n", params + "\nstruct ios_sync_pe_write_params\n"),
+    ("    unix_ios_sync_pe_write,     /* append only: sync loader TLS index into JIT copy */\n",
+     "    unix_ios_sync_pe_write,     /* append only: sync loader TLS index into JIT copy */\n    unix_steamclient_setup_trampolines,\n"),
+])
+WRAP = "static NTSTATUS ios_wrap_13(void *a) { return ios_wrap_unix_call(13, a, unixcall_ios_sync_pe_write); }\n"
+swap("build/ntdll-unix/loader_ios.c", [
+    (WRAP, WRAP + "extern void ios_jit_sync_write(void *addr, size_t size);\nstatic ULONG_PTR find_named_export( HMODULE module, const IMAGE_EXPORT_DIRECTORY *exports, const char *name );\nstatic inline void *get_rva( void *module, ULONG_PTR addr );\nstatic const void *get_module_data_dir( HMODULE module, ULONG dir, ULONG *size );\n#include \"steamclient_valve.h\"\n"
+     "static NTSTATUS ios_wrap_14(void *a) { return ios_wrap_unix_call(14, a, steamclient_setup_trampolines); }\n"),
+    ("    ios_wrap_13,                                        /* loader TLS index */\n", "    ios_wrap_13,                                        /* loader TLS index */\n    ios_wrap_14,\n"),
+    ("    wow64_ios_unsupported,               /* ios_sync_pe_write */\n", "    wow64_ios_unsupported,               /* ios_sync_pe_write */\n    wow64_ios_unsupported,               /* steamclient_setup_trampolines */\n"),
+])
+# lsteamclient has more calls than any library of Wine's.
+swap("build/ntdll-unix/signal_arm64_ios.c", [("IOS_UNIXLIB_MAX_CODE     0x1000", "IOS_UNIXLIB_MAX_CODE     0x4000"), ('IOS_UNIXLIB_MAX_CODE_STR "0x1000"', 'IOS_UNIXLIB_MAX_CODE_STR "0x4000"')])

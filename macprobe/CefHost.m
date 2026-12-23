@@ -26,7 +26,7 @@ static NSString *steam_dir;
 static bool on_chip;  // the graphics chip paints the pages; Documents/cefsoft.txt leaves it to the processor
 void metal_fix(NSString *angle_shaders);
 extern NSString *own_folder(void), *valve_folder;
-extern void *valve_load(const char *name);
+extern int (*valve_program(const char *name))(int, char **);
 extern void valve_works(void);
 static Window **last_window;
 
@@ -393,15 +393,6 @@ static NSString *lay_out(void) {  // the folders Chromium expects around its pro
     if (![fm fileExistsAtPath:program]) [NSData.data writeToFile:program atomically:YES];
     return app;
 }
-static int (*entry(void *symbol_in_it))(int, char **) {
-    Dl_info i;
-    if (!symbol_in_it || !dladdr(symbol_in_it, &i)) return NULL;
-    const struct mach_header_64 *h = i.dli_fbase;
-    const struct load_command *c = (const void *)(h + 1);
-    for (uint32_t n = 0; n < h->ncmds; n++, c = (const void *)((const char *)c + c->cmdsize))
-        if (c->cmd == LC_MAIN) return (void *)((char *)h + ((const struct entry_point_command *)c)->entryoff);
-    return NULL;
-}
 static void start_helper(char *const argv[]) {
     static int started;
     if (started++) { probe_log("helper: asked to start again"); return; }
@@ -435,12 +426,8 @@ static void start_helper(char *const argv[]) {
     for (NSUInteger i = 0; i < args.count; i++) list[i] = strdup(args[i].UTF8String);
     int n = (int)args.count;
     NSThread *t = [[NSThread alloc] initWithBlock:^{
-        if (!valve_load("Steam Helper")) return;
-        // A program exports nothing useful to look up, so its start is found through its header.
-        extern uint32_t _dyld_image_count(void); extern const char *_dyld_get_image_name(uint32_t); extern const struct mach_header *_dyld_get_image_header(uint32_t);
-        int (*start)(int, char **) = NULL;
-        for (uint32_t i = 0; i < _dyld_image_count(); i++)
-            if (strstr(_dyld_get_image_name(i), "/MacOS/Steam Helper")) start = entry((void *)_dyld_get_image_header(i));
+        int (*start)(int, char **) = valve_program("Steam Helper");
+        if (!start) return;
         probe_log("helper: starting at %p", start);
         int r = start(n, list);
         probe_log("helper: ended with %d", r);

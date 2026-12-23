@@ -17,6 +17,7 @@ static IMP replace(Class c, SEL s, IMP with) {
     if (!class_addMethod(c, s, with, method_getTypeEncoding(m))) method_setImplementation(m, with);
     return old;
 }
+static bool from_angle(void *caller) { Dl_info i; return dladdr(caller, &i) && i.dli_fname && strstr(i.dli_fname, "/libGLESv2.dylib"); }
 static id (*their_library)(id, SEL, dispatch_data_t, NSError **) OWNED;
 OWNED static id my_library(id device, SEL s, dispatch_data_t data, NSError **error) {
     const void *p = NULL; size_t n = 0;
@@ -24,7 +25,7 @@ OWNED static id my_library(id device, SEL s, dispatch_data_t data, NSError **err
     // A compiled library begins with "MTLB" and then its platform: 0x8001 is macOS.
     bool mac = n > 8 && !memcmp(p, "MTLB", 4) && ((const uint8_t *)p)[4] == 1 && ((const uint8_t *)p)[5] == 0x80;
     (void)whole;
-    if (!mac) return their_library(device, s, data, error);
+    if (!mac || !from_angle(__builtin_return_address(0))) return their_library(device, s, data, error);
     CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
     NSString *source = [NSString stringWithContentsOfFile:source_path encoding:NSUTF8StringEncoding error:nil];
     MTLCompileOptions *o = [MTLCompileOptions new];
@@ -61,8 +62,7 @@ static BOOL no(id self, SEL s) { return NO; }
 static BOOL (*their_family)(id, SEL, NSInteger);
 static BOOL my_family(id d, SEL s, NSInteger family) {
     static int asked;
-    Dl_info i;
-    if (family == MTLGPUFamilyMac2 && !asked && dladdr(__builtin_return_address(0), &i) && i.dli_fname && strstr(i.dli_fname, "/libGLESv2.dylib")) {
+    if (family == MTLGPUFamilyMac2 && !asked && from_angle(__builtin_return_address(0))) {
         asked = 1;
         return YES;
     }

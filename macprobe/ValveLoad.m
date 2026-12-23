@@ -21,15 +21,17 @@ static const char *const spare[] = {"bz2.1.0", "sqlite3", "xml2.2", "resolv.9", 
                                     "iconv.2", "exslt.0", "form.5.4", "panel.5.4", "ncurses.5.4", "lzma.5", "tidy.A", "ffi", "mecab", "icucore.A", "objc.A", "z.1"};
 // Denied to iOS apps, or answered by this app: the import is renamed to start with Z, which libMacShim supplies.
 static const char owned[] = " semget semctl semop sem_open sem_close sem_unlink sem_post sem_wait sem_trywait shm_open shm_unlink fork system popen pclose"
-    " execv execvp posix_spawn dlopen dladdr _NSGetExecutablePath mmap munmap dlsym exit _exit CreateSimpleProcess bind connect IONotificationPortGetRunLoopSource"
-    " malloc_zone_register malloc_zone_unregister malloc_get_all_zones AudioObjectHasProperty AudioObjectGetPropertyData AudioObjectGetPropertyDataSize"
+    " execv execvp posix_spawn posix_spawn_file_actions_addchdir_np kevent kill waitpid waitid sysctl dlopen dladdr _NSGetExecutablePath mmap munmap dlsym exit _exit CreateSimpleProcess bind connect IONotificationPortGetRunLoopSource"
+    " bootstrap_check_in bootstrap_look_up malloc_zone_register malloc_zone_unregister malloc_get_all_zones AudioObjectHasProperty AudioObjectGetPropertyData AudioObjectGetPropertyDataSize"
     " AudioObjectSetPropertyData AudioObjectIsPropertySettable AudioObjectAddPropertyListener AudioObjectRemovePropertyListener"
     " AudioObjectAddPropertyListenerBlock AudioObjectRemovePropertyListenerBlock AudioDeviceCreateIOProcID AudioDeviceDestroyIOProcID AudioDeviceStart"
     " AudioDeviceStop AudioDeviceDuck AudioHardwareAddPropertyListener AudioHardwareRemovePropertyListener AudioHardwareCreateAggregateDevice"
     " AudioHardwareDestroyAggregateDevice ";
+static const char owned_by_game[] = " getpid getenv ";  // a game's own instance also has its own process number and environment
+static bool for_game;
 static bool is_owned(const char *name) {
     char want[128];
-    return snprintf(want, sizeof want, " %s ", name + 1) < (int)sizeof want && strstr(owned, want);
+    return snprintf(want, sizeof want, " %s ", name + 1) < (int)sizeof want && (strstr(owned, want) || (for_game && strstr(owned_by_game, want)));
 }
 
 static NSMutableDictionary<NSString *, NSString *> *names;  // Valve's file name -> the name it is loaded under
@@ -182,22 +184,29 @@ static bool adjust(uint8_t *d, size_t size, const char *file, NSString *loaded_a
 
 // Loading
 
-// Valve's files that run here, where Valve's packages have them. The web helper is a process of its own on a Mac, so it gets its own instance of two
-// libraries: file clones (kind 2) that go by other names in memory. Every other missing library is answered by libMacShim.
+// Valve's files that run here, where Valve's packages have them. The web helper and a game are processes of their own on a Mac, so each gets its own
+// instance of some libraries: file clones that go by other names in memory. Every other missing library is answered by libMacShim.
+enum { STEAM, HELPS, HELPS_CLONE, GAME, GAME_CLONE, SERVES };  // ipcserver removes the names that ended programs leave behind; launchd runs it on a Mac
 #define HELPER "webhelpers_osx/Frameworks/Steam Helper.app/Contents/MacOS/"
 #define CEF "webkit_osx/Frameworks/Chromium Embedded Framework.framework/Versions/A/"
-static struct { const char *path, *as; int helper; uint8_t *part; size_t size; bool adjusted; } files[] = {
+static struct { const char *path, *as; int kind; uint8_t *part; size_t size; bool adjusted; } files[] = {
     {"bins_osx/crashhandler.dylib"}, {"bins_osx/libtier0_s.dylib"}, {"bins_osx/libvstdlib_s.dylib"}, {"bins_osx/libaudio.dylib"},
     {"bins_osx/filesystem_stdio.dylib"}, {"bins_client_osx/steamclient.dylib"}, {"bins_osx/libvideo.dylib"}, {"bins_osx/vgui2_s.dylib"},
     {"bins_osx/chromehtml.dylib"}, {"bins_osx/steamservice.dylib"}, {"bins_osx/friendsui.dylib"}, {"bins_osx/steamui.dylib"},
-    {"MacOS/libtier0_s.dylib", "libhtier0.dylib", 2}, {"MacOS/libvstdlib_s.dylib", "libhvstdlib.dylib", 2}, {HELPER "Steam Helper", "helper", 1},
-    {CEF "Chromium Embedded Framework", "libcef.dylib", 1}, {CEF "Libraries/libEGL.dylib", NULL, 1}, {CEF "Libraries/libGLESv2.dylib", NULL, 1}};
+    {"MacOS/libtier0_s.dylib", "libhtier0.dylib", HELPS_CLONE}, {"MacOS/libvstdlib_s.dylib", "libhvstdlib.dylib", HELPS_CLONE},
+    {HELPER "Steam Helper", "helper", HELPS},
+    {CEF "Chromium Embedded Framework", "libcef.dylib", HELPS}, {CEF "Libraries/libEGL.dylib", NULL, HELPS}, {CEF "Libraries/libGLESv2.dylib", NULL, HELPS},
+    {"bins_osx/ipcserver", NULL, SERVES},
+    {"Game/libtier0_s.dylib", "libgtier0.dylib", GAME_CLONE}, {"Game/libvstdlib_s.dylib", "libgvstdlib.dylib", GAME_CLONE},
+    {"Game/steamclient.dylib", "gameclient.dylib", GAME_CLONE}};
 enum { FILES = sizeof files / sizeof *files };
 static NSString *root, *clones;
 
 static const char *leaf(const char *path) { const char *s = strrchr(path, '/'); return s ? s + 1 : path; }
 static const char *loaded_as(int i) { return files[i].as ?: leaf(files[i].path); }
-static NSString *full(int i) { return [files[i].helper == 2 ? clones : root stringByAppendingPathComponent:@(files[i].path)]; }
+static int group(int i) { return (files[i].kind + 1) / 2; }
+static bool cloned(int i) { return files[i].kind == HELPS_CLONE || files[i].kind == GAME_CLONE; }
+static NSString *full(int i) { return [cloned(i) ? clones : root stringByAppendingPathComponent:@(files[i].path)]; }
 
 static uint8_t *arm64_part(uint8_t *data, size_t *size) {
     struct fat_header *f = (void *)data;
@@ -242,9 +251,10 @@ bool valve_open(NSString *folder, NSString *links) {
     [fm createDirectoryAtPath:links withIntermediateDirectories:YES attributes:nil error:nil];
     clones = [links.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"clones"];
     [fm removeItemAtPath:clones error:nil];
-    [fm createDirectoryAtPath:[clones stringByAppendingPathComponent:@"MacOS"] withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *n in @[@"MacOS", @"Game"]) [fm createDirectoryAtPath:[clones stringByAppendingPathComponent:n] withIntermediateDirectories:YES attributes:nil error:nil];
     for (int i = 0; i < FILES; i++) {
-        if (files[i].helper == 2) clonefile([root stringByAppendingFormat:@"/bins_osx/%s", leaf(files[i].path)].fileSystemRepresentation, full(i).fileSystemRepresentation, 0);
+        for (int k = 0; cloned(i) && k < FILES; k++)
+            if (files[k].kind == STEAM && !strcmp(leaf(files[k].path), leaf(files[i].path))) clonefile(full(k).fileSystemRepresentation, full(i).fileSystemRepresentation, 0);
         uint8_t *data = shell_view(full(i).fileSystemRepresentation, &files[i].size, NULL);
         files[i].part = data ? arm64_part(data, &files[i].size) : NULL;
         if (!files[i].part) { probe_log("original: no %s", files[i].path); return false; }
@@ -257,12 +267,14 @@ bool valve_open(NSString *folder, NSString *links) {
 // The path of one of Valve's files, made ready for dyld; NULL if it is not one of those above.
 const char *valve_ready(const char *name) {
     int i = 0;
-    while (i < FILES && strcmp(leaf(files[i].path), leaf(name))) i++;
+    while (i < FILES && strcmp(leaf(files[i].path), leaf(name)) && strcmp(loaded_as(i), leaf(name))) i++;
     if (i == FILES) return NULL;
     for (int k = 0; k < FILES; k++) {  // what it uses must be ready too
-        if (!files[k].helper != !files[i].helper || files[k].adjusted) continue;
+        if (group(k) != group(i) || files[k].adjusted) continue;
         names = [NSMutableDictionary new];
-        for (int j = 0; j < FILES; j++) if (!files[j].helper == !files[k].helper) names[@(leaf(files[j].path))] = @(loaded_as(j));
+        for_game = files[k].kind == GAME_CLONE;
+        if (for_game) names[@"libaudio.dylib"] = @"libaudio.dylib";  // shared with Steam
+        for (int j = 0; j < FILES; j++) if (group(j) == group(k)) names[@(leaf(files[j].path))] = @(loaded_as(j));
         files[k].adjusted = true;
         if (!adjust(files[k].part, files[k].size, leaf(files[k].path), @(loaded_as(k)))) return NULL;
     }
@@ -274,4 +286,17 @@ void *valve_load(const char *name) {
     void *h = path ? dlopen(path, RTLD_NOW | RTLD_GLOBAL) : NULL;
     probe_log("original: %s %s in %.0f ms%s%s", name, h ? "loaded" : "FAILED", (CFAbsoluteTimeGetCurrent() - began) * 1000, h ? "" : ": ", h ? "" : dlerror());
     return h;
+}
+// Loads one of Valve's programs and finds where it starts. A program exports nothing useful to look up, so that is found through its header.
+int (*valve_program(const char *name))(int, char **) {
+    extern uint32_t _dyld_image_count(void); extern const char *_dyld_get_image_name(uint32_t); extern const struct mach_header *_dyld_get_image_header(uint32_t);
+    if (!valve_load(name)) return NULL;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        if (strcmp(leaf(_dyld_get_image_name(i)), name)) continue;
+        const struct mach_header_64 *h = (void *)_dyld_get_image_header(i);
+        const struct load_command *c = (const void *)(h + 1);
+        for (uint32_t n = 0; n < h->ncmds; n++, c = (const void *)((const char *)c + c->cmdsize))
+            if (c->cmd == LC_MAIN) return (void *)((char *)h + ((const struct entry_point_command *)c)->entryoff);
+    }
+    return NULL;
 }

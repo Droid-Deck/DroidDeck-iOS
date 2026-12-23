@@ -8,6 +8,8 @@
 !/*.sh
 !/*.py
 !/nav.js
+!/open-game.js
+!/dialog-buttons.js
 !/workers.js
 !/probe.c
 !/iosshim.c

@@ -43,8 +43,8 @@ case $1 in
   run) start "$2" ;;
   windows)
     M=${MADEIRA_SRC:-D:/dd-ios-wine/Madeira}/app/Madeira
-    echo libwindows.dylib > dev-files.txt; $PY push_tree.py $B wine/out dev-files.txt Documents/windows
-    (cd "$M" && find arm64ec-windows aarch64-windows nls prefix-template.tar.gz -type f) > dev-files.txt; $PY push_tree.py $B "$M" dev-files.txt Documents/windows | tail -1 ;;
+    (cd wine/out && find libwindows.dylib arm64ec-windows -type f) > dev-files.txt; $PY push_tree.py $B wine/out dev-files.txt Documents/windows
+    OUT=$PWD/wine/out; (cd "$M" && find arm64ec-windows aarch64-windows nls prefix-template.tar.gz -type f | while read -r f; do [ -f "$OUT/$f" ] || echo "$f"; done) > dev-files.txt; $PY push_tree.py $B "$M" dev-files.txt Documents/windows | tail -1 ;;
   *)
     build || { echo "build failed"; exit 1; }
     cp steamui-host/hosthtml.js macprobe/dev/; cp angle-src/shaders/mtl_internal_shaders_autogen.metal macprobe/dev/angle.metal

@@ -58,3 +58,35 @@ first("dxmt/src/airconv/dxbc_instructions.hpp", "#include <string>")
 # Our library is loaded without sharing its names with the rest of the app, so it has to look in itself.
 swap(METAL, [("dlsym(RTLD_DEFAULT", "dlsym(RTLD_SELF")])
 swap("build/ntdll-unix/signal_arm64_ios.c", [("dlsym( RTLD_DEFAULT, " + chr(34) + "madeira_get_present_count", "dlsym( RTLD_SELF, " + chr(34) + "madeira_get_present_count")])
+# Steam runs in the same app and has its own home folder.
+for path in ("app/Madeira/WineProcessBridge.m", "app/Madeira/WineServerBridge.m"):
+    swap(path, [("setenv(" + chr(34) + "HOME" + chr(34) + ", g_prefix_path, 1);", "/* HOME stays Steam's */")])
+# 8 GB for Windows programs with their own Chromium, mapped over whatever is there. Here that can be Steam's memory.
+swap("build/ntdll-unix/virtual_ios.c", [("if (anon_mmap_fixed( (void *)(uintptr_t)IOS_CAGE_BASE, IOS_CAGE_REAL_SIZE, PROT_NONE, 0 ) != MAP_FAILED)", "if (0 /* not next to Steam */)")])
+# Valve's lsteamclient.dll (Proton), has its other half in our library (inside.sh steam).
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("extern const void *ws2_32_unix_call_funcs[];", "extern const void *ws2_32_unix_call_funcs[];" + chr(10) + "extern const void *lsteamclient_unix_call_funcs[];"),
+    ("} else if (match && strstr(match, " + chr(34) + "ws2_32" + chr(34) + ")) {",
+     "} else if (match && strstr(match, " + chr(34) + "steamclient" + chr(34) + ")) {" + chr(10) + "            libname = " + chr(34) + "lsteamclient" + chr(34) + ";" + chr(10)
+     + "            funcs64 = (const void *)lsteamclient_unix_call_funcs;" + chr(10)
+     + "        } else if (match && strstr(match, " + chr(34) + "ws2_32" + chr(34) + ")) {"),
+])
+# A second name for the log. Apple's file service does not open files that have two.
+swap("build/ntdll-unix/process_ios.c", [("    if (link( src, dst ) == 0)", "    if (!link)")])
+# Valve's steam.exe ends when no other program is left, which the server says as it shuts down. This one stays, so it only says it.
+IDLE = "add_timeout_user( 2 * -TICKS_PER_SEC, server_idle, NULL )"
+swap("wine/server/process.c", [
+    ("static void server_shutdown_timeout( void *arg )" + chr(10) + "{", "static void server_idle( void *arg )" + chr(10) + "{" + chr(10) + "    shutdown_timeout = NULL;" + chr(10)
+     + "    if (shutdown_event) set_event( shutdown_event );" + chr(10) + "}" + chr(10) + "static void server_shutdown_timeout( void *arg )" + chr(10) + "{ /* and stop */"),
+    ("if (!--user_processes && !shutdown_stage && master_socket_timeout != TIMEOUT_INFINITE)", "if (!--user_processes && !shutdown_stage && !shutdown_timeout)"),
+    ("shutdown_timeout = add_timeout_user( master_socket_timeout, server_shutdown_timeout, NULL );", "shutdown_timeout = " + IDLE + ";"),
+    ("    if (!(reply->event = alloc_handle( current->process, shutdown_event, SYNCHRONIZE, 0 )))",
+     "    reset_event( shutdown_event );" + chr(10) + "    if (!(reply->event = alloc_handle( current->process, shutdown_event, SYNCHRONIZE, 0 )))"),
+])
+# Say which shader Metal does not take.
+swap(METAL, [
+    ("  params->ret_error = (obj_handle_t)err;\n  return STATUS_SUCCESS;\n}\n\nstatic NTSTATUS\n_MTLLibrary_newFunction(",
+     "  params->ret_error = (obj_handle_t)err;\n  if (!params->ret_library) fprintf(stderr, \"[metal] library refused: %s\\n\", err.description.UTF8String);\n  return STATUS_SUCCESS;\n}\n\nstatic NTSTATUS\n_MTLLibrary_newFunction("),
+    ("  params->ret = (obj_handle_t)[library newFunctionWithName:name];\n  [name release];",
+     "  params->ret = (obj_handle_t)[library newFunctionWithName:name];\n  if (!params->ret) fprintf(stderr, \"[metal] no function %s in library %p with %s\\n\", name.UTF8String, library, library.functionNames.description.UTF8String);\n  [name release];"),
+])
