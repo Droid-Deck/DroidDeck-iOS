@@ -7,8 +7,9 @@
   const REQUEST = 146, RESPONSE = 147, PROBE = 0x7ffffffffffffff0n, own = new Set(TOOLS.map(([name]) => name));
   const state = window.steamPlay = { answered: undefined, waiting: [] };
 
-  // The page learns from its address what it runs on. With Linux there, as on SteamOS, it has its settings for compatibility tools.
-  if (location.search.includes("PLATFORM=macos")) history.replaceState(null, "", location.href.replace("PLATFORM=macos", "PLATFORM=linux"));
+  // The page learns from its address what it runs on. With Linux there, as on SteamOS, it has its settings for compatibility tools, and with gamescope,
+  // SteamOS's compositor, it is made to be shown over games: see-through where it paints nothing, with its menus in the same window.
+  if (location.search.includes("PLATFORM=macos")) history.replaceState(null, "", location.href.replace("PLATFORM=macos", "PLATFORM=linux&IN_GAMESCOPE=true"));
 
   // With a controller, a Mac client wants to install a driver for Remote Play, which an iPhone cannot have.
   if (window.SteamClient?.RemotePlay) SteamClient.RemotePlay.RegisterForInputDriverPrompt = () => ({ unregister() {} });
@@ -113,7 +114,6 @@
       setTimeout(() => last === now && console.debug("composition " + now), now < 2 ? 0 : 80);
       return compose.call(screen, now, ...rest);
     };
-    Object.getPrototypeOf(page).BUseSeparateOverlayWindows = () => false;
     state.resume = () => { page.MenuStore.CloseSideMenus(); store.NavigateToRunningApp(); };
     // Steam takes a game for running as long as it knows a window of it, and nobody tells it here that the window is gone.
     const scope = store.ScopeRunningApps;

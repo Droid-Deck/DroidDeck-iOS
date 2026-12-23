@@ -14,8 +14,9 @@ static Pad on_screen, real, together;
 static unsigned changes = 1;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
-static void (*show_game)(bool);  // set while a game runs
+static void (*show_game)(int state);  // set while a game runs
 static bool game_shown;
+extern void cef_host_compose(int state);  // CefHost.m
 extern void steam_page_run(const char *script);  // CefHost.m
 
 static int16_t larger(int16_t a, int16_t b) { return abs(a) > abs(b) ? a : b; }
@@ -374,11 +375,20 @@ void controls_start(UIWindow *over) {
         [view rebuild];
     }];
 }
-// Main thread. Steam's page says what is to be seen (steam-play.js): from 2 on Steam.
-EX void controls_composition(int state) { if (show_game && game_shown != (state < 2)) show_game(state < 2); }
-// Main thread. A game has started (show: puts its window on the screen or away), was shown or hidden, or has ended (NULL).
-EX void controls_game(void (*show)(bool), bool on_screen_now) {
+// Main thread. Steam's page says what is to be seen (steam-play.js), with the numbers it gives SteamOS's compositor: 0 the game,
+// 1 a message over the game, 2 Steam's menus over the game, 3 Steam alone, 4 Steam's keyboard over what was there.
+EX void controls_composition(int state) {
+    static int now;
+    if (!show_game) return;
+    if (game_shown == (state < 2) && now == state) return;
+    now = state;
+    show_game(state);
+}
+// Main thread. A game has started (show: puts its window on the screen or away), another state was reached, or the game has ended (NULL).
+EX void controls_game(void (*show)(int state), int state) {
+    bool same = show == show_game && game_shown == (state < 2);
     show_game = show;
-    game_shown = on_screen_now;
-    [view rebuild];
+    game_shown = show && state < 2;
+    cef_host_compose(show ? state : 3);
+    if (!same) [view rebuild];
 }

@@ -51,7 +51,7 @@ typedef struct Page {
     CFTypeRef layer, popup, metal[2];
     cef_rect_t popup_at;
     int pictures;
-    bool visible;
+    bool hidden;  // a page without a window of its own, put away by Steam
 } Page;
 static Page *pages[128];
 
@@ -81,7 +81,7 @@ static void place(Page *p) {  // main thread
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     cef_rect_t at = rect_of(p);
     l.frame = CGRectMake(at.x, at.y, at.width, at.height);
-    l.hidden = p->window && (p->window->flags & W_HIDDEN);
+    l.hidden = p->window ? p->window->flags & W_HIDDEN : p->hidden;
     q.frame = CGRectMake(p->popup_at.x, p->popup_at.y, p->popup_at.width, p->popup_at.height);
     for (int i = 0; i < 2; i++) ((__bridge CALayer *)p->metal[i]).frame = (i ? q : l).bounds;
     [CATransaction commit];
@@ -275,13 +275,29 @@ static int CEF_CALLBACK my_before_popup(cef_life_span_handler_t *self, cef_brows
     *last_window = NULL;
     int stop = their_before_popup(self, b, f, url, name, how, gesture, features, info, client, settings, extra, no_js);
     probe_log("popup %s, %dx%d, windowless %d", stop ? "refused" : "allowed", info->bounds.width, info->bounds.height, info->windowless_rendering_enabled);
-    if (!stop && !info->windowless_rendering_enabled) take_over(info, *client);
+    if (!stop && !info->windowless_rendering_enabled) { settings->background_color = 0; take_over(info, *client); }  // 0: see-through
     return stop;
 }
 static cef_client_t *client_of(cef_browser_t *b, cef_browser_host_t **host) {
     *host = b->get_host(b);
     cef_client_t *c = *host ? (*host)->get_client(*host) : NULL;
     return c;
+}
+// Steam puts a page without a window away by telling Chromium alone, and brings it back the same way.
+static cef_browser_host_t *(CEF_CALLBACK *their_get_host)(cef_browser_t *);
+static void(CEF_CALLBACK *their_was_hidden)(cef_browser_host_t *, int);
+static void CEF_CALLBACK my_was_hidden(cef_browser_host_t *h, int hidden) {
+    cef_client_t *c = h->get_client(h);
+    Page *p = page_of_client(c);
+    if (p) p->hidden = hidden;
+    RELEASE(c);
+    their_was_hidden(h, hidden);
+    if (p) dispatch_async(dispatch_get_main_queue(), ^{ place(p); });
+}
+static cef_browser_host_t *CEF_CALLBACK my_get_host(cef_browser_t *b) {
+    cef_browser_host_t *h = their_get_host(b);
+    if (h && h->was_hidden != my_was_hidden) { their_was_hidden = h->was_hidden; h->was_hidden = my_was_hidden; }
+    return h;
 }
 static void CEF_CALLBACK my_after_created(cef_life_span_handler_t *self, cef_browser_t *b) {
     cef_browser_host_t *host;
@@ -296,6 +312,7 @@ static void CEF_CALLBACK my_after_created(cef_life_span_handler_t *self, cef_bro
         if (shown && p->window) host->set_focus(host, 1);
     } else RELEASE(host);
     RELEASE(c);
+    if (b->get_host != my_get_host) { their_get_host = b->get_host; b->get_host = my_get_host; }  // the helper keeps this browser
     their_after_created(self, b);
 }
 static void CEF_CALLBACK my_before_close(cef_life_span_handler_t *self, cef_browser_t *b) {
@@ -548,7 +565,24 @@ void cef_host_show(UIView *in, NSString *steam) {
     steam_dir = steam;
     screen = [[CefScreen alloc] initWithFrame:CGRectMake(0, 0, WIDE, TALL)];
     screen.clipsToBounds = YES;
+    screen.backgroundColor = UIColor.blackColor;
     [in addSubview:screen];
+}
+// Main thread. What of Steam is on the screen while a game runs, as SteamOS's compositor has it (controls_composition).
+// Over the game, Steam's page is see-through where it paints nothing.
+void cef_host_compose(int state) {
+    static UIColor *around;
+    UIView *in = screen.superview;
+    UIWindow *w = in.window;
+    bool over = state == 1 || state == 2 || state == 4;
+    if (!around) around = in.backgroundColor ?: UIColor.blackColor;
+    for (UIView *v in in.subviews) if (v != screen) v.hidden = over;
+    in.backgroundColor = over ? UIColor.clearColor : around;
+    screen.backgroundColor = over ? UIColor.clearColor : UIColor.blackColor;
+    w.opaque = !over;
+    w.backgroundColor = over ? UIColor.clearColor : UIColor.blackColor;
+    w.windowLevel = UIWindowLevelNormal + (over ? 1.5 : 0);  // the game's is 1, the controls' is 2
+    w.userInteractionEnabled = state != 1;
 }
 void cef_host_fit(void) {
     CGSize s = screen.superview.bounds.size;

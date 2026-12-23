@@ -19,6 +19,7 @@
 @end
 static UIWindow *window;
 static bool running;
+static int state;  // what is on the screen, see controls_composition in app/Controls.m
 static __weak UIWindow *before;
 
 @implementation GameScreen
@@ -68,12 +69,12 @@ static __weak UIWindow *before;
 - (void)touchesCancelled:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_up]; }
 @end
 
-// The app's controller (app/Controls.m) as an Xbox controller. While Steam is in front of the game, nothing is pressed.
+// The app's controller (app/Controls.m) as an Xbox controller. While Steam's menus are over the game, nothing is pressed.
 static void read_pad(void) {
     static unsigned (*read)(Pad *);
     if (!read) read = dlsym(RTLD_DEFAULT, "pad_read");
     Pad p = {0};
-    if (read && !window.hidden) read(&p);
+    if (read && state < 2) read(&p);
     static const uint32_t bit[16] = {PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_MENU, PAD_VIEW, PAD_L3, PAD_R3, PAD_L1, PAD_R1, 0, 0, PAD_A, PAD_B, PAD_X, PAD_Y};
     struct winios_gamepad s = {.connected = 1, .lx = p.lx, .ly = p.ly, .rx = p.rx, .ry = p.ry, .left_trigger = p.lt >> 7, .right_trigger = p.rt >> 7};
     for (int i = 0; i < 16; i++) if (p.low & bit[i]) s.buttons |= 1 << i;
@@ -90,17 +91,18 @@ static void read_pad(void) {
     touched = p.low & PAD_RIGHT_TOUCH;
     winios_gamepad_set_state(0, &s);
 }
-static void game_window_front(bool front);
-static void tell_controls(bool running) {
-    void (*game)(void (*)(bool), bool) = dlsym(RTLD_DEFAULT, "controls_game");
-    if (game) game(running ? game_window_front : NULL, running && !window.hidden);
+static void game_window_compose(int now);
+static void tell_controls(void) {
+    void (*game)(void (*)(int), int) = dlsym(RTLD_DEFAULT, "controls_game");
+    if (game) game(running ? game_window_compose : NULL, state);
 }
-// The Steam button puts the game away and shows Steam, and back. The game goes on.
-static void game_window_front(bool front) {
-    window.hidden = !front;
-    if (front) [window makeKeyAndVisible]; else [before makeKeyAndVisible];
-    winios_compositor_set_hidden(!front);
-    tell_controls(true);
+// Steam's menus open over the game, and its pages in place of it. The game goes on.
+static void game_window_compose(int now) {
+    state = now;
+    window.hidden = now == 3;
+    if (now < 2) [window makeKeyAndVisible]; else [before makeKeyAndVisible];
+    winios_compositor_set_hidden(now == 3);
+    tell_controls();
 }
 
 // Main thread only.
@@ -114,9 +116,10 @@ void game_window_show(void) {
     }
     for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow && w != window) before = w;
     running = true;
+    state = 0;
     [window makeKeyAndVisible];
     [window.rootViewController.view setNeedsLayout];
-    tell_controls(true);
+    tell_controls();
     // One reading per frame, as games ask for it.
     static CADisplayLink *link;
     if (!link) {
@@ -128,7 +131,7 @@ void game_window_hide(void) {
     window.hidden = YES;
     running = false;
     winios_gamepad_set_state(0, NULL);
-    tell_controls(false);
+    tell_controls();
     winios_compositor_set_hidden(1);
     [before makeKeyAndVisible];
 }
