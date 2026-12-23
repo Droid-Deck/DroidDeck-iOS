@@ -24,10 +24,51 @@ static bool load(void) {
     probe_log("windows: library %s in %.0f ms%s%s", lib ? "loaded" : "FAILED", (CFAbsoluteTimeGetCurrent() - began) * 1000, lib ? "" : ": ", lib ? "" : dlerror());
     return lib;
 }
+// Windows itself: Valve's files from the Proton that Steam downloaded (its script is given), and over them the few that have to be ours (wine/ours.txt).
+// All of them are links in one folder, which looks to Wine as if it had been installed there.
+static NSString *put_together(NSString *proton) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *own = windows_folder(), *files = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files"];
+    NSString *valves = [files stringByAppendingPathComponent:@"lib/wine/aarch64-windows"];
+    NSArray *theirs = [fm contentsOfDirectoryAtPath:valves error:nil];
+    if (!theirs.count) { probe_log("windows: no files in %s", valves.fileSystemRepresentation); return nil; }
+    NSString *to = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"run/windows"];
+    [fm removeItemAtPath:to error:nil];
+    [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *list = [NSString stringWithContentsOfFile:[own stringByAppendingPathComponent:@"without.txt"] encoding:NSUTF8StringEncoding error:nil];
+    NSSet *without = [NSSet setWithArray:[list componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] ?: @[]];
+    [fm createSymbolicLinkAtPath:[to stringByAppendingPathComponent:@"nls"] withDestinationPath:[files stringByAppendingPathComponent:@"share/wine/nls"] error:nil];
+    int valve = 0, ours = 0;
+    for (NSString *n in [fm contentsOfDirectoryAtPath:own error:nil]) {
+        NSString *from = [own stringByAppendingPathComponent:n], *here = [to stringByAppendingPathComponent:n];
+        if (![n hasSuffix:@"-windows"]) { [fm createSymbolicLinkAtPath:here withDestinationPath:from error:nil]; continue; }
+        [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
+        NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
+        for (NSString *f in mine) ours += !symlink([from stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
+        // Each file of Valve's holds the code for ARM programs and that for x64 ones.
+        for (NSString *f in theirs)
+            if (![mine containsObject:f] && ![without containsObject:f]) valve += !symlink([valves stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
+    }
+    probe_log("windows: %d files of Proton's and %d of ours", valve, ours);
+    return to;
+}
+// As Proton's script does: its fonts under the names that Windows has.
+static void link_fonts(NSString *proton, NSString *prefix) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *to = [prefix stringByAppendingPathComponent:@"drive_c/windows/Fonts"], *share = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files/share"];
+    [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *folder in @[@"fonts", @"wine/fonts"]) for (NSString *f in [fm contentsOfDirectoryAtPath:[share stringByAppendingPathComponent:folder] error:nil]) {
+        if (![@[@"ttf", @"ttc", @"otf", @"fon"] containsObject:f.pathExtension]) continue;
+        NSString *at = [to stringByAppendingPathComponent:f];
+        if ([fm destinationOfSymbolicLinkAtPath:at error:nil]) [fm removeItemAtPath:at error:nil];  // the app's folder changes when it is installed again
+        [fm createSymbolicLinkAtPath:at withDestinationPath:[NSString stringWithFormat:@"%@/%@/%@", share, folder, f] error:nil];
+    }
+}
+static NSString *windows;  // the folder that the program is started from
 bool game_start(NSString *prefix, NSString *program, NSString *arguments, NSString *start_in, char *const env[], void *client, void (*over)(int code)) {
     if (!load()) return false;
     bool (*start)(const char *, const char *, const char *, const char *, const char *, char *const *, void *, void (*)(const char *, ...), void (*)(int)) = dlsym(lib, "windows_start");
-    return start && start(windows_folder().fileSystemRepresentation, prefix.fileSystemRepresentation, program.UTF8String, arguments.UTF8String, start_in.UTF8String, env, client, probe_log, over);
+    return start && start((windows ?: windows_folder()).fileSystemRepresentation, prefix.fileSystemRepresentation, program.UTF8String, arguments.UTF8String, start_in.UTF8String, env, client, probe_log, over);
 }
 // Development only: Documents/windows.txt runs one program without Steam. Its lines are the program, its arguments and the folder to start in.
 bool game_test(void) {
@@ -136,6 +177,8 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
     NSArray *parts = [[program substringFromIndex:at.location + 11] pathComponents];  // common/<game>/...
     NSString *game = parts.count > 2 ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
     game_over = over;
+    if (!(windows = put_together(@(argv[0])))) return false;
+    link_fonts(@(argv[0]), prefix);
     pid_t (*number)(void) = dlsym(RTLD_DEFAULT, "running_game");
     set_numbers((uint32_t)strtoul(id, NULL, 10), number ? number() : getpid());
     setenv("MADEIRA_STEAM_APPID", id, 1);

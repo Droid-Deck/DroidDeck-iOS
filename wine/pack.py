@@ -1,16 +1,33 @@
-"""pack.py [Madeira's app/Madeira folder]: puts Wine and its files into one zip for the app to download. app/windows-pack.json says which."""
-import hashlib, json, os, sys, zipfile
+"""pack.py [--folder] [Madeira's app/Madeira folder]: puts our part of Wine (ours.txt) into one zip for the app to download. app/windows-pack.json says which.
+--folder: into the folder out/pack instead, for dev.sh."""
+import hashlib, json, os, shutil, sys, zipfile
 
 here = os.path.dirname(os.path.abspath(__file__))
+folder = "--folder" in sys.argv
+if folder:
+    sys.argv.remove("--folder")
+with open(os.path.join(here, "ours.txt")) as f:
+    wanted = {n for line in f if line[0] != "#" for n in line.split()}
 ours, madeira = os.path.join(here, "out"), sys.argv[1] if len(sys.argv) > 1 else "D:/dd-ios-wine/Madeira/app/Madeira"
-files = {}
-for root, names in ((madeira, ("arm64ec-windows", "aarch64-windows", "nls", "prefix-template.tar.gz")),
+files = {"without.txt": os.path.join(here, "without.txt")}
+for root, names in ((madeira, ("arm64ec-windows", "aarch64-windows", "prefix-template.tar.gz")),
                     (ours, ("arm64ec-windows", "libwindows.dylib", "windows.state"))):
     for name in names:
         top = os.path.join(root, name)
         found = [top] if os.path.isfile(top) else [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs]
         for f in found:
+            if name.endswith("-windows") and os.path.basename(f) not in wanted:
+                continue
             files[os.path.relpath(f, root).replace(os.sep, "/")] = f
+if folder:
+    to = os.path.join(ours, "pack")
+    shutil.rmtree(to, ignore_errors=True)
+    for name, f in files.items():
+        os.makedirs(os.path.dirname(os.path.join(to, name)), exist_ok=True)
+        shutil.copyfile(f, os.path.join(to, name))
+    with open(os.path.join(to, "version"), "w") as f:
+        f.write("dev")
+    sys.exit()
 to = os.path.join(ours, "windows.zip")
 with zipfile.ZipFile(to, "w") as z:
     for name in sorted(files):

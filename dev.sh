@@ -31,11 +31,8 @@ case $1 in
     echo "com.droiddeck.ios.$team" | tee .phone-app ;;
   run) start "$2" ;;
   windows)
-    M=${MADEIRA_SRC:-D:/dd-ios-wine/Madeira}/app/Madeira OUT=$PWD/wine/out
-    printf dev > wine/out/version
-    (cd wine/out && find version libwindows.dylib windows.state arm64ec-windows -type f) > logs/files.txt; $PY tools/push_tree.py "$B" wine/out logs/files.txt Documents/windows
-    (cd "$M" && find arm64ec-windows aarch64-windows nls prefix-template.tar.gz -type f | while read -r f; do [ -f "$OUT/$f" ] || echo "$f"; done) > logs/files.txt
-    $PY tools/push_tree.py "$B" "$M" logs/files.txt Documents/windows | tail -1 ;;
+    $PY wine/pack.py --folder "${MADEIRA_SRC:-D:/dd-ios-wine/Madeira}/app/Madeira" && (cd wine/out/pack && find . -type f | cut -c3-) > logs/files.txt
+    $PY tools/push_tree.py "$B" wine/out/pack logs/files.txt Documents/windows only ;;
   clean) for f in dev/app.dylib dev/libMacShim.dylib dev/angle.metal windows/version; do $PY tools/rm.py Documents/$f 2>/dev/null; done ;;
   *)
     bash build.sh code || { echo "build failed"; exit 1; }

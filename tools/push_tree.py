@@ -1,4 +1,5 @@
-"""push_tree.py <bundle id> <folder> <list file> <remote folder>: copies the listed files as they are, skipping ones already there unchanged."""
+"""push_tree.py <bundle id> <folder> <list file> <remote folder> [only]: copies the listed files as they are, skipping ones already there unchanged.
+only: also removes everything else from the remote folder."""
 import asyncio
 import hashlib
 import json
@@ -26,5 +27,15 @@ async def main():
             sent_file.parent.mkdir(exist_ok=True)
             sent_file.write_text(json.dumps(sent))
             print("copied %s, %.1f MB, sha256 %s" % (n, len(data) / 1e6, sha[:12]), flush=True)
+
+        if sys.argv[5:] == ["only"]:
+            wanted = {remote + "/" + n.strip() for n in names}
+            async for folder, _, files in s.walk(remote):
+                for f in files:
+                    if folder + "/" + f not in wanted:
+                        await s.rm_single(folder + "/" + f)
+                        sent.pop(folder + "/" + f, None)
+                        print("removed", f)
+            sent_file.write_text(json.dumps(sent))
 
 asyncio.run(main())

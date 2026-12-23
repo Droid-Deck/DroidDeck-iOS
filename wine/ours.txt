@@ -1,0 +1,14 @@
+# The Windows files that come from this app's own build. Everything else is Valve's, from the Proton that Steam downloads (app/Games.m puts them together),
+# but for those in without.txt: they need a Linux half that is not here, and programs do without them.
+# Tied to the part of Wine that is an iPhone library here
+ntdll.dll win32u.dll user32.dll gdi32.dll imm32.dll kernel32.dll kernelbase.dll nsi.dll wineios.drv
+bcrypt.dll crypt32.dll cryptnet.dll dnsapi.dll dwrite.dll mmdevapi.dll netapi32.dll secur32.dll ws2_32.dll winegstreamer.dll winspool.drv opengl32.dll
+# Madeira changed them for programs that share one process and have no services
+sechost.dll rpcrt4.dll combase.dll setupapi.dll cfgmgr32.dll dbghelp.dll mscoree.dll wininet.dll explorer.exe services.exe d2d1.dll d3d9.dll
+# The controller
+xinput1_1.dll xinput1_2.dll xinput1_3.dll xinput1_4.dll xinput9_1_0.dll xinputuap.dll dinput.dll dinput8.dll windows.gaming.input.dll
+# Graphics on Metal, and FEX
+d3d11.dll dxgi.dll d3d10core.dll d3d12.dll d3d12core.dll winemetal.dll madeira_d3d12.dll d3d9-wined3d.dll wined3d.dll winevulkan.dll vulkan-1.dll xtajit64.dll
+wow64.dll wow64win.dll wow64cpu.dll xtajit.dll
+# Valve's sources, built with ours
+steam.exe lsteamclient.dll
