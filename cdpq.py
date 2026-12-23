@@ -9,6 +9,8 @@ async def main():
         while True:
             m = json.loads(await asyncio.wait_for(ws.recv(), 60))
             if m.get("id") == 1:
+                if "error" in m:  # such as "Promise was collected"
+                    raise SystemExit(m["error"]["message"])
                 r = m["result"]
                 v = r["exceptionDetails"] if "exceptionDetails" in r else r["result"].get("value", r)
                 sys.stdout.buffer.write((v if isinstance(v, str) else json.dumps(v, indent=1, ensure_ascii=False)).encode())
