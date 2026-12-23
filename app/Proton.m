@@ -200,10 +200,24 @@ static NSArray<NSString *> *split(NSString *text, NSString *at) {
 - (NSDictionary *)settings:(NSMutableArray *)arguments {
     [self function:@"default_compat_config" of:nil];
     // What Steam knows about the game: names with commas between them, and arguments for the game, in which a comma has a backslash before it
-    NSString *more = [steam[@"STEAM_COMPAT_CONFIG"] stringByReplacingOccurrencesOfString:@"\\," withString:@"\1"];
-    for (NSString *one in [more componentsSeparatedByString:@","]) {
-        if ([one hasPrefix:@"cmdlineappend:"]) [arguments addObject:[[[one substringFromIndex:14] stringByReplacingOccurrencesOfString:@"\1" withString:@","] stringByReplacingOccurrencesOfString:@"\\\\" withString:@"\\"]];
-        else if (one.length) [config addObject:one];
+    NSString *more = steam[@"STEAM_COMPAT_CONFIG"];
+    NSString *prefix = @"cmdlineappend:";
+    for (NSUInteger start = 0; start < more.length;) {
+        NSRange rest = NSMakeRange(start, more.length - start);
+        BOOL argument = [more rangeOfString:prefix options:NSAnchoredSearch range:rest].location == start;
+        NSUInteger end = start, slashes = 0;
+        // Proton escapes a comma only after an odd run of backslashes in an argument.
+        for (; end < more.length; end++) {
+            unichar c = [more characterAtIndex:end];
+            if (c == ',' && (!argument || !(slashes & 1))) break;
+            slashes = c == '\\' ? slashes + 1 : 0;
+        }
+        NSString *one = [more substringWithRange:NSMakeRange(start, end - start)];
+        if (argument) {
+            NSString *value = [[one substringFromIndex:prefix.length] stringByReplacingOccurrencesOfString:@"\\," withString:@","];
+            [arguments addObject:[value stringByReplacingOccurrencesOfString:@"\\\\" withString:@"\\"]];
+        } else if (one.length) [config addObject:one];
+        start = end + 1;
     }
     [self function:@"__init__" of:@"Session"];
     [self function:@"init_session" of:nil];
