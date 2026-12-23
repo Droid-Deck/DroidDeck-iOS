@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Compile this translation unit alone for the iOS simulator, with -Wl,-export_dynamic.
+#import "../app/Controls.m"
+#include <assert.h>
+#if !TARGET_OS_SIMULATOR
+#error Simulator only
+#endif
+static int route=-1;
+EX int steam_input_pad(uint8_t *out){memset(out,0,20);return route;}
+void steam_page_run(const char *s){}
+void cef_host_compose(int state){}
+static void show(int state){controls_game(show,state);}
+int main(void) {
+    Pad s,g;
+    int leaked=0, fresh=0, reserved=0,wrong=0;
+    for(route=-1; route<=1; route++) for(int i=0;i<10;i++){
+        real=on_screen=(Pad){0};publish();
+        show(0);
+        real=(Pad){.low=PAD_A,.lx=24000,.rt=12000};publish();
+        // A tap ending the game can happen entirely between two reads by Steam.
+        controls_game(NULL,0);
+        pad_read_steam(&s);
+        if(s.low||s.lx||s.rt) leaked++;
+        real.low=PAD_B;publish();pad_read_steam(&s);
+        if(s.low==PAD_B && !s.lx && !s.rt) fresh++;
+        show(0);pad_read(&g);if(g.low||g.lx||g.rt) leaked++;
+        real=(Pad){0};publish();
+        on_screen=(Pad){.low=PAD_A|PAD_STEAM|PAD_RIGHT_TOUCH,.high=PAD_HIGH_QUICK,.right_x=21000};publish();
+        controls_composition(1);pad_read_steam(&s);
+        if((s.low&PAD_STEAM)&&s.high==PAD_HIGH_QUICK)reserved++;
+        if(!!(s.low&PAD_A)!=(route>=0))wrong++;
+        controls_composition(2);pad_read_steam(&s);
+        if(s.low!=PAD_STEAM||s.high!=PAD_HIGH_QUICK||s.right_x)leaked++;
+        on_screen=(Pad){0};publish();on_screen.low=PAD_Y;publish();
+        pad_read_steam(&s);if(s.low!=PAD_Y)wrong++;
+        controls_composition(0);pad_read(&g);if(g.low)leaked++;
+        on_screen=(Pad){0};publish();controls_game(NULL,0);
+    }
+    printf("transitions=30 leakedReads=%d fresh=%d reserved=%d wrongRoute=%d\n",leaked,fresh,reserved,wrong);
+    return leaked||fresh!=30||reserved!=30||wrong;
+}
