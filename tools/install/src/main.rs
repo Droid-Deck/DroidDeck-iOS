@@ -144,7 +144,7 @@ async fn main() -> Result<(), Report> {
         Some("certs") => {
             let mut signer = signed_in().await?;
             let team = signer.get_team().await?;
-            for c in signer.get_dev_session().list_ios_certs(&team).await? {
+            for c in signer.get_dev_session().list_all_development_certs(&team, None).await? {
                 let until = c.expiration_date.map(|d| d.to_xml_format()).unwrap_or_default();
                 println!("{}  until {until}  {}  {}", c.serial_number.unwrap_or_default(), c.machine_name.unwrap_or_default(), c.name.unwrap_or_default());
             }
