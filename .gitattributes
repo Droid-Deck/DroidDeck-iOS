@@ -1,1 +1,4 @@
-* text eol=lf
+* text=auto eol=lf
+*.png binary
+/app/cef/** linguist-vendored
+/app/angle.metal linguist-vendored
