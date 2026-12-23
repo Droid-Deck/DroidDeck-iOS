@@ -169,6 +169,8 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     extern bool session_begin(NSString *folder); extern void session_end(void (*signals)(void));  // Session.m
     if (!session_begin(folder)) return false;
     remember();
+    extern volatile int stop_programs_wanted;  // changes.py
+    stop_programs_wanted = 0;
     if (!code_pool()) { restore(); return false; }
     code_pool_used(true);
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];

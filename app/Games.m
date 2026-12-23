@@ -5,6 +5,9 @@
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 extern void probe_log(const char *fmt, ...);
@@ -217,7 +220,9 @@ extern void leaks_game(bool starts);
 // A game's connections to Steam end with its process; here they are closed for it, in a game's own order: first the users, then the connection. What
 // Steam keeps for a user points to what it keeps for the connection, and the next game would be given what is left.
 static void (*game_over)(int code);
+static void ended_early(int code);
 static volatile bool steam_is_stuck;
+static NSString *login_name;
 static void close_connections(void) {
     enum { RELEASE_USER = 6, IS_USER = 7 };  // of IClientEngine
     void *client = create_interface ? create_interface("SteamClient017", NULL) : NULL, *engine = create_interface ? create_interface("CLIENTENGINE_INTERFACE_VERSION005", NULL) : NULL;
@@ -244,6 +249,7 @@ static void ended(int code) {
     // Steam gives the next game all of the app's settings
     for (NSString *n in @[@"MADEIRA_STEAM_APPID", @"MADEIRA_STEAM_APPPATH", @"MADEIRA_WOW_HOLD_WINDOWS"]) unsetenv(n.UTF8String);
     if (game_over) game_over(code);
+    ended_early(code);
 }
 static bool is_32bit(NSString *program) {
     NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath:program];
@@ -283,6 +289,8 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     NSArray *parts = [[program substringFromIndex:at.location + 11] pathComponents];  // common/<game>/...
     NSString *game = parts.count > 2 ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
     game_over = over;
+    const char *name = value(env, "SteamUser") ?: value(env, "SteamAppUser");
+    login_name = name ? @(name) : nil;
     leaks_game(true);
     if (!(windows = put_together(@(argv[0])))) return false;
     link_proton(@(argv[0]), prefix);
@@ -294,19 +302,79 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);
 }
-// Rare: the last game left something behind that only a new start of the app clears. Steam itself says nothing then.
-static void ask_to_close(void) {
-    static UIWindow *window;
-    if (window) return;
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)s];
-    window.windowLevel = UIWindowLevelAlert;
-    window.rootViewController = [UIViewController new];
-    window.hidden = NO;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"The game can't start" message:@"The last game didn't close completely. Close DroidDeck and open it again, then you can play." preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { window.hidden = YES; window = nil; }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Close DroidDeck" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { _exit(0); }]];
-    [window.rootViewController presentViewController:a animated:YES completion:nil];
+// Steam itself says nothing when a game does not start or ends at once.
+static UIWindow *telling;
+static void told(void) { telling.hidden = YES; telling = nil; }
+static void tell(NSString *title, NSString *message, NSString *button, void (^action)(void)) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (telling) return;
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) telling = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)s];
+        telling.windowLevel = UIWindowLevelAlert;
+        telling.rootViewController = [UIViewController new];
+        telling.hidden = NO;
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:button ? @"Later" : @"OK" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { told(); }]];
+        if (button) [a addAction:[UIAlertAction actionWithTitle:button style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { action(); }]];
+        [telling.rootViewController presentViewController:a animated:YES completion:nil];
+    });
 }
+// Rare: the last game left something behind that only a new start of the app clears.
+static void ask_to_close(void) {
+    tell(@"The game can't start", @"The last game didn't close completely. Close DroidDeck and open it again, then you can play.", @"Close DroidDeck", ^{ _exit(0); });
+}
+// The logs of the last game, without the number and the login name of the Steam account. Steam gives a game the name in its settings, which Wine's log lists.
+static void share_logs(void) {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    NSMutableArray *files = [NSMutableArray new];
+    NSString *name = login_name;
+    for (NSString *n in @[@"shell.log", @"probe.log", @"madeira-log.txt"]) {
+        NSData *d = [NSData dataWithContentsOfFile:[documents stringByAppendingPathComponent:n]];
+        NSString *s = d ? [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding] : nil;
+        s = [s stringByReplacingOccurrencesOfString:@"7656[0-9]{13}|(?<=userdata/)[0-9]+" withString:@"(account)" options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
+        if (name.length) s = [s stringByReplacingOccurrencesOfString:name withString:@"(name)" options:NSCaseInsensitiveSearch range:NSMakeRange(0, s.length)];
+        NSURL *to = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"DroidDeck-" stringByAppendingString:n]]];
+        if ([[s dataUsingEncoding:NSISOLatin1StringEncoding] writeToURL:to atomically:YES]) [files addObject:to];
+    }
+    UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
+    a.completionWithItemsHandler = ^(UIActivityType t, BOOL done, NSArray *items, NSError *e) { told(); };
+    a.popoverPresentationController.sourceView = telling.rootViewController.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(telling.bounds), CGRectGetMidY(telling.bounds), 1, 1);
+    [telling.rootViewController presentViewController:a animated:YES completion:nil];
+}
+// Games are at 0x7000000000 and above (Windows.m). iOS gives an app addresses that high, and the memory for a game, only with this right.
+static bool has_right(NSString *name) {
+    CFTypeRef (*mine)(CFAllocatorRef) = dlsym(RTLD_DEFAULT, "SecTaskCreateFromSelf");
+    CFTypeRef (*get)(CFTypeRef, CFStringRef, CFErrorRef *) = dlsym(RTLD_DEFAULT, "SecTaskCopyValueForEntitlement");
+    CFTypeRef task = mine && get ? mine(NULL) : NULL;
+    id value = task ? CFBridgingRelease(get(task, (__bridge CFStringRef)name, NULL)) : nil;
+    if (task) CFRelease(task);
+    return !task || [value isEqual:@YES];
+}
+static bool has_room(void) {
+    task_vm_info_data_t i = {0};
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &n) || n < TASK_VM_INFO_REV2_COUNT) return true;
+    struct utsname phone;
+    uname(&phone);
+    bool right = has_right(@"com.apple.developer.kernel.increased-memory-limit");
+    probe_log("game: %s, iOS %s, %zu MB left, addresses up to %llx, memory right %d", phone.machine, UIDevice.currentDevice.systemVersion.UTF8String,
+              os_proc_available_memory() >> 20, i.max_address, right);
+    if (i.max_address >= 0x7400000000) return true;
+    if (right) tell(@"Games can't run on this device", @"iOS gives apps fewer addresses here than Windows games need. Steam works, games don't.", nil, nil);
+    else tell(@"Games can't run in this install", @"DroidDeck was installed without Apple's \u201cIncreased Memory Limit\u201d right. Steam works without it, games don't.\n\n"
+              "Install the app again with a tool that gives it this right, such as iloader.", nil, nil);
+    return false;
+}
+void game_stop(void);
+static volatile bool asked_to_stop;
+static uint64_t pictures_before;
+extern uint64_t game_pictures(void);
+static void ended_early(int code) {
+    if (asked_to_stop || game_pictures() != pictures_before) return;
+    probe_log("game: ended with %d before it drew anything", code);
+    tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitHub.", @"Share the log", ^{ share_logs(); });
+}
+
 // Steam's threads have no autorelease pool.
 // How many pictures games have drawn so far, for the log
 uint64_t game_pictures(void) {
@@ -315,13 +383,18 @@ uint64_t game_pictures(void) {
 }
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
+        if (!has_room()) return false;
+        asked_to_stop = false;
+        pictures_before = game_pictures();
         bool good = !steam_is_stuck && run(argv, env, folder, over);
+        if (asked_to_stop) game_stop();  // while it was being prepared
         bool (*again)(void) = lib ? dlsym(lib, "windows_can_start") : NULL;
-        if (!good && (steam_is_stuck || (again && !again()))) dispatch_async(dispatch_get_main_queue(), ^{ ask_to_close(); });
+        if (!good && (steam_is_stuck || (again && !again()))) ask_to_close();
         return good;
     }
 }
 __attribute__((visibility("default"))) void game_stop(void) {
     void (*stop)(void) = lib ? dlsym(lib, "windows_stop") : NULL;
+    asked_to_stop = true;
     if (stop) stop();
 }

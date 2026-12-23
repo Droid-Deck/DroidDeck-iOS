@@ -121,12 +121,12 @@ swap(METAL, [
      "  params->ret = (obj_handle_t)metal_owned([library newFunctionWithName:name]);\n  if (!params->ret) fprintf(stderr, \"[metal] no function %s in library %p with %s\\n\", name.UTF8String, library, library.functionNames.description.UTF8String);\n  [name release];"),
 ])
 # Steam's Stop button: end the game and all that it started, but not steam.exe, which then finishes as after any game. The server stays.
+# The wish holds until the next game (Windows.m): it can come before steam.exe has started the game.
 STOP = """
 volatile int stop_programs_wanted;
 void stop_programs(void)
 {
     struct process *process;
-    stop_programs_wanted = 0;
 again:
     LIST_FOR_EACH_ENTRY( process, &process_list, struct process, entry )
     {
@@ -137,8 +137,8 @@ again:
 }
 """
 f = ROOT / "wine/server/process.c"
-if "stop_programs_wanted" not in f.read_text():
-    f.write_text(f.read_text().rstrip() + chr(10) + STOP)
+if STOP not in f.read_text():
+    f.write_text(f.read_text().split(chr(10) + "volatile int stop_programs_wanted;")[0].rstrip() + chr(10) + STOP)
 swap("build/wineserver/fd_ios.c", [("            /* Check stop flag */\n", "            extern volatile int stop_programs_wanted; extern void stop_programs(void);\n            if (stop_programs_wanted) stop_programs();\n            /* Check stop flag */\n")])
 # How a killed program's threads end: Killed.m.
 swap("build/wineserver/mach_ios.c", [("    mach_port_t process_port = get_process_port( thread->process );\n\n    if (thread->unix_pid != -1 && process_port)",
