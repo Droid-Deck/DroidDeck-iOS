@@ -75,6 +75,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     c.baseBackgroundColor = blue(); c.baseForegroundColor = filled ? UIColor.whiteColor : blue();
     UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    b.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;  // for the colours it has while it is off
     return b;
 }
 - (void)viewDidLoad {
@@ -103,7 +104,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     [self.view addSubview:all];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     NSLayoutConstraint *wide = [all.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-32];
-    wide.priority = UILayoutPriorityDefaultHigh;
+    wide.priority = UILayoutPriorityRequired - 1;
     [NSLayoutConstraint activateConstraints:@[
         [logo.widthAnchor constraintEqualToConstant:64], [logo.heightAnchor constraintEqualToConstant:64],
         [left.widthAnchor constraintEqualToAnchor:all.widthAnchor multiplier:.38], [self.main.widthAnchor constraintEqualToAnchor:left.widthAnchor],
@@ -142,6 +143,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 - (void)download:(NSString *)file {
     if (self.busy) return;
     self.busy = true;
+    [self title:@"Downloading" of:self.main];
     self.main.enabled = NO; self.second.hidden = YES;
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     Tell (^into)(Step *) = ^(Step *s) {
