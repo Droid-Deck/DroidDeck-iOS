@@ -626,12 +626,9 @@ EX void Zree(void *p) { if (chromiums(p)) chromium_zone->free(chromium_zone, p);
 EX void *Zealloc(void *p, size_t size) { return chromiums(p) ? chromium_zone->realloc(chromium_zone, p, size) : realloc(p, size); }
 EX size_t Zalloc_size(const void *p) { return chromiums(p) ? chromium_zone->size(chromium_zone, p) : malloc_size(p); }
 // The Mac's audio device functions exist inside iOS, but using them starts an audio server in the app, and iOS ends the app for it.
+// MacAudio.m answers those that ask about devices.
 #define NO_AUDIO_DEVICES(name) EX int32_t name(void) { return 0x77686F3F; }  // 'who?': unknown property
-EX uint8_t ZudioObjectHasProperty(void) { return 0; }
-NO_AUDIO_DEVICES(ZudioObjectGetPropertyData) NO_AUDIO_DEVICES(ZudioObjectGetPropertyDataSize) NO_AUDIO_DEVICES(ZudioObjectSetPropertyData)
-NO_AUDIO_DEVICES(ZudioObjectIsPropertySettable) NO_AUDIO_DEVICES(ZudioObjectAddPropertyListener)
-NO_AUDIO_DEVICES(ZudioObjectRemovePropertyListener) NO_AUDIO_DEVICES(ZudioObjectAddPropertyListenerBlock)
-NO_AUDIO_DEVICES(ZudioObjectRemovePropertyListenerBlock) NO_AUDIO_DEVICES(ZudioDeviceCreateIOProcID) NO_AUDIO_DEVICES(ZudioDeviceDestroyIOProcID)
+NO_AUDIO_DEVICES(ZudioDeviceCreateIOProcID) NO_AUDIO_DEVICES(ZudioDeviceDestroyIOProcID)
 NO_AUDIO_DEVICES(ZudioDeviceStart) NO_AUDIO_DEVICES(ZudioDeviceStop) NO_AUDIO_DEVICES(ZudioHardwareCreateAggregateDevice)
 NO_AUDIO_DEVICES(ZudioHardwareAddPropertyListener) NO_AUDIO_DEVICES(ZudioHardwareRemovePropertyListener)
 NO_AUDIO_DEVICES(ZudioHardwareDestroyAggregateDevice) NO_AUDIO_DEVICES(ZudioDeviceDuck)
