@@ -291,3 +291,26 @@ swap("build/ntdll-unix/virtual_ios.c", [
     ("    /* ml2020: the guard is the window's own top page (see ios_wow_guard_inside) */\n",
      "    { extern void give_window( unsigned long at ); give_window( base ); }\n    /* ml2020: the guard is the window's own top page (see ios_wow_guard_inside) */\n"),
 ])
+# The place in the pool that a library had goes to the same library in the next program, and to others only when there is no other place. Where a library's
+# data was, no code runs any more, so places that are cut up differently for each game are lost bit by bit.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("        if (best < 0 || fl[i].size < fl[best].size) best = i;\n",
+     "        if (best < 0 || (!fl[i].tag == !fl[best].tag ? fl[i].size < fl[best].size : !fl[i].tag)) best = i;\n"),
+    ("        if (ios_pool_keep_big( ios_pool_freelist[i].size, alloc_size, bump_ok ))\n",
+     "        if ((bump_ok && ios_pool_freelist[i].tag) || ios_pool_keep_big( ios_pool_freelist[i].size, alloc_size, bump_ok ))\n"),
+])
+# Mesa's stored shaders belong to one build of this library, which is read from memory: the file is not always there under its name.
+swap("build/win32u-unix/opengl_ios.c", [
+    ("static BOOL mkdir_p( char *path )\n{\n",
+     """static void loaded_id( char hex[33] )
+{
+    const unsigned char *top = (const unsigned char *)&__dso_handle, *at = top + 32;
+    for (unsigned int n = *(const unsigned int *)(top + 16); n--; at += *(const unsigned int *)(at + 4))
+        if (*(const unsigned int *)at == 0x1b) for (int b = 0; b < 16; b++) sprintf( hex + 2 * b, "%02x", at[8 + b] );
+}
+
+static BOOL mkdir_p( char *path ) /* loaded_id */
+{
+"""),
+    ('if (!macho_uuid( osmesa_path, id )) strcpy', 'if (!macho_uuid( osmesa_path, id )) loaded_id( id ); if (!*id) strcpy'),
+])
