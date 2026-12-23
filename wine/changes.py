@@ -349,3 +349,12 @@ swap("wine/dlls/ntdll/heap.c", [
     ("    *commit_size = ROUND_SIZE( *commit_size, align - 1 );\n\n#ifdef __i386__\n", "    *commit_size = ROUND_SIZE( *commit_size, align - 1 );\n    if (heap_top_down_hack) reserve_flags |= MEM_TOP_DOWN;\n\n#ifdef __i386__\n"),
     ("                                               MEM_RESERVE | MEM_COMMIT, get_protection_type( flags ) )))", "                                               reserve_flags | MEM_COMMIT, get_protection_type( flags ) )))"),
 ])
+
+# Pages that change often lose their write protection, and code on them is to check itself instead. The 32-bit module never told FEX which pages those
+# are, so there the old translation ran on for good: Mono in TIS-100 relinked the same calls 1.4 million times.
+swap("FEX/Source/Windows/WOW64/Module.cpp", [("  void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override {",
+"""  bool IsHotSMCCodePage(uint64_t Address) override {
+    return InvalidationTracker->IsHotSMCPage(GuestWindow::ToHost(Address));
+  }
+
+  void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override {""")])
