@@ -130,7 +130,7 @@ int mkstemp(char *path) { return opened(REAL(mkstemp)(path), WINE); }
 int socket(int domain, int type, int protocol) { return opened(REAL(socket)(domain, type, protocol), WINE); }
 int accept(int fd, struct sockaddr *from, socklen_t *size) { return opened(REAL(accept)(fd, from, size), WINE); }
 int dup(int fd) { return opened(REAL(dup)(fd), WINE); }
-int dup2(int fd, int to) { int got = REAL(dup2)(fd, to); return got < 0 ? got : opened(got, WINE); }
+int dup2(int fd, int to) { int got = REAL(dup2)(fd, to); return got <= 2 ? got : opened(got, WINE); }  // 0 to 2 are put back, not closed
 int pipe(int fd[2]) { int bad = REAL(pipe)(fd); if (!bad) { bool w = WINE; opened(fd[0], w); opened(fd[1], w); } return bad; }
 int socketpair(int domain, int type, int protocol, int fd[2]) { int bad = REAL(socketpair)(domain, type, protocol, fd); if (!bad) { bool w = WINE; opened(fd[0], w); opened(fd[1], w); } return bad; }
 ssize_t recvmsg(int fd, struct msghdr *message, int flags) {
@@ -316,6 +316,10 @@ static void restore_variables(void) {
 
 static int open_files(void) { int n = 0; for (int i = 0; i < getdtablesize() && i < 10240; i++) n += fcntl(i, F_GETFD) != -1; return n; }
 static int files_before;
+// Wine makes the standard files its own. Steam and the web helper print to them as well, so they are never without one: what they print would go to
+// whatever is opened next.
+static int standard[3];
+static void put_back_standard(void) { for (int i = 0; i < 3; i++) if (standard[i] >= 0) { REAL(dup2)(standard[i], i); REAL(close)(standard[i]); } }
 bool session_begin(NSString *folder) {
     if (!started) {
         pthread_key_create(&living, leaving);
@@ -325,6 +329,7 @@ bool session_begin(NSString *folder) {
     if (unclean) { note("windows: the last program left something behind; the app has to be started again"); return false; }
     over = false; helpers = loops = 0;
     files_before = open_files();
+    for (int i = 0; i < 3; i++) standard[i] = REAL(dup)(i);
     return true;
 }
 // After Wine's first thread has ended. signals: puts the app's signal handlers back.
@@ -347,6 +352,7 @@ void session_end(void (*signals)(void)) {
     ios_end_exception_port();
     left |= threads_left(0, 5000);
     signals();
+    put_back_standard();
     if (left) {
         unclean = true;
         for (int i = 0; i < THREADS; i++) {
