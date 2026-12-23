@@ -1,10 +1,15 @@
 # DroidDeck for iOS
 
+[![Opening the app, playing Thumper from Steam and quitting it from Steam's menu](docs/demo.webp)](docs/demo.mp4)
+
+<sub>Recorded on an iPhone 15 Plus, with waits cut short. A PC unlocked the app here in place of StikDebug. [Sharper video](docs/demo.mp4)</sub>
+
 Runs your Steam library on an iPhone, without a jailbreak and without streaming, as [DroidDeck](https://github.com/Droid-Deck/DroidDeck) does on Android.
 An early version: expect rough edges.
 
 The app is small. At its first start it downloads **Steam from Valve's servers**, checks it against Valve's hashes, and never changes it. Steam runs in
-its SteamOS mode, and Windows games run through Wine, FEX and DXMT on the iPhone's GPU. Nothing of Valve's is in this repository or in the app.
+its SteamOS mode. Windows games run on the files of the Proton that Steam downloads, with Wine's lower half, FEX and DXMT built for the iPhone and its
+GPU. Nothing of Valve's is in this repository or in the app.
 
 ## Installing
 
@@ -17,7 +22,7 @@ You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, ab
 3. Open DroidDeck. It downloads what it needs, asks StikDebug to unlock it, and Steam starts.
 
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees either
-as a Steam Deck's controls.
+as a Steam Deck's controls. In a game, STEAM opens Steam's menu over it: resume or quit from there.
 
 ## How it works
 
@@ -39,7 +44,9 @@ Everything outside the signed program has to be approved by the debugger before 
 scripts, plus one that copies approved code. Once Steam has drawn its first page the debugger lets go; approved code keeps running.
 
 Wine, FEX and DXMT come from [Madeira](https://github.com/willfaust/Madeira), which made them work in one iOS process, with parts of Valve's
-[Proton](https://github.com/ValveSoftware/Proton) on top. `wine/make.sh` has the exact versions.
+[Proton](https://github.com/ValveSoftware/Proton) on top. `wine/make.sh` has the exact versions. A game gets Proton's own Windows files as Steam
+downloaded them, except those in `wine/ours.txt`, which are tied to the lower half and come from this build, and those in `wine/without.txt`, which need
+a Linux program that is not here.
 
 ## Building
 
@@ -64,6 +71,7 @@ With an iPhone on USB, `dev.sh` signs and installs the app, and after that repla
 bash dev.sh login      # once: sign in with an Apple ID; a free one will do
 bash dev.sh install    # build, sign and install; or an IPA: bash dev.sh install DroidDeck.ipa
 bash dev.sh            # build, copy, start unlocked from the PC, show the log
+bash dev.sh wait       # unlock from the PC when the app is opened by its icon
 bash dev.sh windows    # copy a newly built Wine
 bash dev.sh clean      # back to what the app came with
 ```
@@ -73,7 +81,7 @@ bash dev.sh clean      # back to what the app came with
 | `tools/install` | signs an IPA and installs it, for `dev.sh install` |
 | `tools/again.sh <name> <times>` | starts Steam, then plays and quits a game that many times, with memory use and crashes |
 | `tools/win.sh <seconds> <program>` | runs one Windows program without Steam |
-| `tools/cdp.py <page> <file or -e code>` | runs JavaScript in one of Steam's pages |
+| `tools/cdp.py <page> <file>` | runs JavaScript in one of Steam's pages |
 | `tools/pshot.sh`, `tools/slog.sh`, `tools/crash.sh` | screenshot, Steam's logs, newest crash report |
 | `tools/stacks.py`, `tools/whereis.py` | where every thread is; which function an address belongs to |
 | `tools/scfind.py`, `tools/objcfn.py`, `tools/findref.py`, `tools/arm.py` | read libraries |

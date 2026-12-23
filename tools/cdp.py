@@ -1,4 +1,4 @@
-"""cdp.py <page title part> <js file>: like cdp.py, but writes the whole answer as UTF-8."""
+"""cdp.py <page title part> <js file>: runs the file in a page of Steam and writes the answer, of an await too."""
 import asyncio, json, sys, urllib.request
 import websockets
 async def main():

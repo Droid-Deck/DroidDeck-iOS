@@ -8,6 +8,7 @@
 !/build.sh
 !/dev.sh
 !/app/
+!/docs/
 !/wine/
 !/tools/
 /wine/out/
