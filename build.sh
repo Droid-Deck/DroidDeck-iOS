@@ -24,7 +24,7 @@ rm -f build/failed
 
 jobs=()
 for f in "${SHIM[@]}" "${APP[@]}" "${SHELL_PARTS[@]}"; do
-  [ build/$f.o -nt app/$f.m ] && [ -z "$(find app wine -maxdepth 1 -name '*.h' -newer build/$f.o)" ] && continue
+  [ build/$f.o -nt app/$f.m ] && [ -z "$(find app wine -maxdepth 1 \( -name '*.h' -o -name '*.js' \) -newer build/$f.o)" ] && continue
   { "${CC[@]}" "${FLAGS[@]}" -c app/$f.m -o build/$f.o || { rm -f build/$f.o; touch build/failed; }; } & jobs+=($!)
 done
 for j in "${jobs[@]}"; do wait "$j"; done

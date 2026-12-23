@@ -321,11 +321,39 @@ static cef_life_span_handler_t *CEF_CALLBACK my_life_span(cef_client_t *c) {
     h->on_before_popup = my_before_popup; h->on_after_created = my_after_created; h->on_before_close = my_before_close;
     return h;
 }
+// Steam's own page gets a script (steam-play.js) as soon as it starts to load.
+__asm__(".section __TEXT,__const\n.globl _steam_play_js\n_steam_play_js:\n.incbin \"app/steam-play.js\"\n.byte 0\n.text\n");
+extern const char steam_play_js[];
+extern NSString *steam_play_tools(void);
+static cef_load_handler_t *(CEF_CALLBACK *their_load)(cef_client_t *);
+static void(CEF_CALLBACK *their_load_start)(cef_load_handler_t *, cef_browser_t *, cef_frame_t *, cef_transition_type_t);
+static void CEF_CALLBACK my_load_start(cef_load_handler_t *self, cef_browser_t *b, cef_frame_t *f, cef_transition_type_t how) {
+    // Valve builds Chromium with UTF-8 strings, unlike the headers here.
+    static const char ours[] = "https://steamloopback.host/";
+    cef_string_utf8_t *at = f->is_main(f) ? (cef_string_utf8_t *)f->get_url(f) : NULL;
+    if (at && at->length >= sizeof ours - 1 && !memcmp(at->str, ours, sizeof ours - 1)) {
+        NSData *js = [[NSString stringWithFormat:@"{const TOOLS=%@;%@}", steam_play_tools(), @(steam_play_js)] dataUsingEncoding:NSUTF8StringEncoding];
+        cef_string_utf8_t code = {.str = (char *)js.bytes, .length = js.length}, name = {0};
+        f->execute_java_script(f, (cef_string_t *)&code, (cef_string_t *)&name, 0);
+    }
+    if (at && at->dtor) at->dtor(at->str);
+    if (their_load_start) their_load_start(self, b, f, how);
+}
+static cef_load_handler_t *CEF_CALLBACK my_load(cef_client_t *c) {
+    static cef_load_handler_t own = {.base = {.size = sizeof own, .add_ref = keep, .release = kept, .has_one_ref = one, .has_at_least_one_ref = one}};
+    cef_load_handler_t *h = (their_load ? their_load(c) : NULL) ?: &own;
+    if (h->on_load_start == my_load_start) return h;
+    their_load_start = h->on_load_start;
+    h->on_load_start = my_load_start;
+    return h;
+}
 // Steam's first page is hidden and has no window, but it opens the pages that do, so every client is watched.
 static void watch_client(cef_client_t *client) {
     if (client->base.size < sizeof *client || client->get_life_span_handler == my_life_span) return;
     their_life_span = client->get_life_span_handler;
     client->get_life_span_handler = my_life_span;
+    their_load = client->get_load_handler;
+    client->get_load_handler = my_load;
 }
 static void take_over(cef_window_info_t *info, cef_client_t *client) {
     if (client->base.size < sizeof *client) {  // Valve adds its own entries at the end

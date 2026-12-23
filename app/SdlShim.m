@@ -1,6 +1,7 @@
 // The part of SDL3 that steamui calls and that must answer something real; the rest are generated stubs.
 #import <UIKit/UIKit.h>
 #include <mach/mach_time.h>
+#include <pthread.h>
 #include <stdbool.h>
 
 #define EX __attribute__((visibility("default")))
@@ -16,6 +17,11 @@ EX const char *SDL_GetError(void) { return ""; }
 EX const char *SDL_GetPlatform(void) { return "macOS"; }
 EX const char *SDL_GetRevision(void) { return "SDL-release-3.2.0"; }
 EX uint64_t SDL_GetTicks(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000; }
+// Steam opens and reads controllers only while it holds this lock.
+static pthread_mutex_t joysticks = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+EX void SDL_LockJoysticks(void) { pthread_mutex_lock(&joysticks); }
+EX bool SDL_TryLockJoysticks(void) { return !pthread_mutex_trylock(&joysticks); }
+EX void SDL_UnlockJoysticks(void) { pthread_mutex_unlock(&joysticks); }
 EX void SDL_free(void *p) { free(p); }
 EX int SDL_abs(int v) { return abs(v); }
 EX uint32_t SDL_GetPrimaryDisplay(void) { return 1; }

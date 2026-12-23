@@ -26,7 +26,7 @@ EX void SDL_hid_free_enumeration(Info *i) { free(i); }
 EX Info *SDL_hid_enumerate(uint16_t vendor, uint16_t product) {
     if ((vendor && vendor != 0x28DE) || (product && product != 0x1205)) return NULL;
     Info *i = calloc(1, sizeof *i);
-    *i = (Info){"deck", 0x28DE, 0x1205, L"DROIDDECK0001", 0x100, L"Valve Software", L"Steam Deck Controller", 0xFFFF, 1, 2, 3, 0, 0, 1, NULL};
+    *i = (Info){"deck", 0x28DE, 0x1205, L"DROIDDECK0001", 0x100, L"Valve Software", L"Steam Deck Controller", 0xFF00, 1, 2, 3, 0, 0, 1, NULL};  // a Mac client opens it only with these usages (0xFF00, 1)
     return i;
 }
 EX Device *SDL_hid_open_path(const char *path) { return path && !strcmp(path, "deck") ? calloc(1, sizeof(Device)) : NULL; }

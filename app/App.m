@@ -53,6 +53,20 @@ EX const char *SteamBootstrapper_GetLoggingDir(void) {
 EX bool SteamBootstrapper_GetForwardedCommandLine(void *run, void *ctx) { return false; }
 EX void SteamBootstrapper_SetCommandLineToRunOnExit(const char *c) {}
 
+// Valve's Proton for ARM, which Steam downloads like any tool. Valve lists it for its Linux client on ARM (app 3043620); a Mac client does not read that
+// list and refuses tools with arm64 in the name. The other names are Valve's for the Protons it chose for games.
+static const struct { const char *name; int app; const char *title, *aliases; } protons[] = {
+    {"proton_11_arm", 4628740, "Proton 11.0 (ARM64)",
+     "proton-stable-arm64,proton-stable,proton-9,proton-9.0-1RC,proton-next,proton_next,proton-7.0-1,proton-7.0-2,proton-7.0-3,proton-7.0-4,proton-7.0-5,"
+     "proton-7.0-6,proton-8.0-1,proton-8.0-2,proton-8.0-3,proton-8.0-4,proton-8.0-5,proton-8.0RC,proton-9.0-2RC,proton-9.0-3RC,proton-9.0-4RC,proton-10,"
+     "proton-10.0-beta,proton-10.0-3RC,proton-10.0-4pin,proton-11.0-beta,proton-11.0,proton-11.0-2RC,proton-11.0-3RC,proton-experimental"},
+};
+NSString *steam_play_tools(void) {
+    NSMutableArray *all = [NSMutableArray new];
+    for (int i = 0; i < sizeof protons / sizeof *protons; i++) [all addObject:@[@(protons[i].name), @(protons[i].title)]];
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:all options:0 error:nil] encoding:NSUTF8StringEncoding];
+}
+
 // Steam writes next to its own files, so its folder lives in the app data. ValveUpdate.m puts Valve's shared files there.
 static void lay_out(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -64,17 +78,19 @@ static void lay_out(void) {
     [fm createDirectoryAtPath:usual withIntermediateDirectories:YES attributes:nil error:nil];
     [fm removeItemAtPath:[usual stringByAppendingPathComponent:@"Steam"] error:nil];
     [fm createSymbolicLinkAtPath:[usual stringByAppendingPathComponent:@"Steam"] withDestinationPath:steam_dir error:nil];
-    // Steam Play, by Valve's own means: with this setting the client offers and uses compatibility tools as it does on Linux, among them ours.
-    NSString *tool = [steam_dir stringByAppendingPathComponent:@"compatibilitytools.d/ios-windows"];
-    [fm createDirectoryAtPath:tool withIntermediateDirectories:YES attributes:nil error:nil];
+    // Steam Play, by Valve's own means: with these settings the client uses compatibility tools as it does on Linux on ARM.
+    NSString *tools = [steam_dir stringByAppendingPathComponent:@"compatibilitytools.d"], *proton = [tools stringByAppendingPathComponent:@"proton"];
+    [fm removeItemAtPath:[tools stringByAppendingPathComponent:@"ios-windows"] error:nil];  // from earlier versions
+    [fm createDirectoryAtPath:proton withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableString *list = [@"\"compatibilitytools\"\n{\n\t\"compat_tools\"\n\t{\n" mutableCopy];
+    for (int i = 0; i < sizeof protons / sizeof *protons; i++)
+        [list appendFormat:@"\t\t\"%s\"\n\t\t{\n\t\t\t\"appid\" \"%d\"\n\t\t\t\"depotid\" \"%d\"\n\t\t\t\"display_name\" \"%s\"\n\t\t\t\"from_oslist\" \"windows\"\n"
+            "\t\t\t\"to_oslist\" \"linux\"\n\t\t\t\"aliases\" \"%s\"\n\t\t}\n", protons[i].name, protons[i].app, protons[i].app + 1, protons[i].title, protons[i].aliases];
+    [list appendString:@"\t}\n}\n"];
     NSDictionary *own = @{
-        [steam_dir stringByAppendingPathComponent:@"steam_dev.cfg"]: @"@sSteamCmdForcePlatformType linux\n",
-        [tool stringByAppendingPathComponent:@"compatibilitytool.vdf"]: @"\"compatibilitytools\"\n{\n\t\"compat_tools\"\n\t{\n\t\t\"ios-windows\"\n\t\t{\n"
-            "\t\t\t\"install_path\" \".\"\n\t\t\t\"display_name\" \"Windows games on iOS\"\n\t\t\t\"from_oslist\" \"windows\"\n\t\t\t\"to_oslist\" \"linux\"\n\t\t}\n\t}\n}\n",
-        [tool stringByAppendingPathComponent:@"toolmanifest.vdf"]: @"\"manifest\"\n{\n\t\"version\" \"2\"\n\t\"commandline\" \"/run %verb%\"\n}\n",
-        [tool stringByAppendingPathComponent:@"run"]: @"#!/bin/sh\n"};
+        [steam_dir stringByAppendingPathComponent:@"steam_dev.cfg"]: @"@sSteamCmdForcePlatformType linux\n@sSteamCmdForcePlatformCPU arm64\n",
+        [proton stringByAppendingPathComponent:@"compatibilitytool.vdf"]: list};
     for (NSString *path in own) [own[path] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    chmod([tool stringByAppendingPathComponent:@"run"].fileSystemRepresentation, 0755);
     chdir(steam_dir.fileSystemRepresentation);
     setenv("HOME",home.fileSystemRepresentation, 1);
     setenv("STEAM_BASE_FOLDER", steam_dir.fileSystemRepresentation, 1);
@@ -135,11 +151,13 @@ extern void controls_start(UIWindow *over);
 // Everything that brings code is loaded in the first seconds, so the debugger is only needed until then. Without it the app is faster, and
 // StikDebug can go to sleep. Chromium comes last. Development only: with Documents/debugger.txt it stays, to show crashes on the PC.
 extern bool cef_host_loaded(void);
+extern void valve_load_rest(void);
 extern void shell_leave_debugger(void);
 static void leave_when_loaded(void) {
     if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         while (!cef_host_loaded()) usleep(50000);
+        valve_load_rest();
         shell_leave_debugger();
         probe_log("the debugger is no longer needed");
     });

@@ -456,7 +456,9 @@ static __thread char spawn_folder[PATH_MAX];
 EX int Zosix_spawn_file_actions_addchdir_np(void *actions, const char *folder) { strlcpy(spawn_folder, folder, sizeof spawn_folder); return 0; }
 EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, char *const v[], char *const e[]) {
     if (strstr(p, "Steam Helper")) { if (pid) *pid = getpid(); return 0; }
-    if (strstr(p, "/ios-windows/") && game_run && !game.running) {
+    // Proton's own command is "proton <verb> <program> <arguments>", perhaps with Valve's Linux runtime before it, which has no use here.
+    while (*v && !(strlen(*v) > 7 && !strcmp(*v + strlen(*v) - 7, "/proton"))) v++;
+    if (*v && game_run && !game.running) {
         static int last = 90000;  // above any number the system gives out in practice
         pthread_mutex_lock(&game_lock);
         game.pid = ++last;

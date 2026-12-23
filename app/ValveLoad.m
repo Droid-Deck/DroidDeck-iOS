@@ -287,6 +287,10 @@ void *valve_load(const char *name) {
     probe_log("original: %s %s in %.0f ms%s%s", name, h ? "loaded" : "FAILED", (CFAbsoluteTimeGetCurrent() - began) * 1000, h ? "" : ": ", h ? "" : dlerror());
     return h;
 }
+// Steam opens some of its libraries only when it needs them, such as after signing in. By then nothing new can be approved, so they are loaded now.
+void valve_load_rest(void) {
+    for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM && !dlopen(full(i).fileSystemRepresentation, RTLD_NOLOAD)) valve_load(leaf(files[i].path));
+}
 // Loads one of Valve's programs and finds where it starts. A program exports nothing useful to look up, so that is found through its header.
 int (*valve_program(const char *name))(int, char **) {
     extern uint32_t _dyld_image_count(void); extern const char *_dyld_get_image_name(uint32_t); extern const struct mach_header *_dyld_get_image_header(uint32_t);
