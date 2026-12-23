@@ -103,6 +103,9 @@ swap("build/ntdll-unix/virtual_ios.c", [
 ])
 # A second name for the log. Apple's file service does not open files that have two.
 swap("build/ntdll-unix/process_ios.c", [("    if (link( src, dst ) == 0)", "    if (!link)")])
+# A new program's WINEDEBUG becomes the whole app's here, so it must be a copy: Wine frees its own. The empty name that this left ended the settings of the next game early,
+# which then ran without Steam's and ours.
+swap("build/ntdll-unix/process_ios.c", [("if (winedebug) putenv( winedebug );", 'if (winedebug) setenv( "WINEDEBUG", winedebug + sizeof("WINEDEBUG=") - 1, 1 );')])
 # Valve's steam.exe ends when no other program is left, which the server says as it shuts down. This one stays, so it only says it.
 IDLE = "add_timeout_user( 2 * -TICKS_PER_SEC, server_idle, NULL )"
 swap("wine/server/process.c", [
