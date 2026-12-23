@@ -1,4 +1,4 @@
-"""pack.py [--folder] [Madeira's app/Madeira folder]: puts our part of Wine (ours.txt) into one zip for the app to download. app/windows-pack.json says which.
+"""pack.py [--folder] [Madeira's app/Madeira folder]: puts our part of Wine (ours.txt) into the zip that build.sh puts into the app. app/windows-pack.json says which.
 --folder: into the folder out/pack instead, for dev.sh."""
 import hashlib, json, os, shutil, sys, zipfile
 

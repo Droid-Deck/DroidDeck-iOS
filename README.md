@@ -7,7 +7,7 @@
 Runs your Steam library on an iPhone, without a jailbreak and without streaming, as [DroidDeck](https://github.com/Droid-Deck/DroidDeck) does on Android.
 An early version: expect rough edges.
 
-The app is small. At its first start it downloads **Steam from Valve's servers**, checks it against Valve's hashes, and never changes it. Steam runs in
+At its first start the app downloads **Steam from Valve's servers**, checks it against Valve's hashes, and never changes it. Steam runs in
 its SteamOS mode. Windows games run on the files of the Proton that Steam downloads, with Wine's lower half, FEX and DXMT built for the iPhone and its
 GPU. Nothing of Valve's is in this repository or in the app.
 
@@ -53,8 +53,8 @@ a Linux program that is not here.
 `build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and elsewhere with LLVM and an iPhoneOS SDK in `src/sdks`. GitHub Actions
 builds it for every push; a tag such as `v0.1.0` makes a release.
 
-`wine/make.sh` builds Wine in Docker, and `wine/pack.py` packs it for the app to download. The zip goes into a release named after it, and
-`app/windows-pack.json`, which says where it is, into a commit.
+`wine/make.sh` builds Wine in Docker, and `wine/pack.py` packs our part of it for the app. The zip goes into a release named after it, where `build.sh`
+gets it from, and `app/windows-pack.json`, which says where it is, into a commit.
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources

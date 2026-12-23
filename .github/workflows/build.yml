@@ -20,6 +20,7 @@ jobs:
       - name: Build
         env:
           BUILD_NUMBER: ${{ github.run_number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           case $GITHUB_REF in refs/tags/v*) export VERSION=${GITHUB_REF_NAME#v} ;; esac
           bash build.sh
@@ -42,8 +43,4 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          url=$(python3 -c 'import json; print(json.load(open("app/windows-pack.json"))["url"])')
-          tag=$(basename "$(dirname "$url")")
-          gh release view "$tag" >/dev/null || { echo "The Windows pack $tag is not released yet"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" DroidDeck.ipa --title "DroidDeck ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" DroidDeck.ipa --title "DroidDeck ${GITHUB_REF_NAME#v}" --generate-notes

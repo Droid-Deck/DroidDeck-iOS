@@ -1,11 +1,9 @@
-// The app's first screen. It gets Steam from Valve and Wine from this project's releases, has StikDebug unlock the app, and starts Steam.
+// The app's first screen. It gets Steam from Valve, unpacks Wine, has StikDebug unlock the app, and starts Steam.
 // After the first time it only passes by: StikDebug is asked at once, and Steam starts when it has answered.
 #import <UIKit/UIKit.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 typedef void (^Tell)(double part);
-extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_install(NSString *file, Tell);
-extern long long windows_size(void);
+extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_install(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
 extern void shell_notes(void), shell_note(const char *fmt, ...);
 
@@ -56,9 +54,9 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 }
 @end
 
-@interface Setup : UIViewController <UIDocumentPickerDelegate>
-@property(nonatomic) Step *steam, *windows, *unlock;
-@property(nonatomic) UIButton *main, *second;
+@interface Setup : UIViewController
+@property(nonatomic) Step *steam, *unlock;
+@property(nonatomic) UIButton *main;
 @property(nonatomic) UILabel *problem;
 @property(nonatomic) NSTimer *watch;
 @property(nonatomic) bool busy, started;
@@ -69,10 +67,10 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 - (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
 
-- (UIButton *)button:(bool)filled action:(SEL)action {
-    UIButtonConfiguration *c = filled ? UIButtonConfiguration.filledButtonConfiguration : UIButtonConfiguration.plainButtonConfiguration;
-    c.cornerStyle = UIButtonConfigurationCornerStyleLarge; c.buttonSize = filled ? UIButtonConfigurationSizeLarge : UIButtonConfigurationSizeMedium;
-    c.baseBackgroundColor = blue(); c.baseForegroundColor = filled ? UIColor.whiteColor : blue();
+- (UIButton *)button:(SEL)action {
+    UIButtonConfiguration *c = UIButtonConfiguration.filledButtonConfiguration;
+    c.cornerStyle = UIButtonConfigurationCornerStyleLarge; c.buttonSize = UIButtonConfigurationSizeLarge;
+    c.baseBackgroundColor = blue(); c.baseForegroundColor = UIColor.whiteColor;
     UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     b.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;  // for the colours it has while it is off
@@ -86,17 +84,15 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     UILabel *name = [UILabel new]; name.text = @"DroidDeck"; name.textColor = UIColor.whiteColor; name.font = [UIFont systemFontOfSize:30 weight:UIFontWeightBold];
     UILabel *what = [UILabel new]; what.text = @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."; what.numberOfLines = 0;
     what.textColor = white(.65); what.font = [UIFont systemFontOfSize:14];
-    self.main = [self button:true action:@selector(next)];
-    self.second = [self button:false action:@selector(other)];
-    UIStackView *left = [[UIStackView alloc] initWithArrangedSubviews:@[logo, name, what, self.main, self.second]];
+    self.main = [self button:@selector(next)];
+    UIStackView *left = [[UIStackView alloc] initWithArrangedSubviews:@[logo, name, what, self.main]];
     left.axis = UILayoutConstraintAxisVertical; left.spacing = 8; left.alignment = UIStackViewAlignmentLeading;
     [left setCustomSpacing:18 afterView:what];
 
     self.steam = [[Step alloc] initWithName:@"Steam"];
-    self.windows = [[Step alloc] initWithName:@"Windows games"];
     self.unlock = [[Step alloc] initWithName:@"Unlock"];
     self.problem = [UILabel new]; self.problem.numberOfLines = 0; self.problem.font = [UIFont systemFontOfSize:13]; self.problem.textColor = [UIColor colorWithRed:1 green:.62 blue:.45 alpha:1];
-    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.windows, self.unlock, self.problem]];
+    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.unlock, self.problem]];
     right.axis = UILayoutConstraintAxisVertical; right.spacing = 10;
 
     UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[left, right]];
@@ -113,59 +109,45 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:UIApplicationDidBecomeActiveNotification object:nil];
     self.watch = [NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(NSTimer *t) { if (shell_unlocked() && valve_here() && windows_here()) [self start]; }];
     [self refresh];
-    if (!shell_unlocked() && valve_here() && windows_here() && [SAVED boolForKey:@"unlockedBefore"] && [self stikdebug]) [self ask];
+    if (valve_here() && !windows_here()) [self download];  // a new version of the app
+    else if (!shell_unlocked() && valve_here() && [SAVED boolForKey:@"unlockedBefore"] && [self stikdebug]) [self ask];
 }
 - (bool)stikdebug { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:@"stikdebug://"]]; }
 - (void)title:(NSString *)title of:(UIButton *)b { UIButtonConfiguration *c = b.configuration; c.title = title; b.configuration = c; b.hidden = !title; }
 - (void)refresh {
     if (self.busy || self.started) return;
-    bool steam = valve_here(), windows = windows_here(), here = [self stikdebug];
+    bool steam = valve_here(), here = [self stikdebug];
     [self.steam show:steam ? @"Ready" : @"Valve's own client, downloaded from Valve (330 MB)" done:steam];
-    [self.windows show:windows ? @"Ready" : [NSString stringWithFormat:@"Wine and what it needs (%lld MB)", windows_size() / 1000000] done:windows];
     [self.unlock show:here ? @"Steam and Wine bring code of their own. iOS allows that when StikDebug unlocks this app, at every start."
                            : @"iOS lets an app run code it downloaded only with the help of StikDebug, a free app. Install it and turn on its loopback VPN, then come back." done:false];
-    [self title:!steam || !windows ? @"Download" : here ? @"Unlock and play" : @"Get StikDebug" of:self.main];
-    [self title:!windows ? @"Use a downloaded file" : nil of:self.second];
+    [self title:!steam ? @"Download" : here ? @"Unlock and play" : @"Get StikDebug" of:self.main];
 }
 - (void)next {
     self.problem.text = nil;
-    if (!valve_here() || !windows_here()) [self download:nil];
+    if (!valve_here() || !windows_here()) [self download];
     else if ([self stikdebug]) [self ask];
     else [UIApplication.sharedApplication openURL:[NSURL URLWithString:STIKDEBUG_PAGE] options:@{} completionHandler:nil];
 }
-- (void)other {
-    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeZIP] asCopy:YES];
-    p.delegate = self;
-    [self presentViewController:p animated:YES completion:nil];
-}
-- (void)documentPicker:(UIDocumentPickerViewController *)p didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls { [self download:urls.firstObject.path]; }
-
-- (void)download:(NSString *)file {
+- (void)download {
     if (self.busy) return;
     self.busy = true;
-    [self title:@"Downloading" of:self.main];
-    self.main.enabled = NO; self.second.hidden = YES;
+    [self title:valve_here() ? @"Unpacking" : @"Downloading" of:self.main];
+    self.main.enabled = NO;
     UIApplication.sharedApplication.idleTimerDisabled = YES;
-    Tell (^into)(Step *) = ^(Step *s) {
-        return ^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
+    Step *s = self.steam;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        bool windows = windows_here() || windows_install();
+        bool steam = valve_here() || (windows && valve_download(^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
             s.bar.hidden = NO;
             [s.bar setProgress:part animated:YES];
             s.detail.text = part < .999 ? [NSString stringWithFormat:@"Downloading, %.0f%%", part * 100] : @"Unpacking";
-        }); };
-    };
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        // The picked file first: that takes a second and tells at once whether it is the right one.
-        bool windows = windows_here() || (file && windows_install(file, into(self.windows)));
-        bool wrong = file && !windows;
-        bool steam = valve_here() || valve_download(into(self.steam));
-        if (steam && !windows && !wrong) windows = windows_install(nil, into(self.windows));
+        }); }));
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = false;
             self.main.enabled = YES;
-            for (Step *s in @[self.steam, self.windows]) s.bar.hidden = YES;
-            self.problem.text = wrong ? @"That file is not the Windows pack for this version of DroidDeck."
-                : !steam ? @"Steam could not be downloaded. Check the internet connection and try again; what is there already is kept."
-                : !windows ? @"The Windows pack could not be downloaded. Try again, or get it from DroidDeck's release page and use the file." : nil;
+            s.bar.hidden = YES;
+            self.problem.text = !windows ? @"Wine could not be unpacked. There may be too little space on this iPhone."
+                : !steam ? @"Steam could not be downloaded. Check the internet connection and try again; what is there already is kept." : nil;
             [self refresh];
         });
     });

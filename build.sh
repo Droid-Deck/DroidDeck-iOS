@@ -38,5 +38,9 @@ $PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins
 "${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/app.dylib $(objects "${APP[@]}") -lz -o build/app.dylib
 [ "$1" = code ] && exit
 
-"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -framework UniformTypeIdentifiers -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") -lz -o build/DroidDeck
+"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") -lz -o build/DroidDeck
+# Our part of Wine, unless wine/pack.py has just made it
+url=$(grep -o 'https://[^"]*' app/windows-pack.json) zip=wine/out/$(basename "$url")
+mkdir -p wine/out
+[ -s "$zip" ] || curl -fsSL -o "$zip" "$url" || gh release download "$(basename "$zip" .zip)" -R Droid-Deck/DroidDeck-iOS -D wine/out
 $PY app/pack.py build/DroidDeck.ipa "${VERSION:-0.0.0}"
