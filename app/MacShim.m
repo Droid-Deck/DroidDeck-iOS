@@ -144,6 +144,16 @@ EX @interface NSWorkspace : MSAbsorb
 - (NSNotificationCenter *)notificationCenter { return NSNotificationCenter.defaultCenter; }
 - (NSArray *)runningApplications { return @[]; }
 @end
+// Main thread, whenever that may have changed. Without it Steam finds out seconds later, and the game has the controller while a menu is open.
+extern NSString *const NSWorkspaceDidActivateApplicationNotification;
+EX void front_changed(void) {
+    static pid_t was;
+    NSWorkspace *w = NSWorkspace.sharedWorkspace;
+    pid_t now = w.frontmostApplication.processIdentifier;
+    if (now == was) return;
+    was = now;
+    [w.notificationCenter postNotificationName:NSWorkspaceDidActivateApplicationNotification object:w];
+}
 EX @interface IOBluetoothDevice : MSAbsorb
 @end
 @implementation IOBluetoothDevice

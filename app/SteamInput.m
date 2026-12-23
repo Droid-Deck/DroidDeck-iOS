@@ -71,6 +71,7 @@ EX void SteamInput_Destroy(const char *name) {
 EX int steam_input_pad(uint8_t *report) {
     os_unfair_lock_lock(&lock);
     memcpy(report, pad_now, sizeof pad_now);
+    if (!controls_to_game()) memset(report, 0, sizeof pad_now);  // a menu is open over the game
     int is = used ? pad : -1;
     os_unfair_lock_unlock(&lock);
     return is;

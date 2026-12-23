@@ -407,6 +407,10 @@ void controls_start(UIWindow *over) {
     }];
 }
 static int composition;
+static void front_changed(void) {  // MacShim.m, which loads after this
+    void (*tell)(void) = dlsym(RTLD_DEFAULT, "front_changed");
+    if (tell) tell();
+}
 // Whether what Steam types and points at is for the game: also with its keyboard over it.
 EX bool controls_to_game(void) { return show_game && composition != 2 && composition != 3; }
 // Main thread. Steam's page says what is to be seen (steam-play.js), with the numbers it gives SteamOS's compositor: 0 the game,
@@ -416,6 +420,7 @@ EX void controls_composition(int state) {
     if (game_shown == (state < 2) && composition == state) return;
     composition = state;
     show_game(state);
+    front_changed();
 }
 EX void controls_keyboard(bool open) {
     if (keyboard == open) return;
@@ -430,4 +435,5 @@ EX void controls_game(void (*show)(int state), int state) {
     composition = state;
     cef_host_compose(show ? state : 3);
     if (!same) [view rebuild];
+    front_changed();
 }
