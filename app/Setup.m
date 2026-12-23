@@ -132,7 +132,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     if (self.busy) return;
     self.busy = true;
     [self title:valve_here() ? @"Unpacking" : @"Downloading" of:self.main];
-    self.main.userInteractionEnabled = NO;  self.main.alpha = .55;
+    self.main.userInteractionEnabled = NO; self.main.alpha = .55;
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     Step *s = self.steam;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

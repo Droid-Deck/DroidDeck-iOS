@@ -24,6 +24,9 @@ You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, ab
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees either
 as a Steam Deck's controls. In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
 
+Steam Input works as on a Steam Deck too: every game has its layout, which you can change in Steam, and a game made for a mouse and keyboard gets them from
+the controller. Steam's pages and games also take touches, and Steam's own keyboard opens for typing.
+
 ## How it works
 
 iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all run inside the one app.
@@ -37,6 +40,7 @@ iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all 
 | Mac functions and classes that iOS lacks | `app/Mac*.m`, `app/Sdl*.m`, `app/genstubs.py` |
 | Steam's pages on screen, touch, and Chromium's graphics on the iPhone's GPU | `app/CefHost.m`, `app/MetalFix.m` |
 | Controllers, on-screen controls, and the Steam Deck controller that Steam sees | `app/Controls.m`, `app/DeckPad.m` |
+| Steam Input: the controller, mouse and keyboard that Steam makes for a game | `app/SteamInput.m` |
 | Steam Play: starts Windows games for Steam | `app/Games.m`, `wine/Windows.m`, `wine/GameWindow.m` |
 | Builds Wine for the iPhone, without a Mac | `wine/` |
 
