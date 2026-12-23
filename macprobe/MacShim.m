@@ -118,7 +118,13 @@ EX @interface NSWorkspace : MSAbsorb
 @end
 EX @interface NSRunningApplication : MSAbsorb
 @end
+// The one other program that Steam asks about is the game, to quit it (MacIpc.m).
+extern pid_t running_game(void) __attribute__((weak_import));
+extern void game_stop(void) __attribute__((weak_import));
 @implementation NSRunningApplication
++ (instancetype)runningApplicationWithProcessIdentifier:(pid_t)pid { return running_game && pid && pid == running_game() ? [self new] : nil; }
+- (BOOL)terminate { if (game_stop) game_stop(); return YES; }
+- (BOOL)forceTerminate { return [self terminate]; }
 @end
 EX @interface IOBluetoothDevice : MSAbsorb
 @end

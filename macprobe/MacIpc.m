@@ -400,8 +400,15 @@ static bool only_we_use(int port) {
     }
     return found > 0;
 }
+pid_t running_game(void);
 EX FILE *Zopen(const char *c, const char *m) {
     int port;
+    if (!strcmp(c, "/bin/ps -x -o pid=,ppid=")) {  // to end a game with all that it started
+        static __thread char list[64];
+        snprintf(list, sizeof list, "%5d %5d\n", getpid(), getppid());
+        if (running_game()) snprintf(list + strlen(list), sizeof list - strlen(list), "%5d %5d\n", running_game(), getpid());
+        return fmemopen(list, strlen(list), "r");
+    }
     if (sscanf(c, "/usr/sbin/lsof -F up -i TCP@127.0.0.1:%d", &port) == 1) {
         static __thread char answer[64];
         snprintf(answer, sizeof answer, "p%d\nu%d\n", getpid(), getuid());
@@ -430,6 +437,7 @@ EX char *Zetenv(const char *name) {
     return getenv(name);
 }
 static bool is_game(uintptr_t pid) { return game.pid && pid == (uintptr_t)game.pid; }
+__attribute__((visibility("default"))) pid_t running_game(void) { return game.running ? game.pid : 0; }
 static void game_over(int code) {
     pthread_mutex_lock(&game_lock);
     game.running = false;
@@ -470,8 +478,6 @@ EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, ch
 }
 EX int Zevent(int queue, const struct kevent *change, int changes, struct kevent *event, int events, const struct timespec *wait) {
     struct kevent own[8];
-    for (int i = 0; probe_log && i < changes; i++)
-        if (is_game(change[i].ident)) probe_log("game: kevent on %lu, filter %d flags %x notes %x", change[i].ident, change[i].filter, change[i].flags, change[i].fflags);
     for (int i = 0; i < changes && changes <= 8; i++) {
         own[i] = change[i];
         if (change[i].filter != EVFILT_PROC || !is_game(change[i].ident)) continue;
@@ -489,7 +495,6 @@ EX int Zevent(int queue, const struct kevent *change, int changes, struct kevent
         event[i].filter = EVFILT_PROC;
         event[i].fflags = NOTE_EXIT | NOTE_EXITSTATUS;
         event[i].data = game.code << 8;
-        if (probe_log) probe_log("game: Steam is told of the end");
     }
     return n;
 }

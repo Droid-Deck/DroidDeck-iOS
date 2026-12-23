@@ -94,7 +94,6 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
     game_over = over;
     setenv("MADEIRA_STEAM_APPID", id, 1);
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
-    setenv("MADEIRA_WAIT_CHILDREN", "1", 1);  // a launcher may start the game and end
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);
 }
 __attribute__((visibility("default"))) void game_stop(void) {

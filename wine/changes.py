@@ -1,5 +1,6 @@
 """Changes to Madeira's sources for our app and our iPhone SDK (16.5). Runs in the container; safe to run again."""
 import pathlib
+import re
 
 ROOT = pathlib.Path("/work/Madeira")
 MARK = "/* droiddeck */"
@@ -88,5 +89,130 @@ swap(METAL, [
     ("  params->ret_error = (obj_handle_t)err;\n  return STATUS_SUCCESS;\n}\n\nstatic NTSTATUS\n_MTLLibrary_newFunction(",
      "  params->ret_error = (obj_handle_t)err;\n  if (!params->ret_library) fprintf(stderr, \"[metal] library refused: %s\\n\", err.description.UTF8String);\n  return STATUS_SUCCESS;\n}\n\nstatic NTSTATUS\n_MTLLibrary_newFunction("),
     ("  params->ret = (obj_handle_t)[library newFunctionWithName:name];\n  [name release];",
-     "  params->ret = (obj_handle_t)[library newFunctionWithName:name];\n  if (!params->ret) fprintf(stderr, \"[metal] no function %s in library %p with %s\\n\", name.UTF8String, library, library.functionNames.description.UTF8String);\n  [name release];"),
+     "  params->ret = (obj_handle_t)metal_owned([library newFunctionWithName:name]);\n  if (!params->ret) fprintf(stderr, \"[metal] no function %s in library %p with %s\\n\", name.UTF8String, library, library.functionNames.description.UTF8String);\n  [name release];"),
 ])
+# Steam's Stop button: end the game and all that it started, but not steam.exe, which then finishes as after any game. The server stays.
+STOP = """
+volatile int stop_programs_wanted;
+void stop_programs(void)
+{
+    struct process *process;
+    stop_programs_wanted = 0;
+again:
+    LIST_FOR_EACH_ENTRY( process, &process_list, struct process, entry )
+    {
+        if (process->is_system || !process->parent_id || !process->running_threads) continue;
+        terminate_process( process, NULL, 1 );
+        goto again;
+    }
+}
+"""
+f = ROOT / "wine/server/process.c"
+if "stop_programs_wanted" not in f.read_text():
+    f.write_text(f.read_text().rstrip() + chr(10) + STOP)
+swap("build/wineserver/fd_ios.c", [("            /* Check stop flag */\n", "            extern volatile int stop_programs_wanted; extern void stop_programs(void);\n            if (stop_programs_wanted) stop_programs();\n            /* Check stop flag */\n")])
+# How a killed program's threads end: Killed.m.
+swap("build/wineserver/mach_ios.c", [("    mach_port_t process_port = get_process_port( thread->process );\n\n    if (thread->unix_pid != -1 && process_port)",
+     "    mach_port_t process_port = get_process_port( thread->process );\n    extern void end_killed_thread( unsigned id, unsigned port );\n\n"
+     "    if (sig == SIGQUIT) { if (thread->unix_tid != -1) end_killed_thread( thread->id, thread->unix_tid ); return 1; }\n    if (thread->unix_pid != -1 && process_port)")])
+swap("build/ntdll-unix/signal_arm64_ios.c", [("    if (!is_inside_syscall( SP_sig(context) )) user_mode_abort_thread( 0, get_syscall_frame() );\n    abort_thread(0);",
+     "    extern int may_end_here( unsigned id, int inside );\n    if (!may_end_here( GetCurrentThreadId(), is_inside_syscall( SP_sig(context) ))) return;\n"
+     "    if (!is_inside_syscall( SP_sig(context) )) user_mode_abort_thread( 0, get_syscall_frame() );\n    abort_thread(0);")])
+for name, args, call in [("NtWaitForAlertByThreadId", "const void *address, const LARGE_INTEGER *timeout", "address, timeout"),
+                         ("NtDelayExecution", "BOOLEAN alertable, const LARGE_INTEGER *timeout", "alertable, timeout")]:
+    swap("wine/dlls/ntdll/unix/sync.c", [("NTSTATUS WINAPI %s( %s )\n{" % (name, args),
+         "static NTSTATUS plain_%s( %s );\nextern void in_plain_wait( int yes );\nNTSTATUS WINAPI %s( %s )\n{\n    NTSTATUS status;\n    in_plain_wait( 1 );\n"
+         "    status = plain_%s( %s );\n    in_plain_wait( 0 );\n    return status;\n}\nstatic NTSTATUS plain_%s( %s )\n{" % (name, args, name, args, name, call, name, args))])
+# The helpers that Madeira starts end with the program: Session.m.
+HELPER = "extern void session_helper( void ); extern int session_over( void ), session_sleep( unsigned us );"
+SIGNALS = "build/ntdll-unix/signal_arm64_ios.c"
+swap(SIGNALS, [
+    ("static void *ios_stale_va_scanner( void *arg )\n{\n", HELPER + "\nstatic void *ios_stale_va_scanner( void *arg )\n{\n    session_helper();\n"),
+    ("        usleep( 100000 );\n        while (ios_stale_va_head", "        if (session_sleep( 100000 )) return NULL;\n        while (ios_stale_va_head"),
+    ("static void *ios_mach_exception_thread( void *arg )\n{\n",
+     "void ios_end_exception_port( void )\n{\n    if (ios_exc_port) mach_port_mod_refs( mach_task_self(), ios_exc_port, MACH_PORT_RIGHT_RECEIVE, -1 );\n    ios_exc_port = MACH_PORT_NULL;\n}\n"
+     "static void *ios_mach_exception_thread( void *arg )\n{\n    session_helper();\n"),
+    ("        if (kr != KERN_SUCCESS) continue;\n\n        ios_exc_request_t *req", "        if (kr != KERN_SUCCESS) { if (session_over()) return NULL; continue; }\n\n        ios_exc_request_t *req"),
+])
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("static void *ios_pool_warmer_thread( void *arg )\n{\n", HELPER + "\nstatic void *ios_pool_warmer_thread( void *arg )\n{\n    session_helper();\n"),
+    ("                usleep( 250000 );\n                continue;", "                if (session_sleep( 250000 )) return NULL;\n                continue;"),
+    ("            usleep( (ios_fast_footprint || ios_last_footprint_mb >= 2400) ? 250000 : 2000000 );", "            if (session_sleep( (ios_fast_footprint || ios_last_footprint_mb >= 2400) ? 250000 : 2000000 )) return NULL;"),
+])
+swap("app/Madeira/Winios/Winios.m", [("void winios_freeze_watch_start(void) {\n", "void winios_freeze_watch_start(void) {\n    return;  // only measures\n")])
+swap(METAL, [("    CFRunLoopAddSource(q->runloop_ref, source, kCFRunLoopCommonModes);\n    CFRunLoopRun();", "    CFRunLoopAddSource(q->runloop_ref, source, kCFRunLoopCommonModes);\n    extern void session_run_loop(void);\n    session_run_loop();")])
+# Every Metal object that DXMT gets to own is counted, for the end of the program: Session.m.
+def owned(text):
+    out, at = [], 0
+    for m in re.finditer(r"\(obj_handle_t\)(?=(\[)|(?:buffer|sampler|ret|t|b);)", text):
+        if m.end() < at:
+            continue
+        end, depth = m.end(), 0
+        if m[1]:  # a whole [object newSomething...]
+            while True:
+                depth += {"[": 1, "]": -1}.get(text[end], 0)
+                end += 1
+                if not depth:
+                    break
+            top, depth = "", 0
+            for c in text[m.end() + 1:end - 1]:  # without what is inside other brackets
+                depth += {"[": 1, "(": 1, "{": 1, "]": -1, ")": -1, "}": -1}.get(c, 0)
+                top += " " if depth or c in "])}" else c
+            if not re.match(r"\s*[\w.>-]*\s+new[A-Z]", top):
+                continue
+        else:
+            end = text.index(";", end)
+        out += [text[at:m.end()], "metal_owned(", text[m.end():end], ")"]
+        at = end
+    return "".join(out + [text[at:]])
+
+
+f = ROOT / METAL
+text = f.read_text()
+if "metal_owned" not in text:
+    for a, b in [("  [*obj retain];\n  return STATUS_SUCCESS;", "  [*obj retain];\n  metal_owned(*obj);\n  return STATUS_SUCCESS;"),
+                 ("  [*obj release];\n  return STATUS_SUCCESS;", "  metal_released(*obj);\n  [*obj release];\n  return STATUS_SUCCESS;"),
+                 ("static NTSTATUS\n_NSObject_retain(", "extern void *metal_owned(void *o); extern void metal_released(void *o);  // Session.m\nstatic NTSTATUS\n_NSObject_retain(")]:
+        assert text.count(a) == 1, (text.count(a), a)
+        text = text.replace(a, b)
+if text != owned(text):
+    f.write_text(owned(text))
+# One pool of memory for code serves all programs that Steam starts, one after the other (Windows.m), so what is known about it outlives them:
+# where iOS no longer runs code, and what is free. These variables are in a section that Session.m does not touch.
+f = ROOT / "build/ntdll-unix/virtual_ios.c"
+s = f.read_text()
+KEPT = '__attribute__((section("__DATA,__kept"))) '
+for line in ["static size_t jit_pool_offset = 0;", "static struct ios_pool_alloc ios_pool_ledger[IOS_POOL_LEDGER_MAX];", "static int ios_pool_ledger_count;",
+             "static struct ios_pool_free ios_pool_freelist[IOS_POOL_FREE_MAX];", "static int ios_pool_free_count;",
+             "static volatile size_t ios_jit_tail_reserved;", "static struct ios_tail_carve ios_tail_carves[IOS_TAIL_CARVE_MAX];", "static unsigned ios_tail_carve_n;"]:
+    if KEPT + line not in s:
+        assert s.count(line) == 1, line
+        s = s.replace(line, KEPT + line)
+START = "jit_pool_offset = 0x4000;  /* one 16KB iOS page */"
+if "if (!jit_pool_offset) " + START not in s:
+    assert s.count(START) == 1
+    s = s.replace(START, "if (!jit_pool_offset) " + START)
+if "ios_pool_end_session" not in s:
+    s += """
+/* After the last thread of a program: all of the pool is free again. */
+void ios_pool_end_session( void )
+{
+    int i;
+
+    pthread_mutex_init( &ios_pool_lock, NULL );
+    pthread_mutex_init( &ios_tail_carve_lock, NULL );
+    while (ios_pool_ledger_count)
+    {
+        if (!ios_pool_ledger[0].peb) ios_pool_ledger[0].peb = (void *)1;
+        ios_jit_reclaim_process( ios_pool_ledger[0].peb );
+    }
+    for (i = 0; i < ios_pool_free_count; i++) ios_pool_freelist[i].freed_at = 0;
+    for (i = 0; i < ios_tail_carve_n; i++)
+    {
+        ios_tail_carves[i].free = ios_tail_carves[i].retired = 1;
+        ios_tail_carves[i].freed_at = 0;
+        ios_tail_carves[i].peb = NULL;
+    }
+}
+"""
+f.write_text(s)

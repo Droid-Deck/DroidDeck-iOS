@@ -12,7 +12,7 @@ extern int wine_process_start(const char *prefix), wine_process_is_running(void)
 extern void wine_set_ui_log_callback(void (*f)(const char *));
 extern void game_window_show(void), game_window_hide(void);
 
-static void (*note)(const char *fmt, ...);
+void (*note)(const char *fmt, ...);  // Killed.m uses it too
 static NSString *folder;
 static int64_t to_writable;
 
@@ -85,11 +85,12 @@ int madeira_get_vsync_locked(void) { return 1; }
 const char *madeira_wmt_released_class(uintptr_t at, uint64_t *ago) { return NULL; }
 #endif
 
-// The debugger approves one range for all the code that Wine and FEX produce. Memory is only used for what is written there.
+// The debugger approves one range for all the code that Wine and FEX produce, before the first program. Memory is only used for what is written there.
+// Code runs in these addresses only, not in another view of the same memory, so every program uses them; Madeira's records of the pool stay (changes.py).
 static bool code_pool(size_t size) {
-    if (to_writable) return true;
-    void *(*shell_code)(void *, size_t, bool, void **) = dlsym(RTLD_DEFAULT, "shell_code"), *writable = NULL;
-    void *run = shell_code ? shell_code(NULL, size, false, &writable) : NULL;
+    static void *run, *writable;
+    void *(*shell_code)(void *, size_t, bool, void **) = dlsym(RTLD_DEFAULT, "shell_code");
+    if (!run) run = shell_code ? shell_code(NULL, size, false, &writable) : NULL;
     if (!run) { note("windows: no memory to run code from"); return false; }
     to_writable = (char *)writable - (char *)run;
     char text[32];
@@ -125,8 +126,10 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     folder = @(files);
     wine_set_ui_log_callback(from_wine);
     if (wine_process_is_running()) { note("windows: another program is still running"); return false; }
-    if (!code_pool((size_t)256 << 20)) return false;
+    extern bool session_begin(NSString *folder); extern void session_end(void (*signals)(void));  // Session.m
+    if (!session_begin(folder)) return false;
     remember();
+    if (!code_pool((size_t)256 << 20)) { restore(); return false; }
     unlink([folder.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"madeira-log.txt"].fileSystemRepresentation);  // one game at a time
     steam = client;
     for (int i = 0; env && env[i]; i++) {  // Steam gives a game all of its own settings and more; the additions are the game's
@@ -136,6 +139,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
         if (!getenv(name) && strncmp(name, "DYLD_", 5)) setenv(name, is + 1, 1);
     }
     setenv("MADEIRA_EXE", program, 1);
+    if (!getenv("MADEIRA_PROBES")) setenv("MADEIRA_PROBES", "0", 1);  // measuring that stops all threads up to 500 times a second
     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
     if (start_in && *start_in) setenv("MADEIRA_WORKDIR", start_in, 1); else unsetenv("MADEIRA_WORKDIR");
     [NSFileManager.defaultManager createDirectoryAtPath:@(prefix) withIntermediateDirectories:YES attributes:nil error:nil];
@@ -156,7 +160,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
         while (!bad && wine_process_is_running()) usleep(100000);
         int code = bad ? bad : wine_process_exit_code();
         note("windows: ended with %d", code);
-        restore();
+        session_end(restore);
         dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
         free(place);
         if (over) over(code);
@@ -164,7 +168,8 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     return true;
 }
 __attribute__((visibility("default"))) void windows_stop(void) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ wineserver_stop(); });
+    extern volatile int stop_programs_wanted;  // changes.py
+    stop_programs_wanted = 1;
 }
 
 // What @available becomes; Apple's compiler brings it, the one that builds this does not.

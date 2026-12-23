@@ -17,7 +17,8 @@ link() {
     CoreVideo VideoToolbox MetalFX Security SystemConfiguration CoreHaptics OpenGLES CoreMotion Network ImageIO IOKit; do fw+=(-framework $n); done
   xcrun clang -arch arm64 -miphoneos-version-min=17.0 -dynamiclib -install_name @rpath/libwindows.dylib -Wl,-adhoc_codesign -Wl,-dead_strip \
     $O/*.o /work/obj-steam/lib.a $A/lib{ntdll_unix,win32u_unix,wineserver,gnutls,hogweed,nettle,gmp,avformat,avcodec,swresample,avutil}.a "${dx[@]}" \
-    -liconv -lz -lsqlite3 -lresolv -lc++ "${fw[@]}" -Wl,--error-limit=0 -o /ours/out/libwindows.dylib 2> $O/link.err || {
+    -liconv -lz -lsqlite3 -lresolv -lc++ "${fw[@]}" -Wl,--error-limit=0 -Wl,-map,$O/map -o /ours/out/libwindows.dylib 2> $O/link.err || {
       grep -oE "undefined symbol: .*" $O/link.err | sort | uniq -c | head -90; grep error $O/link.err | grep -v undefined | head -20; return 1; }
+  python3 /ours/state.py $O/map /ours/out/windows.state || return 1
   ls -la /ours/out/libwindows.dylib
 }
