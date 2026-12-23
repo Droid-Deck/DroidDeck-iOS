@@ -18,6 +18,7 @@
 @property(nonatomic) GamePicture *picture;
 @end
 static UIWindow *window;
+static CADisplayLink *frames;
 static bool running;
 static int state;  // what is on the screen, see controls_composition in app/Controls.m
 static __weak UIWindow *before;
@@ -35,9 +36,9 @@ static __weak UIWindow *before;
     layer.opaque = YES;
     [self.view addSubview:self.picture];
     madeira_display_set_layer(layer);
-    [NSNotificationCenter.defaultCenter addObserverForName:MadeiraDisplayModeChangedNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) { [self.view setNeedsLayout]; }];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(modeChanged) name:MadeiraDisplayModeChangedNotification object:nil];
 }
+- (void)modeChanged { dispatch_async(dispatch_get_main_queue(), ^{ [self.view setNeedsLayout]; }); }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
@@ -121,14 +122,18 @@ void game_window_show(void) {
     [window.rootViewController.view setNeedsLayout];
     tell_controls();
     // One reading per frame, as games ask for it.
-    static CADisplayLink *link;
-    if (!link) {
-        link = [CADisplayLink displayLinkWithTarget:window.rootViewController selector:@selector(readPad)];
-        [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    if (!frames) {
+        frames = [CADisplayLink displayLinkWithTarget:window.rootViewController selector:@selector(readPad)];
+        [frames addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
 }
+// All of it goes: the next game would begin with the last picture of this one.
 void game_window_hide(void) {
+    [frames invalidate];
+    frames = nil;
     window.hidden = YES;
+    window = nil;
+    madeira_display_set_layer(nil);
     running = false;
     winios_gamepad_set_state(0, NULL);
     tell_controls();

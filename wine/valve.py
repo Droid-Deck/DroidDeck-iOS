@@ -126,3 +126,5 @@ swap("wine/dlls/ntdll/unix/file.c", [
      "                free( nt_name->Buffer );\n                nt_name->Buffer = NULL;\n                free( *unix_name_ret );\n                *unix_name_ret = NULL;\n                attr->ObjectName = orig;\n            }\n        }\n"
      "        if (status) status = nt_to_unix_file_name( attr, nt_name, unix_name_ret, disposition, open_reparse );\n"),
 ])
+swap("wine/dlls/winegstreamer/main.c", [("static struct class_factory wma_decoder_cf =", '#include "/ours/media_valve.c"' + chr(10) + "static struct class_factory wma_decoder_cf =")])
+swap("wine/dlls/winegstreamer/winegstreamer.spec", [("@ stdcall winegstreamer_create_video_decoder(ptr)", "@ stdcall winegstreamer_create_video_decoder(ptr)" + chr(10) + "@ stdcall winegstreamer_create_wma_decoder(ptr ptr ptr)" + chr(10) + "@ stdcall winegstreamer_create_color_converter(ptr)")])
