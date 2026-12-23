@@ -91,5 +91,5 @@ bash dev.sh clean      # back to what the app came with
 
 ## License
 
-GPL-3.0, like DroidDeck. The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1) and
-GnuTLS (LGPL-2.1) under their own licenses; `wine/make.sh` fetches the source of each. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.
+GPL-3.0, like DroidDeck. The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1),
+GnuTLS (LGPL-2.1) and Mozilla's list of certificate authorities (MPL-2.0) under their own licenses; `wine/make.sh` fetches the source of each. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.

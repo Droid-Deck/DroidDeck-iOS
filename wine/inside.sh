@@ -37,7 +37,8 @@ libs() {
   ls -la build/freetype-ios/build/*.a toolchains/*/lib/*.a
 }
 server() { [ -f build/wineserver/obj/libwineserver.a ] || bash build/wineserver/bootstrap-base.sh; bash build/wineserver/build.sh; }
-ntdll()  { bash build/ntdll-unix/build.sh; }
+# The names in libgnutls.a are read with nm, and only the one for the iPhone can
+ntdll()  { PATH=/opt/iphone/bin:$PATH bash build/ntdll-unix/build.sh; grep -q gnutls_alert_get build/crypto-unix/gnutls_symtab_ios.c; }
 win32u() { bash build/win32u-unix/build.sh; }
 # Direct3D. LLVM 15 is part of its shader compiler and takes long the first time.
 llvm()   {  # build/llvm-ios/build.sh, with the iPhone's compiler for the second half only

@@ -36,4 +36,5 @@ if [ "$1" = sync ]; then
   exit
 fi
 mkdir -p out
+[ -s out/cacert.pem ] || curl -sfL -o out/cacert.pem https://curl.se/ca/cacert.pem  # Mozilla's list of whom to trust: an iPhone shows its own to no app
 docker run --rm -v $VOLUME:/work -v "$HERE:/ours" $IMAGE bash -c 'bash /ours/inside.sh "$@"; r=$?; cp -u /work/Madeira/app/Madeira/lib*.a /ours/out/ 2>/dev/null; exit $r' - "$@"

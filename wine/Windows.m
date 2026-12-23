@@ -185,6 +185,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     // SDL reads Xbox controllers from USB reports, which there are none of here, unless told not to. Then it asks XInput.
     if (!getenv("SDL_JOYSTICK_RAWINPUT")) setenv("SDL_JOYSTICK_RAWINPUT", "0", 1);
     setenv("MADEIRA_X64_IMAGE_NOCOPY", "1", 0);  // FEX only reads x64 code, so it needs no place in the memory for code
+    setenv("MADEIRA_CA_BUNDLE", [folder stringByAppendingPathComponent:@"cacert.pem"].fileSystemRepresentation, 1);  // the certificates a game trusts
     setenv("MADEIRA_GL_BACKEND", "zink", 0);  // OpenGL as on a PC: Mesa's
     setenv("MADEIRA_GL_PERF", "0", 0);
     setenv("MADEIRA_PROBES", "0", 0);  // measuring that stops all threads up to 500 times a second

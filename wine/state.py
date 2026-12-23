@@ -2,7 +2,7 @@
 import re
 import sys
 
-OURS = re.compile(r"libntdll_unix\.a|libwin32u_unix\.a|libwineserver\.a|obj-steam/lib\.a|/mesa-ios/obj/|libMoltenVK\.a|/(WineProcessBridge|WineServerBridge)\.m\.o|/(JITAllocator|wine_stubs)\.c\.o")
+OURS = re.compile(r"libntdll_unix\.a|libwin32u_unix\.a|libwineserver\.a|obj-steam/lib\.a|/mesa-ios/obj/|libMoltenVK\.a|lib(gnutls|hogweed|nettle|gmp)\.a|/(WineProcessBridge|WineServerBridge)\.m\.o|/(JITAllocator|wine_stubs)\.c\.o")
 files, sections, texts, runs, part = {}, [], [], [], ""
 for line in open(sys.argv[1], encoding="utf8", errors="replace"):
     if line.startswith("# ") and line[2:].split(":")[0] in ("Object files", "Sections", "Symbols", "Dead Stripped Symbols"):
