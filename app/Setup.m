@@ -132,7 +132,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     if (self.busy) return;
     self.busy = true;
     [self title:valve_here() ? @"Unpacking" : @"Downloading" of:self.main];
-    self.main.enabled = NO;
+    self.main.userInteractionEnabled = NO;  self.main.alpha = .55;
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     Step *s = self.steam;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -144,7 +144,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
         }); }));
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = false;
-            self.main.enabled = YES;
+            self.main.userInteractionEnabled = YES; self.main.alpha = 1;
             s.bar.hidden = YES;
             self.problem.text = !windows ? @"Wine could not be unpacked. There may be too little space on this iPhone."
                 : !steam ? @"Steam could not be downloaded. Check the internet connection and try again; what is there already is kept." : nil;
