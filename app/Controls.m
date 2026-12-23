@@ -21,34 +21,65 @@ static bool game_shown;
 extern void cef_host_compose(int state);  // CefHost.m
 extern void steam_page_run(const char *script);  // CefHost.m
 
+// The reader can miss a release or a whole game. Track ownership at the transition.
+static bool game_input;
+static Pad held;
+static void release_neutral(Pad p) {
+    held.low &= p.low;
+    held.high &= p.high;
+    if (!p.lx && !p.ly) held.lx = held.ly = 0;
+    if (!p.rx && !p.ry) held.rx = held.ry = 0;
+    if (!p.lt) held.lt = 0;
+    if (!p.rt) held.rt = 0;
+}
+static void transfer_input(bool game) {
+    pthread_mutex_lock(&lock);
+    if (game_input != game) {
+        game_input = game;
+        held = together;
+        held.low &= ~PAD_STEAM;
+        held.high &= ~PAD_HIGH_QUICK;
+        changes++;
+        pthread_cond_broadcast(&changed);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 static int16_t larger(int16_t a, int16_t b) { return abs(a) > abs(b) ? a : b; }
 static void publish(void) {
     const Pad *a = &on_screen, *b = &real;
     Pad p = {a->low | b->low, a->high | b->high, larger(a->lx, b->lx), larger(a->ly, b->ly), larger(a->rx, b->rx), larger(a->ry, b->ry),
              a->left_x, a->left_y, a->right_x, a->right_y, MAX(a->lt, b->lt), MAX(a->rt, b->rt)};
     pthread_mutex_lock(&lock);
-    if (memcmp(&p, &together, sizeof p)) { together = p; changes++; pthread_cond_broadcast(&changed); }
+    if (memcmp(&p, &together, sizeof p)) { together = p; release_neutral(p); changes++; pthread_cond_broadcast(&changed); }
     pthread_mutex_unlock(&lock);
 }
-EX unsigned pad_read(Pad *now) {
+static unsigned read_for(Pad *now, bool direct) {
     pthread_mutex_lock(&lock);
     *now = together;
     unsigned n = changes;
+    if (direct && game_input) {
+        *now = (Pad){.low = together.low & PAD_STEAM, .high = together.high & PAD_HIGH_QUICK};
+    } else {
+        now->low &= ~held.low;
+        now->high &= ~held.high;
+        if (held.lx || held.ly) now->lx = now->ly = 0;
+        if (held.rx || held.ry) now->rx = now->ry = 0;
+        if (held.lt) now->lt = 0;
+        if (held.rt) now->rt = 0;
+        if (held.low & PAD_LEFT_TOUCH) now->left_x = now->left_y = 0;
+        if (held.low & PAD_RIGHT_TOUCH) now->right_x = now->right_y = 0;
+    }
     pthread_mutex_unlock(&lock);
     return n;
 }
-// What Steam gets: everything while it makes the game's controller of it (SteamInput.m). Otherwise a game in front has the controller for itself but for the
-// two buttons that are Steam's: they open its menus over the game. A press that ended the game is not one for Steam's menus.
+EX unsigned pad_read(Pad *now) { return read_for(now, false); }
+// Keep forwarding non-held inputs to Steam even in keyboard-only layouts.
 EX unsigned pad_read_steam(Pad *now) {
-    static bool kept;
-    unsigned n = pad_read(now);
-    if (show_game && game_shown) kept = true;
-    else if (!now->low && !now->high) kept = false;
-    static int (*steams)(uint8_t *);  // SteamInput.m, in a library that comes after this one
+    static int (*steams)(uint8_t *);
     if (!steams) steams = (int (*)(uint8_t *))dlsym(RTLD_DEFAULT, "steam_input_pad");
     uint8_t report[20];
-    if (kept && !(show_game && game_shown && steams && steams(report) >= 0)) *now = (Pad){.low = now->low & PAD_STEAM, .high = now->high & PAD_HIGH_QUICK};
-    return n;
+    return read_for(now, !steams || steams(report) < 0);
 }
 EX unsigned pad_wait(unsigned seen, int ms) {
     struct timespec t = {ms / 1000, ms % 1000 * 1000000L};
@@ -427,6 +458,7 @@ EX void controls_game(void (*show)(int state), int state) {
     bool same = show == show_game && game_shown == (state < 2);
     show_game = show;
     game_shown = show && state < 2;
+    transfer_input(game_shown);
     composition = state;
     cef_host_compose(show ? state : 3);
     if (!same) [view rebuild];
