@@ -54,14 +54,21 @@ async fn reach(address: SocketAddr) -> Result<TcpStream, Problem> {
     stream.map_err(at(Outcome::NotReached, "no answer"))?.map_err(at(Outcome::NotReached, "no connection"))
 }
 
-async fn tunnel(address: SocketAddr, pairing: &mut RpPairingFile) -> Result<Tunnel, Problem> {
+async fn greet(address: SocketAddr, pairing: &mut RpPairingFile) -> Result<RemotePairingClient<RpPairingSocket<TcpStream>>, Problem> {
     let mut client = RemotePairingClient::new(RpPairingSocket::new(reach(address).await?), NAME);
     // A pairing that the iPhone has forgotten must not turn into a request to pair again, which nobody would see.
-    client.attempt_pair_verify().await.map_err(at(Outcome::Failed, "greeting"))?;
+    // A VPN app takes every connection, also those that lead nowhere, so only an answer shows that the iPhone is there.
+    let greeting = timeout(Duration::from_secs(4), client.attempt_pair_verify()).await;
+    greeting.map_err(at(Outcome::NotReached, "no greeting"))?.map_err(at(Outcome::NotReached, "greeting"))?;
     client.validate_pairing(pairing).await.map_err(|e| {
         let refused = matches!(e, IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed));
         at(if refused { Outcome::NotPaired } else { Outcome::Failed }, "pairing")(e)
     })?;
+    Ok(client)
+}
+
+async fn tunnel(address: SocketAddr, pairing: &mut RpPairingFile) -> Result<Tunnel, Problem> {
+    let mut client = greet(address, pairing).await?;
     let port = client.create_tcp_listener().await.map_err(at(Outcome::Failed, "tunnel"))?;
     let stream = reach(SocketAddr::new(address.ip(), port)).await?;
     let tunnel = connect_tls_psk_tunnel_native(stream, client.encryption_key()).await.map_err(at(Outcome::Failed, "tunnel"))?;
@@ -228,6 +235,21 @@ pub unsafe extern "C" fn unlock_run(
             tell(&why);
             outcome as c_int
         }
+    }
+}
+
+/// Whether the iPhone answers at that address and knows the pairing: Done, NotReached, NotPaired or Failed.
+///
+/// # Safety
+/// address ends in zero, and pairing has size bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn unlock_check(address: *const c_char, port: u16, pairing: *const u8, size: usize) -> c_int {
+    let (address, pairing) = unsafe { (text(address), std::slice::from_raw_parts(pairing, size)) };
+    let Ok(ip) = address.parse::<IpAddr>() else { return Outcome::NotReached as c_int };
+    let Ok(mut file) = RpPairingFile::from_bytes(pairing) else { return Outcome::NotPaired as c_int };
+    match wait(|| async move { greet(SocketAddr::new(ip, port), &mut file).await.map(|_| ()) }) {
+        Ok(()) => Outcome::Done as c_int,
+        Err(Problem(outcome, _)) => outcome as c_int,
     }
 }
 

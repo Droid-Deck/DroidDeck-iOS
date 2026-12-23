@@ -36,7 +36,7 @@ async def main():
             # The app shows itself lying down, except for its setup screen, which is known by its colour at the edges. Other apps of an iPhone stand up.
             image = await shot()
             w, h = image.size
-            edges = [image.getpixel(at) for at in ((12, h // 3), (12, h // 2), (w - 12, h // 3), (w - 12, h // 2), (12, h * 4 // 5), (w - 12, h * 4 // 5))]
+            edges = [image.getpixel(at) for at in ((12, h * n // 10) for n in range(2, 9))]
             if w < h and any(abs(a - b) > 4 for edge in edges for a, b in zip(edge, (14, 20, 27))):
                 sys.exit("the app is not in front; nothing was touched or kept")
             return image

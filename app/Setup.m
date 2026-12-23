@@ -14,6 +14,7 @@ extern NSString *shell_device(void);
 #define SAVED NSUserDefaults.standardUserDefaults
 static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug", *const VPN_PAGE = @"https://apps.apple.com/app/clash-mi/id6744321968";
 static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2FDroid-Deck%2FDroidDeck-iOS%2Fmain%2Fapp%2Floopback.yaml&name=DroidDeck.yaml";
+static NSString *const NOT_PAIRED = @"The iPhone does not know DroidDeck any more. Pair it again.";
 static void open_page(NSString *url) { [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil]; }
 static bool can_open(NSString *url) { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:url]]; }
 
@@ -85,7 +86,7 @@ static UIStackView *row(UIView *before, NSString *title, NSString *detail, UIVie
     UIStackView *words = stack(UILayoutConstraintAxisVertical, 2, @[text(title, 16, UIFontWeightRegular, UIColor.whiteColor)]);
     if (detail) [words addArrangedSubview:text(detail, 13, UIFontWeightRegular, SOFT)];
     UIStackView *s = stack(UILayoutConstraintAxisHorizontal, 14, @[words]);
-    if (before) [s insertArrangedSubview:before atIndex:0];
+    if (before) [s insertArrangedSubview:sized(before, 28, 0) atIndex:0];
     if (after) {
         [after setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [after setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -96,7 +97,7 @@ static UIStackView *row(UIView *before, NSString *title, NSString *detail, UIVie
     return s;
 }
 static UIView *step(int number, NSString *title, NSString *detail, bool done) {
-    return row(sized(symbol(done ? @"checkmark.circle.fill" : [NSString stringWithFormat:@"%d.circle.fill", number], 22, done ? GOOD : BLUE), 26, 0), title, detail, nil);
+    return row(symbol(done ? @"checkmark.circle.fill" : [NSString stringWithFormat:@"%d.circle.fill", number], 22, done ? GOOD : BLUE), title, detail, nil);
 }
 static UISwitch *toggle(NSString *key) {
     UISwitch *s = [UISwitch new];
@@ -213,10 +214,11 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (void)look {
     if (self.looking || self.starting || self.vpn == 1 || ![self own] || !unlock_paired() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     self.looking = true;
-    unlock_reachable(^(bool yes) {
+    unlock_look(^(int outcome) {
         self.looking = false;
-        self.vpn = yes;
-        if (yes) [SAVED setBool:YES forKey:@"setUp"];
+        self.vpn = outcome == UNLOCK_DONE;
+        if (self.vpn == 1) [SAVED setBool:YES forKey:@"setUp"];
+        if (outcome == UNLOCK_NOT_PAIRED) { unlock_forget(); self.problem = NOT_PAIRED; }
         [self refresh];
     });
 }
@@ -317,7 +319,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
 }
 - (void)drawPair {
-    [self head:1 picture:@"iphone.gen3.badge.checkmark" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
+    [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
     [self add:card(@[step(1, @"Open Settings with the button below", @"Allow the local network if iOS asks", false),
                      step(2, @"Go to Privacy & Security, then Developer Mode", nil, false),
                      step(3, @"Tap Pair with DroidDeck", @"Then come back here", false)]) space:12];
@@ -355,7 +357,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         text([@"Version " stringByAppendingString:version], 13, UIFontWeightRegular, SOFT)])]) space:20];
 
     UIView *state = !own ? row(symbol(@"lock.open", 20, BLUE), @"StikDebug unlocks the app", @"Its VPN has to be on", nil)
-        : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN is off", @"Steam needs it to start. Turn it on in Clash Mi.", nil)
+        : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN is off", @"Turn it on in Clash Mi, with the DroidDeck profile.", nil)
         : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
         : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
     [self add:card(@[state]) space:12];
@@ -381,6 +383,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self add:[self title:@"Help"] space:8];
     UIButton *share = [self link:@"Share" does:^{ [self shareLog]; }];
     UIButton *anew = [self link:@"Reset" does:^{}];
+    for (UIButton *b in @[share, anew]) { UIButtonConfiguration *look = b.configuration; look.contentInsets = NSDirectionalEdgeInsetsZero; b.configuration = look; }
     UIAction *unlocking = [UIAction actionWithTitle:@"Unlocking" image:nil identifier:nil handler:^(UIAction *a) { [self reset:false]; }];
     UIAction *all = [UIAction actionWithTitle:@"Unlocking, and download Steam again" image:nil identifier:nil handler:^(UIAction *a) { [self reset:true]; }];
     all.attributes = unlocking.attributes = UIMenuElementAttributesDestructive;
@@ -434,7 +437,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         if (outcome == UNLOCK_DONE) return;
         if (outcome == UNLOCK_NOT_REACHED) self.vpn = 0;
         if (outcome == UNLOCK_NOT_PAIRED) unlock_forget();
-        [self stop:outcome == UNLOCK_NOT_PAIRED ? @"The iPhone does not know DroidDeck any more. Pair it again."
+        [self stop:outcome == UNLOCK_NOT_PAIRED ? NOT_PAIRED
             : outcome == UNLOCK_NEEDS_IMAGE ? @"Apple's developer image could not be downloaded. Check the internet connection."
             : outcome == UNLOCK_FAILED ? [NSString stringWithFormat:@"The app could not unlock itself.\n%s", shell_last_note()] : nil];
     });

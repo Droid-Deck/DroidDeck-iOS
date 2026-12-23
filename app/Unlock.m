@@ -1,7 +1,6 @@
 // Pairs the app with the iPhone it runs on, starts the helper that unlocks the app, and hears from it how it went.
 #import "Unlock.h"
 #include <arpa/inet.h>
-#include <fcntl.h>
 #include <unistd.h>
 #include <poll.h>
 
@@ -102,17 +101,13 @@ static NSArray<NSString *> *place(void) {
     NSArray *part = [[own stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsSeparatedByString:@" "];
     return part.count == 2 ? part : @[@"10.7.0.1", @"49152"];
 }
-void unlock_reachable(void (^said)(bool)) {
+void unlock_look(void (^said)(int)) {
     NSArray<NSString *> *part = place();
+    NSData *pairing = [NSData dataWithContentsOfFile:pairing_file()];
+    if (!pairing) { said(UNLOCK_NOT_PAIRED); return; }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET, .sin_port = htons(part[1].intValue), .sin_addr = {inet_addr(part[0].UTF8String)}};
-        int s = socket(AF_INET, SOCK_STREAM, 0), bad = 1;
-        socklen_t n = sizeof bad;
-        fcntl(s, F_SETFL, O_NONBLOCK);
-        connect(s, (void *)&a, sizeof a);
-        if (poll(&(struct pollfd){s, POLLOUT}, 1, 1500) > 0) getsockopt(s, SOL_SOCKET, SO_ERROR, &bad, &n);
-        close(s);
-        dispatch_async(dispatch_get_main_queue(), ^{ said(!bad); });
+        int outcome = unlock_check(part[0].UTF8String, part[1].intValue, pairing.bytes, pairing.length);
+        dispatch_async(dispatch_get_main_queue(), ^{ said(outcome); });
     });
 }
 void unlock_ask(void (^said)(int)) {
