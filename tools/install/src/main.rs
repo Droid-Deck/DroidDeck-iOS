@@ -23,6 +23,7 @@ use isideload::{
         builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior},
         sideloader::Sideloader,
     },
+    SideloadError,
     util::{
         callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox},
         keyring_storage::KeyringStorage,
@@ -41,8 +42,22 @@ fn ask(what: &str) -> Result<String, Report> {
     print!("{what}: ");
     stdout().flush()?;
     let mut line = String::new();
-    stdin().read_line(&mut line)?;
+    if stdin().read_line(&mut line)? == 0 {
+        bail!("No input");
+    }
     Ok(line.trim().to_string())
+}
+
+// last: what was typed before, which Enter keeps
+fn ask_apple_id(last: &str) -> Result<String, Report> {
+    loop {
+        let typed = ask(&if last.is_empty() { "Apple ID (the whole email address)".into() } else { format!("Apple ID (Enter for {last})") })?;
+        let id = if typed.is_empty() { last.into() } else { typed.to_lowercase() };
+        if id.contains('@') || id.trim_start_matches('+').parse::<u64>().is_ok() {
+            return Ok(id);
+        }
+        println!("That is not a whole email address, such as name@example.com.");
+    }
 }
 
 async fn code(asked: TwoFactorCallbackParams) -> Result<TwoFactorCallbackResponse, Report> {
@@ -90,9 +105,18 @@ async fn main() -> Result<(), Report> {
     let entry = |name: &str| Entry::new(SERVICE, name);
     match std::env::args().nth(1).as_deref() {
         Some("login") => {
-            let email = ask("Apple ID")?.to_lowercase();
-            let password = rpassword::prompt_password("Password (not shown): ")?;
-            sign_in(&email, &password).await?;
+            let mut email = String::new();
+            let password = loop {
+                email = ask_apple_id(&email)?;
+                let password = rpassword::prompt_password("Password (not shown): ")?;
+                match sign_in(&email, &password).await {
+                    Ok(_) => break password,
+                    Err(e) => match e.iter_reports().find_map(|r| r.downcast_current_context::<SideloadError>()) {
+                        Some(SideloadError::AuthWithMessage(_, said)) => println!("\nApple says: {said}\nTry again, or press Ctrl+C to stop.\n"),
+                        _ => return Err(e),
+                    },
+                }
+            };
             entry("apple-id")?.set_password(&email)?;
             entry("password")?.set_password(&password)?;
             println!("Signed in. The login is in the system's credential store as {SERVICE}; `install logout` removes it.");
