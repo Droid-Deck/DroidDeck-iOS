@@ -14,6 +14,7 @@ import io
 import sys
 from pathlib import Path
 
+from phone import UDID
 from PIL import Image
 from pymobiledevice3.remote.core_device.hid_service import IndigoHIDService
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
@@ -27,7 +28,7 @@ PLACES = {"a": (187, 825), "b": (230, 868), "x": (230, 782), "y": (273, 825), "l
 
 
 async def main():
-    async with UserspaceRsdTunnel() as rsd, DvtProvider(rsd) as dvt, Screenshot(dvt) as screen, IndigoHIDService(rsd) as hand:
+    async with UserspaceRsdTunnel(serial=UDID) as rsd, DvtProvider(rsd) as dvt, Screenshot(dvt) as screen, IndigoHIDService(rsd) as hand:
         async def shot():
             return Image.open(io.BytesIO(await screen.get_screenshot())).convert("RGB")
 

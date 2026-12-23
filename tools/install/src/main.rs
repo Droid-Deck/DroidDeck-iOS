@@ -159,8 +159,18 @@ async fn main() -> Result<(), Report> {
         Some(app) if !app.starts_with('-') => {
             let mut usb = UsbmuxdConnection::default().await?;
             let phones = usb.get_devices().await?;
-            let Some(phone) = phones.iter().find(|p| matches!(p.connection_type, Connection::Usb)) else {
-                bail!("No iPhone is connected over USB");
+            let phones: Vec<_> = phones.iter().filter(|p| matches!(p.connection_type, Connection::Usb)).collect();
+            let phone = match (std::env::var("PHONE").ok(), phones.as_slice()) {
+                (Some(udid), _) => match phones.iter().find(|p| p.udid == udid) {
+                    Some(phone) => phone,
+                    None => bail!("The iPhone {udid} is not connected over USB"),
+                },
+                (None, [phone]) => phone,
+                (None, []) => bail!("No iPhone is connected over USB"),
+                (None, many) => bail!(
+                    "More than one iPhone is connected. Leave one, or name one with PHONE=<udid>: {}",
+                    many.iter().map(|p| p.udid.as_str()).collect::<Vec<_>>().join(", ")
+                ),
             };
             let mut signer = signed_in().await?;
             let phone = phone.to_provider(UsbmuxdAddr::from_env_var()?, SERVICE);

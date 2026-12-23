@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from pymobiledevice3.lockdown import create_using_usbmux
+from phone import phone
 from pymobiledevice3.services.house_arrest import HouseArrestService
 
 bundle, base, names, remote = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]).read_text().split(chr(10)), sys.argv[4]
@@ -15,7 +15,7 @@ bundle, base, names, remote = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]).
 async def main():
     sent_file = Path("sent/%s.json" % remote.replace("/", "_"))
     sent = json.loads(sent_file.read_text()) if sent_file.exists() else {}
-    async with await HouseArrestService.create(lockdown=await create_using_usbmux(), bundle_id=bundle) as s:
+    async with await HouseArrestService.create(lockdown=await phone(), bundle_id=bundle) as s:
         for n in filter(None, (x.strip() for x in names)):
             data = (base / n).read_bytes()
             key, sha = remote + "/" + n, hashlib.sha256(data).hexdigest()

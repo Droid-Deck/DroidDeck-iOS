@@ -24,6 +24,8 @@ import sys
 import time
 from pathlib import Path
 
+from phone import UDID
+
 HERE = Path(__file__).resolve().parent.parent
 PMD3 = str(HERE / "venv/Scripts/pymobiledevice3.exe")
 PORT = 23946
@@ -117,7 +119,7 @@ async def opened(bundle: str) -> int:
     from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
     from pymobiledevice3.services.dvt.instruments.process_control import ProcessControl
 
-    async with UserspaceRsdTunnel() as rsd, DvtProvider(rsd) as dvt, ProcessControl(dvt) as processes:
+    async with UserspaceRsdTunnel(serial=UDID) as rsd, DvtProvider(rsd) as dvt, ProcessControl(dvt) as processes:
         old = await processes.process_identifier_for_bundle_identifier(bundle)
         if old:
             await processes.kill(old)
