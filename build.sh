@@ -39,6 +39,8 @@ $PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins
 [ "$1" = code ] && exit
 
 "${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") -lz -o build/DroidDeck
+# Tools that install the app ask Apple for the rights that they find here. Only a Mac can write them; iloader gives this one by itself.
+if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck; fi
 # Our part of Wine, unless wine/pack.py has just made it
 url=$(grep -o 'https://[^"]*' app/windows-pack.json) zip=wine/out/$(basename "$url")
 mkdir -p wine/out

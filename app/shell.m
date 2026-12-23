@@ -59,7 +59,7 @@ EX void *shell_code(void *at, size_t n, bool fixed, void **writable) {
 }
 EX void shell_leave_debugger(void) { if (has_debugger()) ask(NULL, 0, NULL, LEAVE); }
 
-static NSString *const NOT_FOUND = @"DroidDeck can't load Steam on this iOS version yet.", *const NOT_CHANGED = @"StikDebug answered, but did not unlock the app. "
+static NSString *const NOT_FOUND = @"DroidDeck can't load Steam on this iOS version yet.", *const NOT_CHANGED = @"The app was not unlocked. StikDebug is the only app known to do that so far. "
     "Press Try again. If StikDebug has a script chosen for DroidDeck, remove it: the app brings its own.";
 
 // Files that dyld gets from memory

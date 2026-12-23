@@ -17,13 +17,15 @@ You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, ab
 iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here yet.
 
 1. Get `DroidDeck.ipa` from the [releases](https://github.com/Droid-Deck/DroidDeck-iOS/releases) and install it with a sideloading tool such as
-   [iloader](https://github.com/nab138/iloader) or SideStore. With a free Apple ID it has to be renewed every 7 days.
+   [iloader](https://github.com/nab138/iloader) or SideStore. With a free Apple ID it has to be renewed every 7 days. Games need the app to have Apple's
+   "Increased Memory Limit" right. iloader gives it; without it Steam runs, but the app says that games can't. Inside LiveContainer the app doesn't start.
 2. Install [StikDebug](https://github.com/StikDebug/StikDebug) and set it up as it explains. iOS lets an app run code it downloaded only when a debugger has
-   approved that code. StikDebug does this on the phone, in the first seconds of every start.
+   approved that code. StikDebug does this on the phone, in the first seconds of every start. Other stores' ways to turn on JIT are not known to work.
 3. Open DroidDeck. It downloads what it needs, asks StikDebug to unlock it, and Steam starts. Start it from its own icon, not from StikDebug's list,
    and choose no script for it there: the app brings its own.
 
-If it can't start, it says why. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
+If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
+Your Steam login name and number are taken out of it.
 
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees either
 as a Steam Deck's controls. In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
