@@ -19,7 +19,7 @@ start() {
   # A crash is shown in logs/jit.log if Documents/debugger.txt is on the phone; otherwise see tools/crash.sh.
   [ -s logs/jit.pid ] && kill "$(cat logs/jit.pid)" 2>/dev/null
   $PY tools/jit_host.py "$B" > logs/jit.log 2>&1 & echo $! > logs/jit.pid; disown
-  for _ in $(seq 120); do grep -qE "attached to|attach refused|launch failed|did not start|forward exited" logs/jit.log && break; sleep 0.5; done
+  for _ in $(seq 300); do grep -qE "attached to|attach refused|launch failed|did not start|forward exited" logs/jit.log && break; sleep 0.5; done
   sleep "${1:-8}"
   cat logs/jit.log
   for f in shell.log probe.log; do timeout 25 $PY tools/pull.py Documents/$f logs/$f >/dev/null 2>&1; done

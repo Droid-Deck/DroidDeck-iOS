@@ -93,7 +93,7 @@ class Remote:
 
 
 def connect(server):
-    deadline = time.time() + 30
+    deadline = time.time() + 90
     while time.time() < deadline:
         if server.poll() is not None:
             raise SystemExit("debugserver forward exited: " + server.stdout.read()[-600:])
@@ -107,7 +107,7 @@ def connect(server):
 def launch_suspended(bundle: str) -> int:
     result = subprocess.run(
         [PMD3, "developer", "dvt", "launch", "--userspace", "--suspended", "--kill-existing",
-         *(x for e in ENV for x in ("--env", e)), bundle], capture_output=True, text=True, timeout=60)
+         *(x for e in ENV for x in ("--env", e)), bundle], capture_output=True, text=True, timeout=120)
     found = re.search(r"pid (\d+)", result.stdout + result.stderr)
     if not found:
         raise SystemExit("launch failed: " + (result.stdout + result.stderr)[-500:])
