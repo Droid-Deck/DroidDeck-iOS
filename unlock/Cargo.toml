@@ -1,0 +1,21 @@
+[package]
+name = "unlock"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[dependencies]
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "remote_pairing", "rsd", "core_device", "debug_proxy", "cryptexd", "tunnel_tcp_stack", "tcp"] }
+plist = "1.8"
+tokio = { version = "1.54", features = ["net", "rt", "time", "io-util"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

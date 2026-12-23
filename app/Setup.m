@@ -1,6 +1,7 @@
-// The app's first screen. It gets Steam from Valve, unpacks Wine, has StikDebug unlock the app, and starts Steam.
-// After the first time it only passes by: StikDebug is asked at once, and Steam starts when it has answered.
-#import <UIKit/UIKit.h>
+// The app's first screen. It gets Steam from Valve, unpacks Wine, unlocks the app, and starts Steam. On iOS 27 the app's own helper unlocks it (Unlock.m),
+// for which the iPhone is paired with the app once and a VPN app leads back to the iPhone itself; StikDebug does it otherwise.
+// After the first time this screen only passes by: the app is unlocked at once, and Steam starts when that is done.
+#import "Unlock.h"
 
 typedef void (^Tell)(double part);
 extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_install(void);
@@ -10,7 +11,10 @@ extern const char *shell_last_note(void);
 extern NSString *shell_device(void);
 
 #define SAVED NSUserDefaults.standardUserDefaults
-static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug";
+static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug", *const VPN_PAGE = @"https://apps.apple.com/app/clash-mi/id6744321968";
+static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2FDroid-Deck%2FDroidDeck-iOS%2Fmain%2Fapp%2Floopback.yaml&name=DroidDeck.yaml";
+static void open_page(NSString *url) { [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil]; }
+static bool can_open(NSString *url) { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:url]]; }
 static UIColor *blue(void) { return [UIColor colorWithRed:.102 green:.624 blue:1 alpha:1]; }
 static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 
@@ -58,10 +62,10 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 
 @interface Setup : UIViewController
 @property(nonatomic) Step *steam, *unlock;
-@property(nonatomic) UIButton *main, *share;
+@property(nonatomic) UIButton *main, *other, *share;
 @property(nonatomic) UILabel *problem;
 @property(nonatomic) NSTimer *watch;
-@property(nonatomic) bool busy, started;
+@property(nonatomic) bool busy, started, asking, noVPN;
 @end
 @implementation Setup
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
@@ -100,7 +104,10 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     [self.share addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
     self.share.overrideUserInterfaceStyle = UIUserInterfaceStyleDark; self.share.hidden = YES;
     self.share.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.unlock, self.problem, self.share]];
+    self.other = [UIButton buttonWithConfiguration:UIButtonConfiguration.plainButtonConfiguration primaryAction:nil];
+    [self.other addTarget:self action:@selector(change) forControlEvents:UIControlEventTouchUpInside];
+    self.other.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.unlock, self.problem, self.share, self.other]];
     right.axis = UILayoutConstraintAxisVertical; right.spacing = 10;
 
     UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[left, right]];
@@ -114,21 +121,44 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
         [left.widthAnchor constraintEqualToAnchor:all.widthAnchor multiplier:.38], [self.main.widthAnchor constraintEqualToAnchor:left.widthAnchor],
         [all.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor], [all.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         [all.widthAnchor constraintLessThanOrEqualToConstant:860], wide]];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(again) name:UIApplicationDidBecomeActiveNotification object:nil];
     [self wait];
     [self refresh];
     if (valve_here() && !windows_here()) [self download];  // a new version of the app
-    else if (!shell_unlocked() && valve_here() && [SAVED boolForKey:@"unlockedBefore"] && [self stikdebug]) [self ask];
+    else if (!shell_unlocked() && valve_here() && [SAVED boolForKey:@"unlockedBefore"] && ([self own] ? unlock_paired() : [self stikdebug])) [self ask];
 }
 - (void)wait {
     self.watch = [NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(NSTimer *t) { if (shell_unlocked() && valve_here() && windows_here()) [self start]; }];
 }
-- (bool)stikdebug { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:@"stikdebug://"]]; }
+- (bool)stikdebug { return can_open(@"stikdebug://"); }
+// Whether the app unlocks itself: what the player chose, or else what is set up already
+- (bool)own {
+    NSNumber *chosen = [SAVED objectForKey:@"unlockItself"];
+    return unlock_possible() && (chosen ? chosen.boolValue : unlock_paired() || ![self stikdebug]);
+}
+- (void)change {
+    [SAVED setBool:![self own] forKey:@"unlockItself"];
+    self.problem.text = nil; self.noVPN = false;
+    [self refresh];
+}
 - (void)title:(NSString *)title of:(UIButton *)b { UIButtonConfiguration *c = b.configuration; c.title = title; b.configuration = c; b.hidden = !title; }
 - (void)refresh {
-    if (self.busy || self.started) return;
+    if (self.busy || self.started || self.asking) return;
     bool steam = valve_here(), here = [self stikdebug];
     [self.steam show:steam ? @"Ready" : @"Valve's own client, downloaded from Valve (330 MB)" done:steam];
+    self.other.hidden = !steam || !unlock_possible();
+    [self.other setTitle:[self own] ? @"Use StikDebug instead" : @"Unlock without StikDebug" forState:UIControlStateNormal];
+    if ([self own]) {
+        bool paired = unlock_paired(), vpn = can_open(@"clashmi://");
+        [self.unlock show:!paired ? @"Steam and Wine bring code of their own, which iOS allows once DroidDeck may unlock itself. Pair it once: in Settings, open Privacy & Security, then Developer "
+                                     "Mode, and tap Pair with DroidDeck."
+                         : self.noVPN ? vpn ? @"Turn on the VPN in Clash Mi with the DroidDeck profile, then come back. It leads from this iPhone to itself."
+                                            : @"One more app is needed: Clash Mi, a free VPN app. With the DroidDeck profile it leads from this iPhone to itself."
+                         : @"DroidDeck unlocks itself at every start. The VPN in Clash Mi has to be on for that." done:false];
+        [self title:!steam ? @"Download" : !paired ? @"Open Settings" : !self.noVPN ? @"Unlock and play" : !vpn ? @"Get Clash Mi"
+                   : [SAVED boolForKey:@"vpnProfile"] ? @"Open Clash Mi" : @"Add the profile" of:self.main];
+        return;
+    }
     [self.unlock show:here ? @"Steam and Wine bring code of their own. iOS allows that when StikDebug unlocks this app, at every start."
                            : @"iOS lets an app run code it downloaded only with the help of StikDebug, a free app. Install it and turn on its loopback VPN, then come back." done:false];
     [self title:!steam ? @"Download" : here ? @"Unlock and play" : @"Get StikDebug" of:self.main];
@@ -136,8 +166,46 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 - (void)next {
     self.problem.text = nil; self.share.hidden = YES;
     if (!valve_here() || !windows_here()) [self download];
+    else if ([self own]) {
+        if (!unlock_paired()) [self pair];
+        else if (!self.noVPN) [self ask];
+        else if (!can_open(@"clashmi://")) open_page(VPN_PAGE);
+        else if ([SAVED boolForKey:@"vpnProfile"]) open_page(@"clashmi://connect");
+        else { [SAVED setBool:YES forKey:@"vpnProfile"]; open_page(VPN_PROFILE); }
+    }
     else if ([self stikdebug]) [self ask];
-    else [UIApplication.sharedApplication openURL:[NSURL URLWithString:STIKDEBUG_PAGE] options:@{} completionHandler:nil];
+    else open_page(STIKDEBUG_PAGE);
+}
+- (void)pair {
+    pair_begin(^{ open_page(@"App-prefs:"); }, ^(NSString *problem) {
+        self.problem.text = problem;
+        [self refresh];
+        if (!problem && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self ask];
+    });
+}
+// Back from another app, such as the one with the VPN
+- (void)again {
+    [self refresh];
+    if ([self own] && self.noVPN && !self.asking && can_open(@"clashmi://")) [self ask];
+}
+// The app's own helper
+- (void)askHelper {
+    if (self.asking) return;
+    self.asking = true;
+    self.unlock.detail.text = @"Unlocking"; self.problem.text = nil;
+    unlock_ask(^(int outcome) {
+        if (outcome < 0) { self.unlock.detail.text = @"Downloading Apple's developer image (20 MB)"; return; }
+        self.asking = false;
+        shell_note("unlock: %d", outcome);
+        self.noVPN = outcome == UNLOCK_NOT_REACHED;
+        if (outcome == UNLOCK_DONE) return;
+        if (outcome == UNLOCK_NOT_PAIRED) unlock_forget();
+        self.problem.text = outcome == UNLOCK_NOT_PAIRED ? @"The iPhone does not know DroidDeck any more, as after a change of its passcode. Pair it again."
+            : outcome == UNLOCK_NEEDS_IMAGE ? @"Apple's developer image could not be downloaded. Check the internet connection and try again."
+            : outcome == UNLOCK_FAILED ? [NSString stringWithFormat:@"The app could not unlock itself.\n%s", shell_last_note()] : nil;
+        self.share.hidden = outcome != UNLOCK_FAILED;
+        [self refresh];
+    });
 }
 - (void)download {
     if (self.busy) return;
@@ -165,6 +233,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 }
 // StikDebug gets the script with the request, so nothing has to be set up in it. It comes back to this app by itself.
 - (void)ask {
+    if ([self own]) { [self askHelper]; return; }
     NSData *script = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"unlock" ofType:@"js"]];
     NSString *text = [[[script base64EncodedStringWithOptions:0] stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
     text = [text stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"="]];

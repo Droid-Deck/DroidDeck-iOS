@@ -5,6 +5,7 @@
 #   VERSION=1.2.3 build.sh
 set -e
 cd "$(dirname "$0")"
+here=$(pwd -W 2>/dev/null || pwd)  # with a drive on Windows
 export MSYS_NO_PATHCONV=1
 if command -v xcrun >/dev/null; then
   CC=(xcrun --sdk iphoneos clang) NM=(xcrun nm) PY=python3
@@ -18,7 +19,7 @@ FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -fr
   -framework IOSurface -framework GameController -framework CoreHaptics)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacDraw)            # what a Mac has and an iPhone lacks
 APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls)
-SHELL_PARTS=(shell Setup ValveUpdate)                                        # the signed program
+SHELL_PARTS=(shell Setup ValveUpdate Unlock)                                 # the signed program
 mkdir -p build
 rm -f build/failed
 
@@ -38,7 +39,13 @@ $PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins
 "${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/app.dylib $(objects "${APP[@]}") -lz -o build/app.dylib
 [ "$1" = code ] && exit
 
-"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") -lz -o build/DroidDeck
+# The helper that unlocks the app, and its Rust part, of which the app has the pairing
+export CARGO_TARGET_DIR=$here/build/unlock-ios IPHONEOS_DEPLOYMENT_TARGET=16.0
+if [ -n "$SDK" ]; then export SDKROOT=$(cygpath -m "$PWD/$SDK") CC_aarch64_apple_ios=$(cygpath -m "$LLVM/clang.exe") AR_aarch64_apple_ios=$(cygpath -m "$LLVM/llvm-ar.exe"); fi
+cargo build -q --release --target aarch64-apple-ios --manifest-path unlock/Cargo.toml
+RUST=(build/unlock-ios/aarch64-apple-ios/release/libunlock.a -framework Security -framework SystemConfiguration -Wl,-dead_strip -Wl,-S -Wl,-x)
+"${CC[@]}" "${FLAGS[@]}" -framework Foundation -Wl,-e,_NSExtensionMain -fapplication-extension unlock/helper.m "${RUST[@]}" -o build/UnlockHelper
+"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
 # Tools that install the app ask Apple for the rights that they find here. Only a Mac can write them; iloader gives this one by itself.
 if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck; fi
 # Our part of Wine, unless wine/pack.py has just made it

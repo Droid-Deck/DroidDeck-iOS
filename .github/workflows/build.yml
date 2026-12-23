@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-ios
       - name: Build
         env:
           BUILD_NUMBER: ${{ github.run_number }}

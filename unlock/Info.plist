@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.droiddeck.ios.Unlock</string>
+<key>CFBundleName</key><string>Unlock</string>
+<key>CFBundleDisplayName</key><string>DroidDeck Unlock</string>
+<key>CFBundleExecutable</key><string>Unlock</string>
+<key>CFBundlePackageType</key><string>XPC!</string>
+<key>MinimumOSVersion</key><string>26.0</string>
+<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+<key>NSLocalNetworkUsageDescription</key><string>DroidDeck connects to this iPhone's own debug service to unlock itself.</string>
+<key>NSExtension</key><dict>
+<key>NSExtensionPointIdentifier</key><string>com.apple.ar.viewer</string>
+<key>NSExtensionPrincipalClass</key><string>Helper</string>
+<key>NSExtensionAttributes</key><dict><key>NSExtensionActivationRule</key><string>FALSEPREDICATE</string></dict>
+</dict>
+</dict></plist>

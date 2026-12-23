@@ -1,0 +1,7 @@
+# For the VPN app Clash Mi: what is sent to 10.7.0.1 comes back to this iPhone, so that DroidDeck can reach its debug service. The rest goes its usual way.
+mode: rule
+tun:
+  enable: true
+  loopback-address: [10.7.0.1]
+rules:
+  - MATCH,DIRECT

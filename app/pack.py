@@ -28,6 +28,12 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr(entry, data)
     add("Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY), 0o644)
     add("windows.zip", windows, 0o644)
+    with open(os.path.join(app, "..", "unlock", "Info.plist"), "rb") as f:
+        helper = plistlib.load(f)
+    helper.update({k: info[k] for k in ("CFBundleShortVersionString", "CFBundleVersion")})
+    add("PlugIns/Unlock.appex/Info.plist", plistlib.dumps(helper, fmt=plistlib.FMT_BINARY), 0o644)
+    with open(os.path.join(build, "UnlockHelper"), "rb") as f:
+        add("PlugIns/Unlock.appex/Unlock", f.read(), 0o755)
     for path in files:
         with open(path, "rb") as f:
             add(os.path.basename(path), f.read(), 0o755 if path.endswith("DroidDeck") else 0o644)
