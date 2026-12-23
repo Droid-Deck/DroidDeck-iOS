@@ -325,11 +325,6 @@ swap("app/Madeira/WineProcessBridge.m", [
 swap("app/Madeira/Winios/Winios.m", [
     ("if (e.type != WINIOS_EV_KEY) {", "if (0) {"),
 ])
-# The controller is Steam's virtual one, as Proton tells games: Steam has SDL ignore every other that it knows.
-swap("wine/dlls/xinput1_3/main.c", [
-    ("caps->VendorId = 0x045e;        /* Microsoft */", "caps->VendorId = 0x28de;        /* Valve */"),
-    ("caps->ProductId = 0x028e;       /* Controller (XBOX 360 For Windows) */", "caps->ProductId = 0x11ff;       /* Steam Virtual Gamepad */\n        caps->Capabilities.Flags = XINPUT_CAPS_WIRELESS;\n        caps->unk2 = index;"),
-])
 # What Proton's script chooses for single games (app/Proton.m), under Valve's names for it: how many processors they see, how many screen sizes, 2 GB or 4,
 # and memory from the top.
 swap("wine/dlls/ntdll/unix/system.c", [
@@ -376,3 +371,6 @@ swap("app/Madeira/Winios/WiniosGL.m", [("    double minimum = gl_cap_frame_time(
     if (!drawable) { [cb commit]; s->last = cb; return NO; }
     double minimum = gl_cap_frame_time();
 """)])
+
+import xbox_pad
+xbox_pad.apply(swap)

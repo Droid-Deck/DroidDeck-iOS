@@ -184,8 +184,9 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     }
     setenv("MADEIRA_EXE", program, 1);
     setenv("USER", "steamuser", 1);  // Windows' user has this name in Proton, and Steam keeps the saves of its cloud there
-    // SDL reads Xbox controllers from USB reports, which there are none of here, unless told not to. Then it asks XInput.
-    if (!getenv("SDL_JOYSTICK_RAWINPUT")) setenv("SDL_JOYSTICK_RAWINPUT", "0", 1);
+    // The controller is also a HID device (xbox_pad.py), with the numbers that Proton gives it.
+    const char *spoof = getenv("PROTON_SPOOF_STEAMINPUT_VIDPID");
+    setenv("MADEIRA_HIDPAD", spoof && *spoof != '0' ? "x360" : "steam", 0);
     setenv("MADEIRA_X64_IMAGE_NOCOPY", "1", 0);  // FEX only reads x64 code, so it needs no place in the memory for code
     setenv("MADEIRA_CA_BUNDLE", [folder stringByAppendingPathComponent:@"cacert.pem"].fileSystemRepresentation, 1);  // the certificates a game trusts
     setenv("MADEIRA_GL_BACKEND", "zink", 0);  // OpenGL as on a PC: Mesa's

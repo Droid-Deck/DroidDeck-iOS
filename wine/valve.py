@@ -10,7 +10,7 @@ KEEP = ROOT / ".git/droiddeck-valve"  # Madeira's files as they were, so that th
 LATER = {
     "dlls/ntdll/loader.c": r"tls|exception_directory|compat_wine_nt|compat___wine|libarm64ecfex|ObjectId|BirthVolumeId|fid",
 }
-FILES = ["dlls/ntdll/loader.c", "dlls/ntdll/heap.c", "dlls/ntdll/ntdll_misc.h", "include/winternl.h"]
+FILES = ["dlls/ntdll/loader.c", "dlls/ntdll/heap.c", "dlls/ntdll/ntdll_misc.h", "include/winternl.h", "dlls/win32u/rawinput.c"]
 ONLY = {"include/winternl.h": r"LDR_DONT_CALL_DLLMAIN", "dlls/ntdll/ntdll_misc.h": r"heap"}  # just these
 
 
@@ -107,10 +107,15 @@ swap("build/ntdll-unix/loader_ios.c", [
     ("        if (ios_cur_image_info()->Machine == IMAGE_FILE_MACHINE_AMD64 && !is_arm64ec())\n        {\n            CHILD_STAGE( \"load_child_ec_ntdll\" );\n            if (ios_load_child_ec_ntdll( child_peb ) != 0)",
      "        if (is_arm64ec() != (ios_cur_image_info()->Machine == IMAGE_FILE_MACHINE_AMD64))\n        {\n            CHILD_STAGE( \"load_child_ec_ntdll\" );\n            if (ios_load_child_ec_ntdll( child_peb, is_arm64ec() ? IMAGE_FILE_MACHINE_ARM64 : IMAGE_FILE_MACHINE_AMD64 ) != 0)"),
 ])
+# Raw input gives Steam's controller the name that Steam's own part has on Windows (rawinput.c above); a program that opens it gets the device (xbox_pad.py).
+s = text(VALVE / "dlls/ntdll/unix/file.c")
+s = s[s.index("static BOOL replace_steam_input_path("):]
+put(ROOT / "wine/dlls/ntdll/unix/steam_input_valve.h", s[:s.index("\n}\n") + 3])
 # system32 has the ARM64EC files in such a session; those for the 64-bit half of a 32-bit program are next to it.
 swap("wine/dlls/ntdll/unix/file.c", [
+    ("NTSTATUS get_nt_and_unix_names( OBJECT_ATTRIBUTES *attr,", '#include "steam_input_valve.h"\nNTSTATUS get_nt_and_unix_names( OBJECT_ATTRIBUTES *attr,'),
     ("#ifndef _WIN64\n        get_redirect( attr, nt_name );\n#endif\n        status = nt_to_unix_file_name( attr, nt_name, unix_name_ret, disposition, open_reparse );\n",
-     "#ifndef _WIN64\n        get_redirect( attr, nt_name );\n#endif\n"
+     "#ifndef _WIN64\n        get_redirect( attr, nt_name );\n#else\n        replace_steam_input_path( attr, nt_name );\n#endif\n"
      "        extern int ios_is_arm64ec_cur(void);\n"
      "        static const WCHAR ecW[] = u\"\\\\??\\\\C:\\\\windows\\\\system32\\\\\", plainW[] = u\"\\\\??\\\\C:\\\\windows\\\\sysaa64\\\\\";\n"
      "        const ULONG ec = ARRAY_SIZE(ecW) - 1, plain = ARRAY_SIZE(plainW) - 1;\n\n"

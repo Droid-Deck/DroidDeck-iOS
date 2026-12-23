@@ -221,6 +221,8 @@ static NSArray<NSString *> *split(NSString *text, NSString *at) {
     }
     [self function:@"__init__" of:@"Session"];
     [self function:@"init_session" of:nil];
+    // From init_wine, whose other lines are about folders: where Steam writes which controller is behind its virtual one
+    if (!env[@"SteamVirtualGamepadInfo"] && steam[@"SteamVirtualGamepadInfo_Proton"]) env[@"SteamVirtualGamepadInfo"] = steam[@"SteamVirtualGamepadInfo_Proton"];
     NSMutableArray *all = [NSMutableArray new];
     if ([steam[@"WINEDLLOVERRIDES"] length]) [all addObject:steam[@"WINEDLLOVERRIDES"]];
     for (NSString *dll in [overrides.allKeys sortedArrayUsingSelector:@selector(compare:)]) [all addObject:[NSString stringWithFormat:@"%@=%@", dll, overrides[dll]]];

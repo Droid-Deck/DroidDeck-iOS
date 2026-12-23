@@ -64,6 +64,7 @@ iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all 
 | Steam's pages on screen, touch, and Chromium's graphics on the iPhone's GPU | `app/CefHost.m`, `app/MetalFix.m` |
 | Controllers, on-screen controls, and the Steam Deck controller that Steam sees | `app/Controls.m`, `app/DeckPad.m` |
 | Steam Input: the controller, mouse and keyboard that Steam makes for a game | `app/SteamInput.m` |
+| Steam's virtual controller as Windows games find it, with the devices and names that Proton gives it | `wine/xbox_pad.py`, `wine/xbox_pad.h` |
 | Steam Play: starts Windows games for Steam | `app/Games.m`, `wine/Windows.m`, `wine/GameWindow.m` |
 | The compositor, by the rules of SteamOS's [gamescope](https://github.com/ValveSoftware/gamescope): frame limit, scaling, blur, night mode, and what is over what | `app/steam-gamescope.js`, `app/Gamescope.m`, `wine/Gamescope.m` |
 | MangoHud, built from its own source, with the iPhone's numbers | `app/mangohud/` |
