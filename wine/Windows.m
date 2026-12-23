@@ -85,13 +85,42 @@ int madeira_get_vsync_locked(void) { return 1; }
 const char *madeira_wmt_released_class(uintptr_t at, uint64_t *ago) { return NULL; }
 #endif
 
+// Windows programs live in the 16 GB from START. Steam's browser reserves much more than it uses, and would take that too. Half of it is kept free while no program
+// runs; what is in the other half stays there. An address is asked for without force, so nothing that exists is replaced.
+#define START ((char *)0x7000000000)
+#define GB ((size_t)1 << 30)
+static void *kept[64];
+static size_t kept_size[64];
+static void keep_room(void) {
+    int n = 0;
+    for (char *at = START + 8 * GB; at < START + 16 * GB && n < 64;) {
+        vm_address_t next = (vm_address_t)at;
+        vm_size_t size = 0;
+        natural_t depth = 0;
+        struct vm_region_submap_info_64 i;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &next, &size, &depth, (vm_region_recurse_info_t)&i, &count)) next = (vm_address_t)(START + 16 * GB);
+        size_t free = MIN((char *)next, START + 16 * GB) - at;
+        if ((char *)next > at && free >= 1 << 20) {
+            void *p = mmap(at, free, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+            if (p == at) { kept[n] = p; kept_size[n++] = free; } else if (p != MAP_FAILED) munmap(p, free);
+        }
+        at = (char *)next + size;
+    }
+}
+static void give_room(void) {
+    size_t all = 0;
+    for (int i = 0; i < 64; i++) if (kept_size[i]) { munmap(kept[i], kept_size[i]); all += kept_size[i]; kept_size[i] = 0; }
+    note("windows: %zu MB of addresses kept for it", all >> 20);
+}
+
 // The debugger approves one range for all the code that Wine and FEX produce, before the first program. Memory is only used for what is written there.
 // Code runs in these addresses only, not in another view of the same memory, so every program uses them; Madeira's records of the pool stay (changes.py).
 static bool code_pool(void) {
     enum { size = 256 << 20 };
     static void *run, *writable;
     void *(*shell_code)(void *, size_t, bool, void **) = dlsym(RTLD_DEFAULT, "shell_code");
-    if (!run) run = shell_code ? shell_code(NULL, size, false, &writable) : NULL;
+    if (!run) run = shell_code ? shell_code(START, size, false, &writable) : NULL;
     if (!run) { note("windows: no memory to run code from"); return false; }
     to_writable = (char *)writable - (char *)run;
     char text[32];
@@ -103,7 +132,12 @@ static bool code_pool(void) {
 }
 
 // Before the debugger leaves (app/App.m)
-__attribute__((visibility("default"))) bool windows_prepare(void (*log)(const char *, ...)) { note = log; return code_pool(); }
+__attribute__((visibility("default"))) bool windows_prepare(void (*log)(const char *, ...)) {
+    note = log;
+    bool good = code_pool();
+    keep_room();
+    return good;
+}
 
 // What a game looks up to find Steam. Proton's Wine has these in the registry of every new prefix (wine.inf); ours gets them before its first start.
 static void steam_registry(NSString *prefix) {
@@ -134,6 +168,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     if (!session_begin(folder)) return false;
     remember();
     if (!code_pool()) { restore(); return false; }
+    give_room();
     unlink([folder.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"madeira-log.txt"].fileSystemRepresentation);  // one game at a time
     steam = client;
     for (int i = 0; env && env[i]; i++) {  // Steam gives a game all of its own settings and more; the additions are the game's
@@ -143,6 +178,8 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
         if (!getenv(name) && strncmp(name, "DYLD_", 5)) setenv(name, is + 1, 1);
     }
     setenv("MADEIRA_EXE", program, 1);
+    // SDL reads Xbox controllers from USB reports, which there are none of here, unless told not to. Then it asks XInput.
+    if (!getenv("SDL_JOYSTICK_RAWINPUT")) setenv("SDL_JOYSTICK_RAWINPUT", "0", 1);
     if (!getenv("MADEIRA_PROBES")) setenv("MADEIRA_PROBES", "0", 1);  // measuring that stops all threads up to 500 times a second
     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
     if (start_in && *start_in) setenv("MADEIRA_WORKDIR", start_in, 1); else unsetenv("MADEIRA_WORKDIR");
@@ -162,6 +199,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
         int code = bad ? bad : wine_process_exit_code();
         note("windows: ended with %d", code);
         session_end(restore);
+        keep_room();
         dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
         free(place);
         if (over) over(code);

@@ -84,11 +84,13 @@ static void lay_out(void) {
     [fm createDirectoryAtPath:proton withIntermediateDirectories:YES attributes:nil error:nil];
     NSMutableString *list = [@"\"compatibilitytools\"\n{\n\t\"compat_tools\"\n\t{\n" mutableCopy];
     for (int i = 0; i < sizeof protons / sizeof *protons; i++)
-        [list appendFormat:@"\t\t\"%s\"\n\t\t{\n\t\t\t\"appid\" \"%d\"\n\t\t\t\"depotid\" \"%d\"\n\t\t\t\"display_name\" \"%s\"\n\t\t\t\"from_oslist\" \"windows\"\n"
+        [list appendFormat:@"\t\t\"%s\"\n\t\t{\n\t\t\t\"appid\" \"%d\"\n\t\t\t\"depotid\" \"%d\"\n\t\t\t\"install_path\" \".\"\n\t\t\t\"display_name\" \"%s\"\n\t\t\t\"from_oslist\" \"windows\"\n"
             "\t\t\t\"to_oslist\" \"linux\"\n\t\t\t\"aliases\" \"%s\"\n\t\t}\n", protons[i].name, protons[i].app, protons[i].app + 1, protons[i].title, protons[i].aliases];
     [list appendString:@"\t}\n}\n"];
     NSDictionary *own = @{
         [steam_dir stringByAppendingPathComponent:@"steam_dev.cfg"]: @"@sSteamCmdForcePlatformType linux\n@sSteamCmdForcePlatformCPU arm64\n",
+        // Proton's own manifest also asks for Valve's container of Linux programs, which has no use here.
+        [proton stringByAppendingPathComponent:@"toolmanifest.vdf"]: @"\"manifest\"\n{\n\t\"version\" \"2\"\n\t\"commandline\" \"/proton %verb%\"\n\t\"use_sessions\" \"1\"\n\t\"compatmanager_layer_name\" \"proton\"\n}\n",
         [proton stringByAppendingPathComponent:@"compatibilitytool.vdf"]: list};
     for (NSString *path in own) [own[path] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
     chdir(steam_dir.fileSystemRepresentation);

@@ -19,5 +19,6 @@ enum {
 enum { PAD_HIGH_L4 = 1 << 9, PAD_HIGH_R4 = 1 << 10, PAD_HIGH_QUICK = 1 << 18 };
 
 unsigned pad_read(Pad *now);                     // returns a number that is another one after every change
+unsigned pad_read_steam(Pad *now);               // the same for Steam: nothing while a game is in front
 unsigned pad_wait(unsigned seen, int ms);        // waits for a change, at most this long
 void pad_rumble(uint16_t strong, uint16_t weak);

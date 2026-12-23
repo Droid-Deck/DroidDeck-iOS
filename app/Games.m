@@ -2,6 +2,8 @@
 // Documents/windows holds libwindows.dylib and the folders it needs (dev.sh windows).
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 #include <unistd.h>
 
 extern void probe_log(const char *fmt, ...);
@@ -54,11 +56,46 @@ static NSString *windows_path(NSString *path, NSString *library) {
 extern void *valve_load(const char *name);
 static void *(*create_interface)(const char *version, int *error);
 static void *steamclient;
+// Steam's library reads the numbers of its game and of its process once, when it is loaded. That is before there is a game, so it gets two numbers that
+// nothing else has, and where it kept them is remembered: each game's own go there before it starts.
+static struct { uint32_t stand_in, *at[16]; int count; } app_number = {1979837161}, process_number = {1979837163};
+static bool loading;
+__attribute__((visibility("default"))) pid_t game_stand_in(void) { return loading ? (pid_t)process_number.stand_in : getpid(); }
+static void find_numbers(const char *library) {
+    const struct mach_header_64 *h = NULL;
+    for (uint32_t i = 0; !h && i < _dyld_image_count(); i++) {
+        const char *name = strrchr(_dyld_get_image_name(i), '/');
+        if (name && strstr(_dyld_get_image_name(i), "/clones/Game/") && !strcmp(name + 1, library)) h = (void *)_dyld_get_image_header(i);
+    }
+    for (int s = 0; h && s < 2; s++) {
+        unsigned long size = 0;
+        uint32_t *p = (void *)getsegmentdata(h, s ? "__DATA_DIRTY" : "__DATA", &size);
+        for (unsigned long n = 0; p && n < size / 4; n++) {
+            if (p[n] == app_number.stand_in && app_number.count < 16) app_number.at[app_number.count++] = p + n;
+            if (p[n] == process_number.stand_in && process_number.count < 16) process_number.at[process_number.count++] = p + n;
+        }
+    }
+}
+static void load_steam(void) {
+    char text[16];
+    snprintf(text, sizeof text, "%u", app_number.stand_in);
+    setenv("SteamAppId", text, 1);
+    loading = true;
+    if ((steamclient = valve_load("gameclient.dylib"))) create_interface = dlsym(steamclient, "CreateInterface");
+    loading = false;
+    unsetenv("SteamAppId");
+    for (int i = 0; i < 3; i++) find_numbers((const char *[]){"steamclient.dylib", "libtier0_s.dylib", "libvstdlib_s.dylib"}[i]);
+    probe_log("game: Steam's library keeps the game's number in %d places, the process's in %d", app_number.count, process_number.count);
+}
+static void set_numbers(uint32_t app, uint32_t process) {
+    for (int i = 0; i < app_number.count; i++) *app_number.at[i] = app;
+    for (int i = 0; i < process_number.count; i++) *process_number.at[i] = process;
+}
 // What a game needs is loaded when Steam starts, while a debugger is there to approve code (App.m).
 void game_prepare(void) {
     bool (*prepare)(void (*)(const char *, ...)) = load() ? dlsym(lib, "windows_prepare") : NULL;
     if (prepare) prepare(probe_log);
-    if ((steamclient = valve_load("gameclient.dylib"))) create_interface = dlsym(steamclient, "CreateInterface");
+    load_steam();
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
 // A game's connections to Steam end with its process; here they are closed for it.
@@ -99,6 +136,8 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
     NSArray *parts = [[program substringFromIndex:at.location + 11] pathComponents];  // common/<game>/...
     NSString *game = parts.count > 2 ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
     game_over = over;
+    pid_t (*number)(void) = dlsym(RTLD_DEFAULT, "running_game");
+    set_numbers((uint32_t)strtoul(id, NULL, 10), number ? number() : getpid());
     setenv("MADEIRA_STEAM_APPID", id, 1);
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);

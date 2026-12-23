@@ -320,7 +320,7 @@ EX int Zladdr(const void *at, Dl_info *i) {
     static __thread char path[PATH_MAX];
     int r = dladdr(at, i);
     const char *f = r ? i->dli_fname : NULL;  // Steam finds its folder through its libraries, which are kept as packaged
-    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/Documents/dev/"))) {
+    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/run/clones/"))) {
         snprintf(path, sizeof path, "%s/%s", getenv("STEAM_BASE_FOLDER"), strrchr(f, '/') + 1);
         i->dli_fname = path;
     }
@@ -431,8 +431,9 @@ extern void game_stop(void) __attribute__((weak_import));
 static struct { pid_t pid; bool running, collected; int code, queues[16], count; } game;
 static pthread_mutex_t game_lock = PTHREAD_MUTEX_INITIALIZER;
 static char **game_env;
-// For the game's own instance of Steam's library (ValveLoad.m)
-EX pid_t Zetpid(void) { return game.running ? game.pid : getpid(); }
+// For the game's own instance of Steam's library (ValveLoad.m). It is loaded before there is a game (Games.m).
+extern pid_t game_stand_in(void) __attribute__((weak_import));
+EX pid_t Zetpid(void) { return game.running ? game.pid : game_stand_in ? game_stand_in() : getpid(); }
 EX char *Zetenv(const char *name) {
     size_t n = strlen(name);
     for (char **e = game_env; e && *e; e++) if (!strncmp(*e, name, n) && (*e)[n] == '=') return *e + n + 1;
@@ -459,8 +460,8 @@ EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, ch
     // Proton's own command is "proton <verb> <program> <arguments>", perhaps with Valve's Linux runtime before it, which has no use here.
     while (*v && !(strlen(*v) > 7 && !strcmp(*v + strlen(*v) - 7, "/proton"))) v++;
     if (*v && game_run && !game.running) {
-        static int last = 90000;  // above any number the system gives out in practice
         pthread_mutex_lock(&game_lock);
+        static int last = 90000;  // above any number the system gives out in practice
         game.pid = ++last;
         game.running = true;
         game.collected = false;

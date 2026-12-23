@@ -188,6 +188,11 @@ for line in ["static size_t jit_pool_offset = 0;", "static struct ios_pool_alloc
     if KEPT + line not in s:
         assert s.count(line) == 1, line
         s = s.replace(line, KEPT + line)
+# FEX takes 8 GB of addresses if it finds them, which is all that Windows has here.
+CAP = "unsigned long long arena_size_cap = "
+if CAP + "0;" in s:
+    s = s.replace(CAP + "0;", CAP + "0x100000000ull;")
+assert CAP + "0x100000000ull;" in s
 START = "jit_pool_offset = 0x4000;  /* one 16KB iOS page */"
 if "if (!jit_pool_offset) " + START not in s:
     assert s.count(START) == 1

@@ -54,7 +54,7 @@ EX int SDL_hid_read_timeout(Device *d, uint8_t *to, size_t n, int ms) {
     Pad now;
     double end = CFAbsoluteTimeGetCurrent() + (ms < 0 ? 1e9 : ms / 1000.);
     for (;;) {
-        unsigned change = pad_read(&now);
+        unsigned change = pad_read_steam(&now);
         static const Pad still;
         double at = CFAbsoluteTimeGetCurrent(), due = d->sent + (memcmp(&now, &still, sizeof now) ? .008 : .25);
         if (change != d->seen || at >= due) {

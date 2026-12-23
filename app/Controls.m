@@ -40,6 +40,15 @@ EX unsigned pad_read(Pad *now) {
     pthread_mutex_unlock(&lock);
     return n;
 }
+// What Steam gets. A game in front of it has the controller for itself, also for the press that ended the game.
+EX unsigned pad_read_steam(Pad *now) {
+    static bool kept;
+    unsigned n = pad_read(now);
+    if (show_game && game_shown) kept = true;
+    else if (!now->low && !now->high) kept = false;
+    if (kept) *now = (Pad){0};
+    return n;
+}
 EX unsigned pad_wait(unsigned seen, int ms) {
     struct timespec t = {ms / 1000, ms % 1000 * 1000000L};
     pthread_mutex_lock(&lock);
@@ -97,6 +106,8 @@ typedef enum { BUTTON, STICK, CROSS, TRACKPAD } Kind;
 @property(nonatomic) CGPoint value;  // -1 to 1, up is positive
 @property(nonatomic) bool click;     // a stick held after a double tap
 @property(nonatomic) NSTimeInterval ended;
+@property bool linger;  // let go, but not for long enough
+@property double began;
 @property(nonatomic) CAShapeLayer *shape, *knob;
 @property(nonatomic) CATextLayer *text;
 @end
@@ -255,7 +266,7 @@ static bool shown(void) { return [SAVED boolForKey:place()]; }
     Pad p = {0};
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (Control *c in self.controls) {
-        bool held = c.touch != nil;
+        bool held = c.touch || c.linger;
         c.shape.fillColor = [UIColor colorWithWhite:held && c.kind != STICK ? 1 : .08 alpha:held && c.kind != STICK ? .45 : .55].CGColor;
         if (c.kind == BUTTON && held) { p.low |= c.low; p.high |= c.high; }
         if (c.low == PAD_L2 && held) p.lt = 32767;
@@ -290,7 +301,7 @@ static bool shown(void) { return [SAVED boolForKey:place()]; }
     for (UITouch *t in touches) {
         Control *c = [self controlAt:[t locationInView:self]];
         if (!c || c.touch) continue;
-        c.touch = t;
+        c.touch = t; c.linger = false; c.began = CACurrentMediaTime();
         c.click = t.timestamp - c.ended < .3;
         if (c.kind != BUTTON) [self move:c to:[t locationInView:self]];
         if ([SAVED boolForKey:@"controlsTap"]) [tap impactOccurredWithIntensity:.5];
@@ -308,7 +319,20 @@ static bool shown(void) { return [SAVED boolForKey:place()]; }
     [self update];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e {
-    for (Control *c in self.controls) if (c.touch && [touches containsObject:c.touch]) { c.ended = c.touch.timestamp; c.touch = nil; c.value = CGPointZero; }
+    for (Control *c in self.controls) {
+        if (!c.touch || ![touches containsObject:c.touch]) continue;
+        c.ended = c.touch.timestamp;
+        c.touch = nil;
+        // Games look at the controller once per frame, and slow ones miss a quick tap: a press lasts at least this long.
+        double began = c.began, left = began + .1 - CACurrentMediaTime();
+        c.linger = left > 0 && (c.kind == BUTTON || c.kind == CROSS);
+        if (!c.linger) { c.value = CGPointZero; continue; }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, left * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (!c.linger || c.began != began) return;
+            c.linger = false; c.value = CGPointZero;
+            [self update];
+        });
+    }
     [self update];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e { [self touchesEnded:touches withEvent:e]; }
