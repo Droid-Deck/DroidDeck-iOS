@@ -8,10 +8,10 @@ ROOT, VALVE, BASE = pathlib.Path("/work/Madeira"), pathlib.Path("/work/valve-win
 KEEP = ROOT / ".git/droiddeck-valve"  # Madeira's files as they were, so that this can run again
 # file: changes of Valve's that need more than this file. They are left out until that is there too.
 LATER = {
-    "dlls/ntdll/loader.c": r"tls|exception_directory|heap|env_str|compat_wine_nt|compat___wine|libarm64ecfex|ObjectId|BirthVolumeId|fid",
+    "dlls/ntdll/loader.c": r"tls|exception_directory|compat_wine_nt|compat___wine|libarm64ecfex|ObjectId|BirthVolumeId|fid",
 }
-FILES = ["dlls/ntdll/loader.c", "include/winternl.h"]
-ONLY = {"include/winternl.h": r"LDR_DONT_CALL_DLLMAIN"}  # just these
+FILES = ["dlls/ntdll/loader.c", "dlls/ntdll/heap.c", "dlls/ntdll/ntdll_misc.h", "include/winternl.h"]
+ONLY = {"include/winternl.h": r"LDR_DONT_CALL_DLLMAIN", "dlls/ntdll/ntdll_misc.h": r"heap"}  # just these
 
 
 def text(path):

@@ -17,7 +17,7 @@ LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loade
 FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework QuartzCore -framework Metal
   -framework IOSurface -framework GameController -framework CoreHaptics)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacDraw)            # what a Mac has and an iPhone lacks
-APP=(App CefHost MetalFix ValveLoad Leaks Games Controls)
+APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls)
 SHELL_PARTS=(shell Setup ValveUpdate)                                        # the signed program
 mkdir -p build
 rm -f build/failed

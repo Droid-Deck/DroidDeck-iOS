@@ -111,7 +111,22 @@ bool game_start(NSString *prefix, NSString *program, NSString *arguments, NSStri
     bool (*start)(const char *, const char *, const char *, const char *, const char *, char *const *, void *, void (*)(const char *, ...), void (*)(int)) = dlsym(lib, "windows_start");
     return start && start((windows ?: windows_folder()).fileSystemRepresentation, prefix.fileSystemRepresentation, program.UTF8String, arguments.UTF8String, start_in.UTF8String, env, client, probe_log, over);
 }
-// Development only: Documents/windows.txt runs one program without Steam. Its lines are the program, its arguments and the folder to start in.
+// Steam's variables with those of Proton's script before them: the first one of a name counts. The lists stay, a few KB for each game.
+extern NSDictionary *proton_settings(NSString *script, char *const given[], NSMutableArray *arguments);  // Proton.m
+static char *const *with_settings(NSString *script, char *const env[], NSMutableString *arguments) {
+    NSMutableArray *more = [NSMutableArray new];
+    NSDictionary *settings = proton_settings(script, env, more);
+    for (NSString *m in more) [arguments appendFormat:@" %@", m];
+    probe_log("game: Proton's settings: %s %s", [[settings description] stringByReplacingOccurrencesOfString:@"\n" withString:@""].UTF8String, [more componentsJoinedByString:@" "].UTF8String);
+    size_t given = 0, n = 0;
+    while (env[given]) given++;
+    char **all = calloc(settings.count + given + 1, sizeof *all);
+    for (NSString *s in settings) all[n++] = strdup([NSString stringWithFormat:@"%@=%@", s, settings[s]].UTF8String);
+    for (size_t i = 0; i < given; i++) all[n++] = strdup(env[i]);
+    return all;
+}
+static bool is_32bit(NSString *program);
+// Development only: Documents/windows.txt runs one program without Steam. Its lines are the program, its arguments, the folder to start in and variables.
 bool game_test(void) {
     NSString *documents = windows_folder().stringByDeletingLastPathComponent;
     NSString *text = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"windows.txt"] encoding:NSUTF8StringEncoding error:nil];
@@ -124,8 +139,14 @@ bool game_test(void) {
     NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
     for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:common error:nil])
         if ([n hasPrefix:@"Proton"] && !windows) windows = put_together(proton = [NSString stringWithFormat:@"%@/%@/proton", common, n]);
+    char *given[line.count];
+    int n = 0;
+    for (NSUInteger i = 3; i < line.count; i++) if ([line[i] containsString:@"="]) given[n++] = strdup(line[i].UTF8String);
+    given[n] = NULL;
+    NSMutableString *arguments = [line[1] mutableCopy];
     if (proton) make_prefix(proton, prefix);
-    game_start(prefix, line[0], line[1], line[2], NULL, NULL, NULL);
+    if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1);
+    game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments) : given, NULL, NULL);
     return true;
 }
 // What Steam asks for when it starts a game with our compatibility tool: run waitforexitandrun <program> <arguments>. As with Proton, the game's Windows
@@ -251,6 +272,7 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     // As Proton does: Valve's steam.exe prepares what a game expects of a running Steam, starts the game and ends with it.
     NSMutableString *arguments = [NSMutableString stringWithFormat:@"\"%@\"", windows_path(program, library)];
     for (int i = 3; i < n; i++) [arguments appendFormat:strpbrk(argv[i], " \t") || !*argv[i] ? @" \"%s\"" : @" %s", argv[i]];
+    env = with_settings(@(argv[0]), env, arguments);
     NSArray *parts = [[program substringFromIndex:at.location + 11] pathComponents];  // common/<game>/...
     NSString *game = parts.count > 2 ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
     game_over = over;

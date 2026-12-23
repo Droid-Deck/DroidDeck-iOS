@@ -327,3 +327,25 @@ swap("wine/dlls/xinput1_3/main.c", [
     ("caps->VendorId = 0x045e;        /* Microsoft */", "caps->VendorId = 0x28de;        /* Valve */"),
     ("caps->ProductId = 0x028e;       /* Controller (XBOX 360 For Windows) */", "caps->ProductId = 0x11ff;       /* Steam Virtual Gamepad */\n        caps->Capabilities.Flags = XINPUT_CAPS_WIRELESS;\n        caps->unk2 = index;"),
 ])
+# What Proton's script chooses for single games (app/Proton.m), under Valve's names for it: how many processors they see, how many screen sizes, 2 GB or 4,
+# and memory from the top.
+swap("wine/dlls/ntdll/unix/system.c", [
+    ("        if (want > 0 && want < 64)\n", """        const char *valve = getenv( "WINE_CPU_TOPOLOGY" );
+        if (!want && valve && atoll( valve ) < num) want = atoll( valve );
+        if (want > 0 && want < 64)
+"""),
+    ("    lcpu_per_core = lcpu_no / cores_no;\n", "    cores_no = min( cores_no, lcpu_no );\n    lcpu_per_core = lcpu_no / cores_no;\n"),
+])
+swap("build/win32u-unix/sysparams_ios.c", [
+    ("    *sizes_count = count;\n    return sizes;\n", """    if (getenv( "PROTON_LIMIT_RESOLUTIONS" ) && atoi( getenv( "PROTON_LIMIT_RESOLUTIONS" )) > 0) count = min( count, atoi( getenv( "PROTON_LIMIT_RESOLUTIONS" )));
+    *sizes_count = count;
+    return sizes;
+"""),
+])
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("""        const char *e = getenv( "MADEIRA_LAA" );\n""", """        const char *e = getenv( "WINE_LARGE_ADDRESS_AWARE" );\n"""),
+])
+swap("wine/dlls/ntdll/heap.c", [
+    ("    *commit_size = ROUND_SIZE( *commit_size, align - 1 );\n\n#ifdef __i386__\n", "    *commit_size = ROUND_SIZE( *commit_size, align - 1 );\n    if (heap_top_down_hack) reserve_flags |= MEM_TOP_DOWN;\n\n#ifdef __i386__\n"),
+    ("                                               MEM_RESERVE | MEM_COMMIT, get_protection_type( flags ) )))", "                                               reserve_flags | MEM_COMMIT, get_protection_type( flags ) )))"),
+])

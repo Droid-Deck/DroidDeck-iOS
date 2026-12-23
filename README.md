@@ -51,7 +51,8 @@ Wine, FEX and DXMT come from [Madeira](https://github.com/willfaust/Madeira), wh
 [Proton](https://github.com/ValveSoftware/Proton) on top. `wine/make.sh` has the exact versions. A game gets Proton's own Windows files as Steam
 downloaded them, except those in `wine/ours.txt`, which are tied to the lower half and come from this build, and those in `wine/without.txt`, which need
 a Linux program that is not here. Its Windows folder begins as a copy of Proton's too, under the same path and user as on a Steam Deck, so Steam finds the
-saves for its cloud. Direct3D goes through DXMT to Metal; OpenGL through [Mesa](https://mesa3d.org) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK).
+saves for its cloud. Valve's fixes for single games, and what `PROTON_...` in a game's launch options changes, are read from Proton's own script.
+Direct3D goes through DXMT to Metal; OpenGL through [Mesa](https://mesa3d.org) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK).
 
 ## Building
 
