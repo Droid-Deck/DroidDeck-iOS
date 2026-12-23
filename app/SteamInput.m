@@ -52,6 +52,8 @@ EX bool SteamInput_Send(const char *name, const uint8_t *report, uint32_t size) 
     if (!strcmp(name, "GamePad-1") && size == sizeof pad_now) {
         os_unfair_lock_lock(&lock);
         memcpy(pad_now, report, size);
+        // Up is negative in the reports Steam makes for a Mac, and positive for Windows. ~ also turns the lowest value into the highest.
+        for (int at = 8; at <= 12; at += 4) { int16_t y; memcpy(&y, pad_now + at, 2); y = ~y; memcpy(pad_now + at, &y, 2); }
         os_unfair_lock_unlock(&lock);
     } else if (!strcmp(name, "Mouse-1") && size == 4) {
         typeof(game_mouse) *mouse = GAME(game_mouse);
