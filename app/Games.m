@@ -125,6 +125,10 @@ static char *const *with_settings(NSString *script, char *const env[], NSMutable
     for (size_t i = 0; i < given; i++) all[n++] = strdup(env[i]);
     return all;
 }
+static void prepare_windows(void) {
+    bool (*prepare)(void (*)(const char *, ...)) = load() ? dlsym(lib, "windows_prepare") : NULL;
+    if (prepare) prepare(probe_log);
+}
 static bool is_32bit(NSString *program);
 // Development only: Documents/windows.txt runs one program without Steam. Its lines are the program, its arguments, the folder to start in and variables.
 bool game_test(void) {
@@ -146,6 +150,10 @@ bool game_test(void) {
     NSMutableString *arguments = [line[1] mutableCopy];
     if (proton) make_prefix(proton, prefix);
     if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1);
+    // As when Steam runs: with a debugger every exception and signal stops the whole app.
+    extern void shell_leave_debugger(void);
+    prepare_windows();
+    if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
     game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments) : given, NULL, NULL);
     return true;
 }
@@ -201,8 +209,7 @@ static void set_numbers(uint32_t app, uint32_t process) {
 }
 // What a game needs is loaded when Steam starts, while a debugger is there to approve code (App.m).
 void game_prepare(void) {
-    bool (*prepare)(void (*)(const char *, ...)) = load() ? dlsym(lib, "windows_prepare") : NULL;
-    if (prepare) prepare(probe_log);
+    prepare_windows();
     load_steam();
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
