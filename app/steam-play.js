@@ -7,6 +7,12 @@
   const REQUEST = 146, RESPONSE = 147, PROBE = 0x7ffffffffffffff0n, own = new Set(TOOLS.map(([name]) => name));
   const state = window.steamPlay = { answered: undefined, waiting: [] };
 
+  // The page learns from its address what it runs on. With Linux there, as on SteamOS, it has its settings for compatibility tools.
+  if (location.search.includes("PLATFORM=macos")) history.replaceState(null, "", location.href.replace("PLATFORM=macos", "PLATFORM=linux"));
+
+  // With a controller, a Mac client wants to install a driver for Remote Play, which an iPhone cannot have.
+  if (window.SteamClient?.RemotePlay) SteamClient.RemotePlay.RegisterForInputDriverPrompt = () => ({ unregister() {} });
+
   // Protocol buffers, as far as these messages need them
   const text = new TextEncoder(), read = new TextDecoder();
   const number = (n, out) => { n = BigInt(n); do { const b = Number(n & 127n); n >>= 7n; out.push(n ? b | 128 : b); } while (n); };
