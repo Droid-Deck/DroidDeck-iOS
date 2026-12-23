@@ -1,1 +1,1 @@
-(async()=>{SteamClient.User.GoOnline();for(let i=0;i<20&&App.m_CurrentUser.bIsOfflineMode;i++){if(i==4)SteamClient.User.Connect();await new Promise(r=>setTimeout(r,1500))}return "offline: "+App.m_CurrentUser.bIsOfflineMode})()
+(async()=>{SteamClient.User.GoOnline();await new Promise(r=>setTimeout(r,12000));return JSON.stringify([App.cm?.m_bConnected,App.m_CurrentUser?.bIsOfflineMode])})()

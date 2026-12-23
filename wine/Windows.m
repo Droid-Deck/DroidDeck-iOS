@@ -182,6 +182,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     if (!getenv("SDL_JOYSTICK_RAWINPUT")) setenv("SDL_JOYSTICK_RAWINPUT", "0", 1);
     setenv("MADEIRA_PROBES", "0", 0);  // measuring that stops all threads up to 500 times a second
     setenv("MADEIRA_WOW_MIN_FREE_GB", "3", 0);  // a 32-bit program gets 4 GB of addresses if this much is left beside them; Steam has most of an app's 63
+    setenv("MADEIRA_WOW_RWX_PLAIN", "1", 0);  // what a 32-bit program calls code is data here, which FEX translates: it can be written to without a fault for each write
     setenv("MADEIRA_LEAN_DIAG", "1", 0);  // walks through all memory every ten minutes, not every one
     setenv("DXMT_CENSUS_THROTTLE", "1", 0);  // DXMT's report on its memory every 10 seconds, not several times a second between frames
     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
