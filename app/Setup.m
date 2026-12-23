@@ -62,13 +62,30 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 
 @interface Setup : UIViewController
 @property(nonatomic) Step *steam, *unlock;
-@property(nonatomic) UIButton *main, *other, *share;
+@property(nonatomic) UIButton *main, *profile, *other, *share;
 @property(nonatomic) UILabel *problem;
 @property(nonatomic) NSTimer *watch;
-@property(nonatomic) bool busy, started, asking, noVPN;
+@property(nonatomic) UIStackView *left, *right, *all;
+@property(nonatomic) NSArray<NSLayoutConstraint *> *beside;
+@property(nonatomic) bool busy, started, asking, noVPN, passing;
 @end
 @implementation Setup
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+// Upright while there is something to do here, like the apps it leads to. When it only passes by it lies down already, as Steam does.
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return self.passing ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait; }
+- (instancetype)init {
+    if ((self = [super init])) self.passing = valve_here() && windows_here() && [SAVED boolForKey:@"unlockedBefore"] && ([self own] ? unlock_paired() : [self stikdebug]);
+    return self;
+}
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    bool upright = self.view.bounds.size.height > self.view.bounds.size.width;
+    if (upright == (self.all.axis == UILayoutConstraintAxisVertical)) return;
+    [NSLayoutConstraint deactivateConstraints:self.beside];
+    self.all.axis = upright ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
+    self.all.alignment = upright ? UIStackViewAlignmentFill : UIStackViewAlignmentCenter;
+    if (upright) [self.right insertArrangedSubview:self.main atIndex:[self.right.arrangedSubviews indexOfObject:self.problem] + 1];
+    else { [self.left addArrangedSubview:self.main]; [NSLayoutConstraint activateConstraints:self.beside]; }
+}
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 - (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
@@ -91,7 +108,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     UILabel *what = [UILabel new]; what.text = @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."; what.numberOfLines = 0;
     what.textColor = white(.65); what.font = [UIFont systemFontOfSize:14];
     self.main = [self button:@selector(next)];
-    UIStackView *left = [[UIStackView alloc] initWithArrangedSubviews:@[logo, name, what, self.main]];
+    UIStackView *left = self.left = [[UIStackView alloc] initWithArrangedSubviews:@[logo, name, what, self.main]];
     left.axis = UILayoutConstraintAxisVertical; left.spacing = 8; left.alignment = UIStackViewAlignmentLeading;
     [left setCustomSpacing:18 afterView:what];
 
@@ -107,18 +124,23 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     self.other = [UIButton buttonWithConfiguration:UIButtonConfiguration.plainButtonConfiguration primaryAction:nil];
     [self.other addTarget:self action:@selector(change) forControlEvents:UIControlEventTouchUpInside];
     self.other.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.unlock, self.problem, self.share, self.other]];
+    self.profile = [UIButton buttonWithConfiguration:UIButtonConfiguration.plainButtonConfiguration primaryAction:nil];
+    [self.profile setTitle:@"Add the DroidDeck profile again" forState:UIControlStateNormal];
+    [self.profile addTarget:self action:@selector(addProfile) forControlEvents:UIControlEventTouchUpInside];
+    self.profile.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    UIStackView *right = self.right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.unlock, self.problem, self.share, self.profile, self.other]];
     right.axis = UILayoutConstraintAxisVertical; right.spacing = 10;
 
-    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[left, right]];
+    UIStackView *all = self.all = [[UIStackView alloc] initWithArrangedSubviews:@[left, right]];
     all.spacing = 36; all.alignment = UIStackViewAlignmentCenter; all.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:all];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     NSLayoutConstraint *wide = [all.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-32];
     wide.priority = UILayoutPriorityRequired - 1;
+    self.beside = @[[left.widthAnchor constraintEqualToAnchor:all.widthAnchor multiplier:.38], [self.main.widthAnchor constraintEqualToAnchor:left.widthAnchor]];
+    [NSLayoutConstraint activateConstraints:self.beside];
     [NSLayoutConstraint activateConstraints:@[
         [logo.widthAnchor constraintEqualToConstant:64], [logo.heightAnchor constraintEqualToConstant:64],
-        [left.widthAnchor constraintEqualToAnchor:all.widthAnchor multiplier:.38], [self.main.widthAnchor constraintEqualToAnchor:left.widthAnchor],
         [all.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor], [all.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         [all.widthAnchor constraintLessThanOrEqualToConstant:860], wide]];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(again) name:UIApplicationDidBecomeActiveNotification object:nil];
@@ -147,6 +169,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     bool steam = valve_here(), here = [self stikdebug];
     [self.steam show:steam ? @"Ready" : @"Valve's own client, downloaded from Valve (330 MB)" done:steam];
     self.other.hidden = !steam || !unlock_possible();
+    self.profile.hidden = !steam || ![self own] || !unlock_paired() || !self.noVPN || !can_open(@"clashmi://") || ![SAVED boolForKey:@"vpnProfile"];
     [self.other setTitle:[self own] ? @"Use StikDebug instead" : @"Unlock without StikDebug" forState:UIControlStateNormal];
     if ([self own]) {
         bool paired = unlock_paired(), vpn = can_open(@"clashmi://");
@@ -171,11 +194,12 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
         else if (!self.noVPN) [self ask];
         else if (!can_open(@"clashmi://")) open_page(VPN_PAGE);
         else if ([SAVED boolForKey:@"vpnProfile"]) open_page(@"clashmi://connect");
-        else { [SAVED setBool:YES forKey:@"vpnProfile"]; open_page(VPN_PROFILE); }
+        else [self addProfile];
     }
     else if ([self stikdebug]) [self ask];
     else open_page(STIKDEBUG_PAGE);
 }
+- (void)addProfile { [SAVED setBool:YES forKey:@"vpnProfile"]; open_page(VPN_PROFILE); }
 - (void)pair {
     pair_begin(^{ open_page(@"App-prefs:"); }, ^(NSString *problem) {
         self.problem.text = problem;
@@ -199,6 +223,8 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
         shell_note("unlock: %d", outcome);
         self.noVPN = outcome == UNLOCK_NOT_REACHED;
         if (outcome == UNLOCK_DONE) return;
+        self.passing = false;
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
         if (outcome == UNLOCK_NOT_PAIRED) unlock_forget();
         self.problem.text = outcome == UNLOCK_NOT_PAIRED ? @"The iPhone does not know DroidDeck any more, as after a change of its passcode. Pair it again."
             : outcome == UNLOCK_NEEDS_IMAGE ? @"Apple's developer image could not be downloaded. Check the internet connection and try again."
@@ -257,11 +283,20 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
             UIViewController *plain = [Screen new];
             plain.view.backgroundColor = self.view.backgroundColor;
             w.rootViewController = plain;
-            problem = shell_start(w, valve);
+            [plain setNeedsUpdateOfSupportedInterfaceOrientations];
+            [self startSteam:valve in:w tries:20];
         }
-        if (!problem) return;
-        [self failed:problem in:w];
+        else [self failed:problem in:w];
     });
+}
+// Steam takes its size from the window, so it waits until that lies down.
+- (void)startSteam:(NSString *)valve in:(UIWindow *)w tries:(int)tries {
+    if (w.bounds.size.height > w.bounds.size.width && tries) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ [self startSteam:valve in:w tries:tries - 1]; });
+        return;
+    }
+    NSString *problem = shell_start(w, valve);
+    if (problem) [self failed:problem in:w];
 }
 // What went wrong, for the player and for whoever is asked about it. StikDebug lets go of the app, so that it can be asked again.
 - (void)failed:(NSString *)problem in:(UIWindow *)w {
