@@ -314,3 +314,12 @@ static BOOL mkdir_p( char *path ) /* loaded_id */
 """),
     ('if (!macho_uuid( osmesa_path, id )) strcpy', 'if (!macho_uuid( osmesa_path, id )) loaded_id( id ); if (!*id) strcpy'),
 ])
+# As with Proton, WINEDEBUG in a game's launch options counts.
+swap("app/Madeira/WineProcessBridge.m", [
+    ('"err+all,err-virtual,fixme-d3dcompiler", 1);', '"err+all,err-virtual,fixme-d3dcompiler", 0);'),
+])
+# The controller is Steam's virtual one, as Proton tells games: Steam has SDL ignore every other that it knows.
+swap("wine/dlls/xinput1_3/main.c", [
+    ("caps->VendorId = 0x045e;        /* Microsoft */", "caps->VendorId = 0x28de;        /* Valve */"),
+    ("caps->ProductId = 0x028e;       /* Controller (XBOX 360 For Windows) */", "caps->ProductId = 0x11ff;       /* Steam Virtual Gamepad */\n        caps->Capabilities.Flags = XINPUT_CAPS_WIRELESS;\n        caps->unk2 = index;"),
+])
