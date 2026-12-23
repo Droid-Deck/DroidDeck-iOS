@@ -249,7 +249,7 @@ EX void *Zlopen(const char *path, int mode) {
     // SdlShim.m answers for SDL.
     const char *(*valve_ready)(const char *) = (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "valve_ready"), *ready = valve_ready ? valve_ready(base) : NULL;
     if (ready) strlcpy(own, ready, sizeof own);
-    else snprintf(own, sizeof own, "%s/%s", folder, !strncmp(base, "libSDL3.", 8) ? "libMacShim.dylib" : base);
+    else snprintf(own, sizeof own, "%s/%s", folder, !strncmp(base, "libSDL3.", 8) || !strcmp(base, "libsteaminput.dylib") ? "libMacShim.dylib" : base);
     void *h = original(access(own, F_OK) ? path : own, mode);
     if (probe_log) probe_log("dlopen %s%s%s", path, h ? "" : ": ", h ? "" : dlerror());
     return h;

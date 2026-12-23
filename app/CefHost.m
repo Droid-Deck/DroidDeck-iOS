@@ -1,6 +1,6 @@
 // Runs Valve's own Chromium and web helper inside this app. The helper is started with the arguments Steam gives it, on a thread.
 // On a Mac its pages draw into native windows. Here every browser is created in Chromium's official windowless mode instead:
-// Chromium hands over finished pictures, which are shown as layers, and gets touches as mouse events.
+// Chromium hands over finished pictures, which are shown as layers, and gets touches.
 #import <UIKit/UIKit.h>
 #include "SdlWindows.h"
 #define OS_MAC 1  // this Chromium is the Mac build, so its structures have the Mac layout
@@ -366,15 +366,21 @@ static void CEF_CALLBACK my_load_start(cef_load_handler_t *self, cef_browser_t *
     if (their_load_start) their_load_start(self, b, f, how);
 }
 // The page tells through its console what is to be seen while a game runs: 0 the game, 1 the game and a message, 2 Steam over the game, 3 Steam.
-extern void controls_composition(int state);  // Controls.m
+// And whether its keyboard is open.
+extern void controls_composition(int state), controls_keyboard(bool open);  // Controls.m
 static cef_display_handler_t *(CEF_CALLBACK *their_display)(cef_client_t *);
 static int(CEF_CALLBACK *their_console)(cef_display_handler_t *, cef_browser_t *, cef_log_severity_t, const cef_string_t *, const cef_string_t *, int);
 static int CEF_CALLBACK my_console(cef_display_handler_t *self, cef_browser_t *b, cef_log_severity_t level, const cef_string_t *message, const cef_string_t *file, int line) {
-    static const char ours[] = "composition ";
+    static const char ours[] = "composition ", keyboard[] = "keyboard ";
     const cef_string_utf8_t *m = (const cef_string_utf8_t *)message;
     if (m && m->length == sizeof ours && !memcmp(m->str, ours, sizeof ours - 1)) {
         int state = m->str[sizeof ours - 1] - '0';
         dispatch_async(dispatch_get_main_queue(), ^{ controls_composition(state); });
+        return 1;
+    }
+    if (m && m->length == sizeof keyboard && !memcmp(m->str, keyboard, sizeof keyboard - 1)) {
+        bool open = m->str[sizeof keyboard - 1] == '1';
+        dispatch_async(dispatch_get_main_queue(), ^{ controls_keyboard(open); });
         return 1;
     }
     return their_console ? their_console(self, b, level, message, file, line) : 0;
@@ -482,7 +488,7 @@ static void start_helper(char *const argv[]) {
     [args addObjectsFromArray:@[
         @"--single-process", @"--no-sandbox",  // iOS apps cannot start processes
         @"--js-flags=--jitless",               // nor create new code
-        @"--use-mock-keychain", @"--disable-breakpad",
+        @"--use-mock-keychain", @"--disable-breakpad", @"--touch-events=enabled",
         [@"--main-bundle-path=" stringByAppendingString:app],
         [@"--framework-dir-path=" stringByAppendingString:[app stringByAppendingPathComponent:@"Contents/Frameworks/Chromium Embedded Framework.framework"]],
         [@"--log-file=" stringByAppendingString:[documents stringByAppendingPathComponent:@"cef.log"]]]];
@@ -515,11 +521,9 @@ static void start_helper(char *const argv[]) {
     t.name = @"Web helper"; t.stackSize = 8 << 20; [t start];
 }
 
-// Touch as a mouse. One finger clicks, moving it scrolls.
-
+// Fingers. Steam scrolls by them, and opens its keyboard for a field that is touched, not for one that is clicked.
 @implementation CefScreen {
-    CGPoint began, last;
-    bool scrolling;
+    struct { __unsafe_unretained UITouch *touch; cef_browser_host_t *host; CGPoint from; } finger[10];
 }
 - (Page *)pageAt:(CGPoint)at {
     for (CALayer *l in self.layer.sublayers.reverseObjectEnumerator) {
@@ -528,37 +532,55 @@ static void start_helper(char *const argv[]) {
     }
     return NULL;
 }
-static cef_mouse_event_t event_at(Page *p, CGPoint at, uint32_t held) {
-    cef_rect_t in = rect_of(p);
-    return (cef_mouse_event_t){.x = at.x - in.x, .y = at.y - in.y, .modifiers = held};
+- (void)send:(cef_touch_event_type_t)type finger:(int)i {
+    CGPoint at = [finger[i].touch locationInView:self];
+    struct { int id; float x, y, radius_x, radius_y, angle, pressure; int valve; cef_touch_event_type_t type; uint32_t modifiers; cef_pointer_type_t pointer; int more[8]; }
+        t = {.id = i, .x = at.x - finger[i].from.x, .y = at.y - finger[i].from.y, .type = type, .pointer = CEF_POINTER_TYPE_TOUCH};  // as Valve's Chromium has it, not CEF's headers
+    bool there = false;  // its page may be gone
+    for (int n = 0; n < 128 && !there; n++) there = pages[n] && pages[n]->host == finger[i].host;
+    if (there) finger[i].host->send_touch_event(finger[i].host, (cef_touch_event_t *)&t);
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e {
-    began = last = [touches.anyObject locationInView:self]; scrolling = false;
-    Page *p = [self pageAt:last];
-    if (!p) return;
-    cef_mouse_event_t m = event_at(p, last, 0);
-    p->host->send_mouse_move_event(p->host, &m, 0);
-}
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e {
-    CGPoint now = [touches.anyObject locationInView:self];
-    if (!scrolling && hypot(now.x - began.x, now.y - began.y) < 12) return;
-    scrolling = true;
-    Page *p = [self pageAt:began];
-    if (p) {
-        cef_mouse_event_t m = event_at(p, began, 0);
-        p->host->send_mouse_wheel_event(p->host, &m, now.x - last.x, now.y - last.y);
+    for (UITouch *t in touches) {
+        CGPoint at = [t locationInView:self];
+        Page *p = [self pageAt:at];
+        int i = 0;
+        while (i < 10 && finger[i].touch) i++;
+        if (!p || i == 10) continue;
+        cef_rect_t in = rect_of(p);
+        finger[i].touch = t; finger[i].host = p->host; finger[i].from = CGPointMake(in.x, in.y);
+        [self send:CEF_TET_PRESSED finger:i];
     }
-    last = now;
 }
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e {
-    Page *p = [self pageAt:began];
-    if (scrolling || !p) return;
-    cef_mouse_event_t m = event_at(p, began, EVENTFLAG_LEFT_MOUSE_BUTTON);
-    p->host->send_mouse_click_event(p->host, &m, MBT_LEFT, 0, 1);
-    m.modifiers = 0;
-    p->host->send_mouse_click_event(p->host, &m, MBT_LEFT, 1, 1);
+- (void)touches:(NSSet<UITouch *> *)touches are:(cef_touch_event_type_t)type {
+    for (int i = 0; i < 10; i++) {
+        if (!finger[i].touch || ![touches containsObject:finger[i].touch]) continue;
+        [self send:type finger:i];
+        if (type != CEF_TET_MOVED) finger[i].touch = nil;
+    }
 }
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e { [self touches:touches are:CEF_TET_MOVED]; }
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e { [self touches:touches are:CEF_TET_RELEASED]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e { [self touches:touches are:CEF_TET_CANCELLED]; }
 @end
+
+// Any thread: a key (Windows' number and the web's name for it) or text, typed into the page in front. As Chromium's own tools type, since what CEF has
+// for it on a Mac makes AppKit's events.
+void cef_host_type(int vk, const char *name, const char *text) {
+    NSString *t = text ? @(text) : nil, *key = name ? @(name) : t;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static int number = 1 << 20;
+        Page *p = [screen pageAt:CGPointMake(page_wide / 2, page_tall / 2)];
+        if (!p || !key) return;
+        for (NSString *type in @[@"keyDown", @"keyUp"]) {
+            NSMutableDictionary *of = [@{@"type": type, @"key": key, @"code": name ? key : @"", @"windowsVirtualKeyCode": @(vk)} mutableCopy];
+            NSString *typed = vk == 0x0D ? @"\r" : t;
+            if (typed && [type isEqual:@"keyDown"]) of[@"text"] = typed;
+            NSData *m = [NSJSONSerialization dataWithJSONObject:@{@"id": @(number++), @"method": @"Input.dispatchKeyEvent", @"params": of} options:0 error:nil];
+            p->host->send_dev_tools_message(p->host, m.bytes, m.length);
+        }
+    });
+}
 
 // Main thread: puts the screen into the app's view, scaled to fit.
 void cef_host_show(UIView *in, NSString *steam) {
@@ -571,6 +593,7 @@ void cef_host_show(UIView *in, NSString *steam) {
     screen = [[CefScreen alloc] initWithFrame:CGRectMake(0, 0, page_wide, page_tall)];
     screen.clipsToBounds = YES;
     screen.backgroundColor = UIColor.blackColor;
+    screen.multipleTouchEnabled = YES;
     [in addSubview:screen];
 }
 // Main thread. What of Steam is on the screen while a game runs, as SteamOS's compositor has it (controls_composition).

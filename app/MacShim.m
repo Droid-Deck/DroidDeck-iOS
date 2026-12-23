@@ -18,8 +18,7 @@ STUB(BreakpadCreate) STUB(BreakpadRelease) STUB(BreakpadAddUploadParameter) STUB
 STUB(BreakpadSetComment) STUB(BreakpadSetFilterCallback)
 STUB(DASessionCreate) STUB(DADiskCreateFromBSDName) STUB(DADiskCopyDescription)
 STUB(CGDisplayCopyDisplayMode) STUB(CGDisplayModeRelease)
-STUB(CGEventCreate) STUB(CGEventCreateKeyboardEvent) STUB(CGEventCreateMouseEvent) STUB(CGEventKeyboardSetUnicodeString)
-STUB(CGEventPost) STUB(CGEventSourceButtonState) STUB(CGEventSourceKeyState)
+STUB(CGEventCreate) STUB(CGEventCreateMouseEvent) STUB(CGEventSourceButtonState) STUB(CGEventSourceKeyState)
 
 // Classic file and process managers: report "not found" so callers take their error path.
 #define FAIL(name, code) EX int name(void) { hit(#name); return code; }
@@ -121,22 +120,29 @@ EX @interface NSApplication : MSAbsorb
     return nil;
 }
 @end
+// The one other program that Steam asks about is the game: to quit it (MacIpc.m), and whether it is in front, for its controller layout.
+extern pid_t running_game(void) __attribute__((weak_import));
+extern void game_stop(void) __attribute__((weak_import));
+extern bool controls_to_game(void) __attribute__((weak_import));  // Controls.m
+EX @interface NSRunningApplication : MSAbsorb
+@property pid_t processIdentifier;
+@end
+@implementation NSRunningApplication
++ (instancetype)of:(pid_t)pid { NSRunningApplication *a = [self new]; a.processIdentifier = pid; return a; }
++ (instancetype)runningApplicationWithProcessIdentifier:(pid_t)pid { return running_game && pid && pid == running_game() ? [self of:pid] : nil; }
+- (BOOL)terminate { if (game_stop) game_stop(); return YES; }
+- (BOOL)forceTerminate { return [self terminate]; }
+@end
 EX @interface NSWorkspace : MSAbsorb
 @end
 @implementation NSWorkspace
+- (NSRunningApplication *)frontmostApplication {
+    pid_t game = running_game && controls_to_game && controls_to_game() ? running_game() : 0;
+    return [NSRunningApplication of:game ?: getpid()];
+}
 + (NSWorkspace *)sharedWorkspace { static NSWorkspace *w; static dispatch_once_t o; dispatch_once(&o, ^{ w = [NSWorkspace new]; }); return w; }
 - (NSNotificationCenter *)notificationCenter { return NSNotificationCenter.defaultCenter; }
 - (NSArray *)runningApplications { return @[]; }
-@end
-EX @interface NSRunningApplication : MSAbsorb
-@end
-// The one other program that Steam asks about is the game, to quit it (MacIpc.m).
-extern pid_t running_game(void) __attribute__((weak_import));
-extern void game_stop(void) __attribute__((weak_import));
-@implementation NSRunningApplication
-+ (instancetype)runningApplicationWithProcessIdentifier:(pid_t)pid { return running_game && pid && pid == running_game() ? [self new] : nil; }
-- (BOOL)terminate { if (game_stop) game_stop(); return YES; }
-- (BOOL)forceTerminate { return [self terminate]; }
 @end
 EX @interface IOBluetoothDevice : MSAbsorb
 @end

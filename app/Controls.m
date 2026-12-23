@@ -1,5 +1,6 @@
 // The app's controller: the controls on the screen, real controllers, and the button that shows and hides the controls.
 // They are in a window of their own above Steam and games, which lets every touch through that is not on a control.
+#import <dlfcn.h>
 #import <GameController/GameController.h>
 #import <UIKit/UIKit.h>
 #include <pthread.h>
@@ -35,14 +36,17 @@ EX unsigned pad_read(Pad *now) {
     pthread_mutex_unlock(&lock);
     return n;
 }
-// What Steam gets. A game in front of it has the controller for itself, also for the press that ended the game, but for the two buttons that are Steam's:
-// they open its menus over the game.
+// What Steam gets: everything while it makes the game's controller of it (SteamInput.m). Otherwise a game in front has the controller for itself but for the
+// two buttons that are Steam's: they open its menus over the game. A press that ended the game is not one for Steam's menus.
 EX unsigned pad_read_steam(Pad *now) {
     static bool kept;
     unsigned n = pad_read(now);
     if (show_game && game_shown) kept = true;
     else if (!now->low && !now->high) kept = false;
-    if (kept) *now = (Pad){.low = now->low & PAD_STEAM, .high = now->high & PAD_HIGH_QUICK};
+    static bool (*steams)(uint8_t *);  // SteamInput.m, in a library that comes after this one
+    if (!steams) steams = (bool (*)(uint8_t *))dlsym(RTLD_DEFAULT, "steam_input_pad");
+    uint8_t report[20];
+    if (kept && !(show_game && game_shown && steams && steams(report))) *now = (Pad){.low = now->low & PAD_STEAM, .high = now->high & PAD_HIGH_QUICK};
     return n;
 }
 EX unsigned pad_wait(unsigned seen, int ms) {
@@ -118,7 +122,8 @@ static UIWindow *window;
 static ControlsView *view;
 
 static NSString *place(void) { return show_game && game_shown ? @"controlsInGames" : @"controlsInSteam"; }
-static bool shown(void) { return [SAVED boolForKey:place()]; }
+static bool keyboard;  // Steam's is open. It needs the room, and is for fingers.
+static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
 
 @implementation ControlsView
 - (instancetype)initWithFrame:(CGRect)f {
@@ -375,20 +380,28 @@ void controls_start(UIWindow *over) {
         [view rebuild];
     }];
 }
+static int composition;
+// Whether what Steam types and points at is for the game: also with its keyboard over it.
+EX bool controls_to_game(void) { return show_game && composition != 2 && composition != 3; }
 // Main thread. Steam's page says what is to be seen (steam-play.js), with the numbers it gives SteamOS's compositor: 0 the game,
 // 1 a message over the game, 2 Steam's menus over the game, 3 Steam alone, 4 Steam's keyboard over what was there.
 EX void controls_composition(int state) {
-    static int now;
     if (!show_game) return;
-    if (game_shown == (state < 2) && now == state) return;
-    now = state;
+    if (game_shown == (state < 2) && composition == state) return;
+    composition = state;
     show_game(state);
+}
+EX void controls_keyboard(bool open) {
+    if (keyboard == open) return;
+    keyboard = open;
+    [view rebuild];
 }
 // Main thread. A game has started (show: puts its window on the screen or away), another state was reached, or the game has ended (NULL).
 EX void controls_game(void (*show)(int state), int state) {
     bool same = show == show_game && game_shown == (state < 2);
     show_game = show;
     game_shown = show && state < 2;
+    composition = state;
     cef_host_compose(show ? state : 3);
     if (!same) [view rebuild];
 }

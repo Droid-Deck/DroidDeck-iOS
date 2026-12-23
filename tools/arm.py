@@ -62,7 +62,7 @@ for i in md.disasm(d[at - before:at + after], at - before):
             if base in page:
                 t = page[base] + int(imm, 0)
                 s = d[t:t + 90].split(b"\0")[0]
-                if ops[0] in ("x1", "x0") and i.mnemonic == "ldr":
+                if ops[0] in ("x1", "x0") and i.mnemonic == "ldr" and t + 8 <= len(d):
                     q = struct.unpack_from("<Q", d, t)[0] & 0xFFFFFFFFF
                     s = d[q:q + 90].split(b"\0")[0] if 0 < q < len(d) else b""
                     t = q if len(s) > 1 else t

@@ -7,6 +7,14 @@
   const REQUEST = 146, RESPONSE = 147, PROBE = 0x7ffffffffffffff0n, own = new Set(TOOLS.map(([name]) => name));
   const state = window.steamPlay = { answered: undefined, waiting: [] };
 
+  // Rarely the page is quicker than the client, asks it for something that is not there yet, and stays empty. Loading it again helps.
+  addEventListener("error", (e) => {
+    const tries = +sessionStorage.steamPlay || 0;
+    if (!/Unknown method/.test(e.message) || window.SteamUIStore || tries > 4) return;
+    sessionStorage.steamPlay = tries + 1;
+    setTimeout(() => location.reload(), 500);
+  });
+
   // The page learns from its address what it runs on. With Linux there, as on SteamOS, it has its settings for compatibility tools, and with gamescope,
   // SteamOS's compositor, it is made to be shown over games: see-through where it paints nothing, with its menus in the same window.
   if (location.search.includes("PLATFORM=macos")) history.replaceState(null, "", location.href.replace("PLATFORM=macos", "PLATFORM=linux&IN_GAMESCOPE=true"));
@@ -107,6 +115,7 @@
     const compose = screen.SetComposition;
     let last;
     screen.steamPlay = true;
+    page.VirtualKeyboardManager?.IsShowingVirtualKeyboard?.Subscribe((open) => console.debug("keyboard " + +open));
     // When a game has started, Steam goes to its page for a running game once it looks again. What it says before that would show for a moment.
     screen.SetComposition = (now, ...rest) => {
       last = now;

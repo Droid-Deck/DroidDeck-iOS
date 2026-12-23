@@ -318,6 +318,10 @@ static BOOL mkdir_p( char *path ) /* loaded_id */
 swap("app/Madeira/WineProcessBridge.m", [
     ('"err+all,err-virtual,fixme-d3dcompiler", 1);', '"err+all,err-virtual,fixme-d3dcompiler", 0);'),
 ])
+# One line in the log for every movement of the mouse
+swap("app/Madeira/Winios/Winios.m", [
+    ("if (e.type != WINIOS_EV_KEY) {", "if (0) {"),
+])
 # The controller is Steam's virtual one, as Proton tells games: Steam has SDL ignore every other that it knows.
 swap("wine/dlls/xinput1_3/main.c", [
     ("caps->VendorId = 0x045e;        /* Microsoft */", "caps->VendorId = 0x28de;        /* Valve */"),

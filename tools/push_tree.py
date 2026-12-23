@@ -19,7 +19,7 @@ async def main():
         for n in filter(None, (x.strip() for x in names)):
             data = (base / n).read_bytes()
             key, sha = remote + "/" + n, hashlib.sha256(data).hexdigest()
-            if sent.get(key) == sha:
+            if sent.get(key) == sha and await s.exists(key):
                 continue
             await s.makedirs(key.rsplit("/", 1)[0])
             await s.set_file_contents(key, data)

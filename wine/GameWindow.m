@@ -72,6 +72,17 @@ static __weak UIWindow *before;
 
 // The app's controller (app/Controls.m) as an Xbox controller. While Steam's menus are over the game, nothing is pressed.
 static void read_pad(void) {
+    // Steam Input's controller, when Steam makes one. Its report is an Xbox controller's.
+    static bool (*steams)(uint8_t *);
+    if (!steams) steams = dlsym(RTLD_DEFAULT, "steam_input_pad");
+    struct { uint8_t kind, size; uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; uint8_t more[6]; } r;
+    if (steams && steams((uint8_t *)&r)) {
+        struct winios_gamepad s = {.connected = 1, .buttons = r.buttons, .lx = r.lx, .ly = r.ly, .rx = r.rx, .ry = r.ry, .left_trigger = r.lt, .right_trigger = r.rt};
+        winios_gamepad_set_state(0, &s);
+        static bool said;
+        if (!said) { said = true; fprintf(stderr, "[pad] Steam Input's\n"); }
+        return;
+    }
     static unsigned (*read)(Pad *);
     if (!read) read = dlsym(RTLD_DEFAULT, "pad_read");
     Pad p = {0};
@@ -91,6 +102,18 @@ static void read_pad(void) {
     }
     touched = p.low & PAD_RIGHT_TOUCH;
     winios_gamepad_set_state(0, &s);
+}
+// Keys, text and a mouse that Steam makes of the controller or of its keyboard on the screen (app/SteamInput.m). Any thread.
+__attribute__((visibility("default"))) void game_key(int vk, bool down) { if (running) winios_post_key(vk, down); }
+__attribute__((visibility("default"))) void game_text(unsigned c, int vk, bool shift) { if (running) winios_try_post_text(c, vk, shift, 20); }
+__attribute__((visibility("default"))) void game_mouse(int x, int y, int wheel, unsigned buttons) {
+    static const unsigned DOWN[] = {0x0002, 0x0008, 0x0020, 0x0080, 0x0080}, UP[] = {0x0004, 0x0010, 0x0040, 0x0100, 0x0100};  // MOUSEEVENTF_*
+    static unsigned was;
+    if (!running) return;
+    if (x || y) winios_pointer(x, y, 0x0001, 0);
+    for (int i = 0; i < 5; i++) if ((was ^ buttons) >> i & 1) winios_pointer(0, 0, buttons >> i & 1 ? DOWN[i] : UP[i], i > 2 ? i - 2 : 0);
+    was = buttons;
+    if (wheel) winios_pointer(0, 0, 0x0800, wheel * 120);
 }
 static void game_window_compose(int now);
 static void tell_controls(void) {
