@@ -44,6 +44,34 @@ def swap(path, pairs):
     f.write_text(s)
 
 
+# FEX has the names that it has in Proton, whose registry says them.
+swap("build/ntdll-unix/virtual_ios.c", [('ios_nt_name_has_basename( nt_name, "xtajit.dll" )', 'ios_nt_name_has_basename( nt_name, "libwow64fex.dll" )')])
+# When translated code finds that its original has changed, FEX removes it and flushes the processor's cache through Windows. Wine reports each flush to FEX as
+# a change of code, which then waited for the lock that it held itself (.NET games). As in FEX's other ways in, there are no reports while it works.
+swap("FEX/Source/Windows/ARM64EC/Module.cpp", [
+    ("uint64_t Start, uint64_t Length) override {\n    InvalidationTracker->InvalidateAlignedInterval(Start, Length, false);\n",
+     "uint64_t Start, uint64_t Length) override {\n    auto& Busy = GetCPUArea().Area->InSyscallCallback;\n    const auto Before = Busy;\n    Busy = true;\n"
+     "    InvalidationTracker->InvalidateAlignedInterval(Start, Length, false);\n    Busy = Before;\n"),
+])
+# The addresses for FEX's own memory in a 32-bit program. By itself it takes those that Steam's browser has.
+# These are in the room that Windows.m keeps free, above the 4 GB of the program itself: the last 3 GB of the emulator's area if that is the last one, which
+# are kept for this, or nothing of anybody's.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("return lo >= ios_fex_arena_base_unix && hi <= ios_fex_arena_end_unix;",
+     "return lo >= ios_fex_arena_base_unix && hi <= ios_fex_arena_end_unix && lo < ios_fex_arena_end_unix - ios_fex_arena_tail_hold();"),
+    ("static int fex_arena_request_is_own(", "static ULONG_PTR ios_fex_arena_tail_hold(void);\nstatic int fex_arena_request_is_own("),
+])
+swap("FEX/External/rpmalloc/rpmalloc/rpmalloc.c", [
+    ("uintptr_t ios_fex_band_base = 0;", "#ifdef __arm64ec__\n#define BAND(at) 0\n#else\n#define BAND(at) at\n#endif\nuintptr_t ios_fex_band_base = BAND(0x7340000000);"),
+    ("uintptr_t ios_fex_band_end = 0;", "uintptr_t ios_fex_band_end = BAND(0x73ffffffff);"),
+])
+
+# the first one each time, and the store never got done (.NET games).
+swap("build/ntdll-unix/signal_arm64_ios.c", [
+    ("if (split_r > 0) emulated = 1;",
+     "const uintptr_t edge = (fault_addr + 0x2000) & ~(uintptr_t)0x3fff; if (split_r > 0) emulated = 1; "
+     "else if (honor_guest_prot) alias_fault = ios_alias_write_is_trapped( edge ) ? edge : ios_alias_write_is_trapped( edge - 1 ) ? edge - 1 : 0;"),
+])
 NEWER = '#include "/ours/include/newer-metal.h"'
 METAL = "dxmt/src/winemetal/unix/winemetal_unix.c"
 swap(METAL, [
@@ -237,3 +265,29 @@ void ios_pool_end_session( void )
 }
 """
 f.write_text(s)
+
+# OpenGL: Mesa and MoltenVK are parts of this library (link.sh), not files of their own.
+swap("build/win32u-unix/opengl_ios.c", [
+    ('#include <dlfcn.h>\n', '#include <dlfcn.h>\nstatic const char *this_library(void) { Dl_info i; return dladdr( (void *)this_library, &i ) ? i.dli_fname : NULL; }\n'),
+    ('const char *dir = getenv( "MADEIRA_GL_DIR" );', 'const char *dir = this_library();'),
+    ('"%s/libMoltenVK.dylib", dir );\n        else if', '"%s", dir );\n        else if'),
+    ('snprintf( path, sizeof(path), "%s/libOSMesa.dylib", dir );', 'snprintf( path, sizeof(path), "%s", dir );  /* Mesa */'),
+])
+# Mesa's own threads wait for work, and leave when the program has ended (Session.m).
+swap("/work/mesa/src/c11/impl/threads_posix.c", [
+    ("static void *\nimpl_thrd_routine(void *p)\n",
+     "void session_helper(void); int session_wait(pthread_cond_t *, pthread_mutex_t *); __attribute__((weak)) void session_helper(void) {}\n__attribute__((weak)) int session_wait(pthread_cond_t *cond, pthread_mutex_t *mtx) { return pthread_cond_wait(cond, mtx); }\n"
+     "static void * /* droiddeck */\nimpl_thrd_routine(void *p)\n"),
+    ("    free(p);\n    return", "    free(p);\n    session_helper();\n    return"),
+    ("(pthread_cond_wait(cond, mtx) == 0)", "(session_wait(cond, mtx) == 0)"),
+])
+# More addresses, for the large blocks that a game reserves: Session.m.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n",
+     "            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n            { extern void *session_lent( size_t *size ); size_t more = 0; void *at = session_lent( &more ); if (at) mmap_add_reserved_area( at, more ); }\n"),
+])
+# The 4 GB that are kept for a 32-bit program: Windows.m.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("    /* ml2020: the guard is the window's own top page (see ios_wow_guard_inside) */\n",
+     "    { extern void give_window( unsigned long at ); give_window( base ); }\n    /* ml2020: the guard is the window's own top page (see ios_wow_guard_inside) */\n"),
+])

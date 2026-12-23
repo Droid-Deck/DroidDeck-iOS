@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs in the container (see make.sh). Builds the iPhone half of Wine: headers, wineserver, ntdll and win32u, as static libraries in app/Madeira.
-#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | wow | steam | link
+#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | wow | fex | steam | link
 set -e
 R=/work/Madeira W=$R/wine J=$(nproc)
 export JOBS=$J
@@ -98,7 +98,7 @@ wow() {
   local T=$R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin B=$W/build-i386 D=$R/dxmt/build-pe-i386 TO=/ours/out/i386-windows n f
   [ -f $B/Makefile ] || { mkdir -p $B; (cd $B && ../configure --with-wine-tools=../build-tools --enable-archs=i386 --without-x --without-vulkan --without-freetype --without-gnutls --disable-tests \
     --enable-winegstreamer > configure.log 2>&1) || { tail -20 $B/configure.log; return 1; }; }
-  n=$(grep -v '^#' /ours/ours.txt | tr ' ' '\n' | grep -vE '^(wow64|xtajit|services|steam|d3d|dxgi|winemetal|madeira|winevulkan|vulkan)' | sed 's/\.[^.]*$//')
+  n=$(grep -v '^#' /ours/ours.txt | tr ' ' '\n' | grep -vE '^(wow64|lib|services|steam|d3d|dxgi|winemetal|madeira|winevulkan|vulkan)' | sed 's/\.[^.]*$//')
   bash build/wine-i386/build.sh $n > $B/ours.log 2>&1 || { tail -20 $B/ours.log; return 1; }
   mkdir -p $B/tools/winebuild; ln -sf $W/build-tools/tools/winebuild/winebuild $B/tools/winebuild/winebuild
   if [ ! -f $D/build.ninja ]; then
@@ -111,9 +111,23 @@ wow() {
   mkdir -p $TO
   for f in d3d11/d3d11 dxgi/dxgi d3d10/d3d10core winemetal/winemetal d3d9/d3d9; do $T/i686-w64-mingw32-strip -o app/Madeira/i386-windows/$(basename $f).dll $D/src/$f.dll; done
   cp app/Madeira/i386-windows/*.* $TO/
-  mkdir -p /ours/out/aarch64-windows; $T/llvm-nm app/Madeira/aarch64-windows/xtajit.dll > /work/xtajit.txt
-  python3 /ours/room.py /work/xtajit.txt app/Madeira/aarch64-windows/xtajit.dll /ours/out/aarch64-windows/xtajit.dll || return 1
   ls $TO | wc -l
+}
+# FEX, which translates the programs: one for 64-bit ones, one for 32-bit ones
+fex() {
+  local kind to name
+  for kind in arm64ec wow64; do
+    [ $kind = arm64ec ] && { to=arm64ec-windows name=libarm64ecfex.dll; } || { to=aarch64-windows name=libwow64fex.dll; }
+    bash build/fex-$kind/build.sh > fex-$kind.log 2>&1 || { grep -E 'error|FAILED|CMake Error' -A3 fex-$kind.log | head -20; tail -3 fex-$kind.log; return 1; }
+    mkdir -p /ours/out/$to; /opt/llvm-mingw/bin/llvm-strip -o /ours/out/$to/$name FEX/build-$kind/Bin/$name; ls -la /ours/out/$to/$name
+  done
+}
+# OpenGL as a PC has it: Mesa, which makes Vulkan of it, and MoltenVK, which makes Metal of that
+mesa() {
+  mkdir -p venv/bin && ln -sf /usr/bin/meson /usr/bin/ninja venv/bin/
+  sed -i 's,^cp "$SRC/docs/license.rst".*,true,' build/mesa-ios/build.sh
+  MESA_SRC=/work/mesa MOLTENVK_SRC=/work/moltenvk/MoltenVK MESA_VENV=$PWD/venv PATH=/opt/iphone/bin:$PATH bash build/mesa-ios/build.sh > mesa.log 2>&1 || { grep -E 'error|ERROR|FAILED' -A3 mesa.log | head -30; tail -3 mesa.log; return 1; }
+  ls -la app/Madeira/gl/libOSMesa.dylib  # link.sh takes its parts
 }
 . /ours/link.sh
 for step in "$@"; do echo "=== $step"; $step; done

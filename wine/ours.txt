@@ -8,7 +8,7 @@ sechost.dll rpcrt4.dll combase.dll setupapi.dll cfgmgr32.dll dbghelp.dll mscoree
 # The controller
 xinput1_1.dll xinput1_2.dll xinput1_3.dll xinput1_4.dll xinput9_1_0.dll xinputuap.dll dinput.dll dinput8.dll windows.gaming.input.dll
 # Graphics on Metal, and FEX
-d3d11.dll dxgi.dll d3d10core.dll d3d12.dll d3d12core.dll winemetal.dll madeira_d3d12.dll d3d9-wined3d.dll wined3d.dll winevulkan.dll vulkan-1.dll xtajit64.dll
-wow64.dll wow64win.dll wow64cpu.dll xtajit.dll
+d3d11.dll dxgi.dll d3d10core.dll d3d12.dll d3d12core.dll winemetal.dll madeira_d3d12.dll d3d9-wined3d.dll wined3d.dll winevulkan.dll vulkan-1.dll libarm64ecfex.dll
+wow64.dll wow64win.dll wow64cpu.dll libwow64fex.dll
 # Valve's sources, built with ours. For 32-bit programs all but the last two lines are here a second time (inside.sh wow).
 steam.exe lsteamclient.dll

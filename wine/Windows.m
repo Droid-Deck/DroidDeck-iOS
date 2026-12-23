@@ -85,15 +85,31 @@ int madeira_get_vsync_locked(void) { return 1; }
 const char *madeira_wmt_released_class(uintptr_t at, uint64_t *ago) { return NULL; }
 #endif
 
-// Windows programs live in the 16 GB from START. Steam's browser reserves much more than it uses, and would take that too. 12 GB of it are kept free while no program
-// runs; what is in the other 4 GB stays there. An address is asked for without force, so nothing that exists is replaced.
+// Windows programs live in the 16 GB from START. Steam's browser reserves much more than it uses, and would take that too. 8 GB of it are kept free while no program
+// runs; what is in the first 4 GB stays there. An address is asked for without force, so nothing that exists is replaced.
 #define START ((char *)0x7000000000)
 #define GB ((size_t)1 << 30)
+// The remaining 4 GB are for a 32-bit program, which needs them in one piece. They stay kept while others run: a game may leave the system's memory anywhere.
+#define WINDOW (START + 4 * GB)
+static bool window_kept;
+static void keep_window(void) {
+    if (window_kept) return;
+    void *p = mmap(WINDOW, 4 * GB, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    window_kept = p == WINDOW;
+    if (!window_kept) note("windows: no 4 GB in one piece for 32-bit programs");
+    if (!window_kept && p != MAP_FAILED) munmap(p, 4 * GB);
+}
+void give_window(unsigned long at) {  // changes.py
+    if (!window_kept || (char *)at != WINDOW) return;
+    munmap(WINDOW, 4 * GB);
+    window_kept = false;
+}
 static void *kept[64];
 static size_t kept_size[64];
 static void keep_room(void) {
     int n = 0;
-    for (char *at = START + 4 * GB; at < START + 16 * GB && n < 64;) {
+    keep_window();
+    for (char *at = WINDOW + 4 * GB; at < START + 16 * GB && n < 64;) {
         vm_address_t next = (vm_address_t)at;
         vm_size_t size = 0;
         natural_t depth = 0;
@@ -114,11 +130,13 @@ static void give_room(void) {
     note("windows: %zu MB of addresses kept for it", all >> 20);
 }
 
-// The debugger approves one range for all the code that Wine and FEX produce, before the first program. Memory is only used for what is written there.
+// The debugger approves one range for all the code that Wine and FEX produce, before the first program. It does that by writing to every page (one page a time: iOS does not take back those that were written together). Outside of a
+// game iOS gets the memory back; the pages stay approved, also when they come back empty. Wine takes 130 MB of it, the rest is for what FEX makes of a game.
 // Code runs in these addresses only, not in another view of the same memory, so every program uses them; Madeira's records of the pool stay (changes.py).
+enum { size = 512 << 20 };
+static void *run, *writable;
+static void code_pool_used(bool used) { madvise(writable, size, used ? MADV_FREE_REUSE : MADV_FREE_REUSABLE); }
 static bool code_pool(void) {
-    enum { size = 256 << 20 };
-    static void *run, *writable;
     void *(*shell_code)(void *, size_t, bool, void **) = dlsym(RTLD_DEFAULT, "shell_code");
     if (!run) run = shell_code ? shell_code(START, size, false, &writable) : NULL;
     if (!run) { note("windows: no memory to run code from"); return false; }
@@ -135,28 +153,12 @@ static bool code_pool(void) {
 __attribute__((visibility("default"))) bool windows_prepare(void (*log)(const char *, ...)) {
     note = log;
     bool good = code_pool();
+    if (good) code_pool_used(false);
     keep_room();
     return good;
 }
 
-// What a game looks up to find Steam. Proton's Wine has these in the registry of every new prefix (wine.inf); ours gets them before its first start.
-static void steam_registry(NSString *prefix) {
-    NSString *user = @"\n[Software\\\\Valve\\\\Steam] 1\n\"SteamExe\"=\"C:\\\\Program Files (x86)\\\\Steam\\\\Steam.exe\"\n\"SteamPath\"=\"C:\\\\Program Files (x86)\\\\Steam\"\n"
-        "\n[Software\\\\Valve\\\\Steam\\\\ActiveProcess] 1\n\"PID\"=dword:0000fffe\n\"SteamClientDll\"=\"C:\\\\Program Files (x86)\\\\Steam\\\\steamclient.dll\"\n"
-        "\"SteamClientDll64\"=\"C:\\\\Program Files (x86)\\\\Steam\\\\steamclient64.dll\"\n\"SteamPath\"=\"C:\\\\Program Files (x86)\\\\Steam\"\n";
-    NSString *system = @"\n[Software\\\\Wow6432Node\\\\Valve\\\\Steam] 1\n\"InstallPath\"=\"C:\\\\Program Files (x86)\\\\Steam\"\n";
-    NSDictionary *files = @{@"user.reg": user, @"system.reg": system};
-    for (NSString *f in files) {
-        NSString *path = [prefix stringByAppendingPathComponent:f];
-        NSData *now = [NSData dataWithContentsOfFile:path];
-        const char *known = [f isEqual:@"user.reg"] ? "\"SteamClientDll64\"" : "Valve\\\\Steam]";
-        if (!now.length || memmem(now.bytes, now.length, known, strlen(known))) continue;
-        NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
-        [h seekToEndOfFile]; [h writeData:[files[f] dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile];
-    }
-}
-
-// files: folder with arm64ec-windows, aarch64-windows, nls and prefix-template.tar.gz. prefix: the game's Windows folder (Steam's compatdata/<id>/pfx).
+// files: folder with arm64ec-windows, aarch64-windows, i386-windows and nls. prefix: the game's Windows folder (Steam's compatdata/<id>/pfx), a copy of Proton's.
 // env: more settings for the program. client: Steam's library for it, or NULL. program: a Windows path. Returns at once; over is called with the exit code when the program and what it started have ended.
 __attribute__((visibility("default"))) bool windows_start(const char *files, const char *prefix, const char *program, const char *arguments, const char *start_in, char *const env[], void *client,
                                                           void (*log)(const char *, ...), void (*over)(int code)) {
@@ -168,6 +170,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     if (!session_begin(folder)) return false;
     remember();
     if (!code_pool()) { restore(); return false; }
+    code_pool_used(true);
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     unlink([documents stringByAppendingPathComponent:@"madeira-log.txt"].fileSystemRepresentation);  // one game at a time
     steam = client;
@@ -178,8 +181,12 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
         if (!getenv(name) && strncmp(name, "DYLD_", 5)) setenv(name, is + 1, 1);
     }
     setenv("MADEIRA_EXE", program, 1);
+    setenv("USER", "steamuser", 1);  // Windows' user has this name in Proton, and Steam keeps the saves of its cloud there
     // SDL reads Xbox controllers from USB reports, which there are none of here, unless told not to. Then it asks XInput.
     if (!getenv("SDL_JOYSTICK_RAWINPUT")) setenv("SDL_JOYSTICK_RAWINPUT", "0", 1);
+    setenv("MADEIRA_X64_IMAGE_NOCOPY", "1", 0);  // FEX only reads x64 code, so it needs no place in the memory for code
+    setenv("MADEIRA_GL_BACKEND", "zink", 0);  // OpenGL as on a PC: Mesa's
+    setenv("MADEIRA_GL_PERF", "0", 0);
     setenv("MADEIRA_PROBES", "0", 0);  // measuring that stops all threads up to 500 times a second
     setenv("MADEIRA_WOW_MIN_FREE_GB", "3", 0);  // a 32-bit program gets 4 GB of addresses if this much is left beside them; Steam has most of an app's 63
     setenv("MADEIRA_WOW_RWX_PLAIN", "1", 0);  // what a 32-bit program calls code is data here, which FEX translates: it can be written to without a fault for each write
@@ -193,7 +200,6 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     dispatch_async(dispatch_get_main_queue(), ^{ game_window_show(); });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         madeira_seed_prefix_if_needed(place);
-        if (steam && !wineserver_is_running()) steam_registry(@(place));
         int bad = wineserver_start(place);
         for (int i = 0; !bad && i < 500 && !__atomic_load_n(&wineserver_ready, __ATOMIC_ACQUIRE); i++) usleep(20000);
         if (bad || !wineserver_ready) note("windows: the server did not start (%d)", bad = bad ? bad : -1);
@@ -203,6 +209,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
         int code = bad ? bad : wine_process_exit_code();
         note("windows: ended with %d", code);
         session_end(restore);
+        code_pool_used(false);
         keep_room();
         dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
         free(place);

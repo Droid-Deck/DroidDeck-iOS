@@ -128,3 +128,6 @@ swap("wine/dlls/ntdll/unix/file.c", [
 ])
 swap("wine/dlls/winegstreamer/main.c", [("static struct class_factory wma_decoder_cf =", '#include "/ours/media_valve.c"' + chr(10) + "static struct class_factory wma_decoder_cf =")])
 swap("wine/dlls/winegstreamer/winegstreamer.spec", [("@ stdcall winegstreamer_create_video_decoder(ptr)", "@ stdcall winegstreamer_create_video_decoder(ptr)" + chr(10) + "@ stdcall winegstreamer_create_wma_decoder(ptr ptr ptr)" + chr(10) + "@ stdcall winegstreamer_create_color_converter(ptr)")])
+# A DLL that is not in the folder where a program looks for it is not there, as on Windows. Madeira then takes one from its second set of system files, and .NET
+# got another ntdll, which nothing had set up. That set is for sessions that began with an ARM64 program; ours never do.
+swap("wine/dlls/ntdll/loader.c", [("if (status == STATUS_INVALID_IMAGE_FORMAT || status == STATUS_DLL_NOT_FOUND)", "if (0 /* only in mixed sessions */)")])

@@ -11,5 +11,6 @@ COPY xcrun /usr/local/bin/xcrun
 RUN chmod +x /usr/local/bin/xcrun && ln -s /usr/bin/llvm-lipo-19 /usr/local/bin/lipo && ln -s /usr/bin/llvm-objcopy-19 /usr/local/bin/llvm-objcopy && ln -s xcrun /usr/local/bin/libtool && ln -s /usr/bin/llvm-ar-19 /usr/local/bin/ar && ln -s /usr/bin/llvm-ranlib-19 /usr/local/bin/ranlib \
     && mkdir -p /opt/iphone/bin && for t in clang clang++ ar ranlib nm strip objcopy lipo otool libtool install_name_tool; do ln -s /usr/local/bin/xcrun /opt/iphone/bin/$t; done \
     && printf '#!/bin/sh\nnproc\n' > /usr/local/bin/sysctl && chmod +x /usr/local/bin/sysctl
+RUN apt-get update && apt-get install -y --no-install-recommends patch python3-yaml python3-packaging && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/local/bin:/opt/llvm-mingw/bin:/usr/sbin:/usr/bin:/sbin:/bin IPHONE_SDK=/work/sdk
 WORKDIR /work

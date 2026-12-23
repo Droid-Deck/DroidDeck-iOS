@@ -10,7 +10,7 @@ with open(os.path.join(here, "ours.txt")) as f:
     wanted = {n for line in f if line[0] != "#" for n in line.split()}
 ours, madeira = os.path.join(here, "out"), sys.argv[1] if len(sys.argv) > 1 else "D:/dd-ios-wine/Madeira/app/Madeira"
 files = {"without.txt": os.path.join(here, "without.txt")}
-for root, names in ((madeira, ("arm64ec-windows", "aarch64-windows", "prefix-template.tar.gz")),
+for root, names in ((madeira, ("arm64ec-windows", "aarch64-windows")),
                     (ours, ("arm64ec-windows", "aarch64-windows", "i386-windows", "libwindows.dylib", "windows.state"))):
     for name in names:
         top = os.path.join(root, name)
