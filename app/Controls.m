@@ -187,7 +187,8 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
     return [UIMenu menuWithTitle:@"On-screen controls" children:@[
         [UIMenu menuWithTitle:@"Size" children:@[choice(@"Small", @"controlsSize", .85), choice(@"Medium", @"controlsSize", 1), choice(@"Large", @"controlsSize", 1.15)]],
         [UIMenu menuWithTitle:@"Visibility" children:@[choice(@"Faint", @"controlsAlpha", .35), choice(@"Medium", @"controlsAlpha", .6), choice(@"Strong", @"controlsAlpha", .9)]],
-        option(@"Right trackpad instead of stick", @"controlsTrackpad"), option(@"Back buttons", @"controlsBack"), option(@"Vibrate when touched", @"controlsTap"), option(@"Rumble", @"controlsRumble")]];
+        option(@"Right trackpad instead of stick", @"controlsTrackpad"), option(@"Back buttons", @"controlsBack"), option(@"Vibrate when touched", @"controlsTap"), option(@"Rumble", @"controlsRumble"),
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[option(@"Start Steam when the app opens", @"startAtOnce")]]]];
 }
 - (Control *)add:(Kind)kind title:(NSString *)title low:(uint32_t)low high:(uint32_t)high at:(CGPoint)at size:(CGSize)size {
     Control *c = [Control new];

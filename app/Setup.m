@@ -363,7 +363,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self add:card(@[state]) space:12];
 
     [self add:[self title:@"Start"] space:8];
-    NSMutableArray *start = [NSMutableArray arrayWithObject:row(nil, @"Start Steam when the app opens", nil, toggle(@"startAtOnce"))];
+    NSMutableArray *start = [NSMutableArray arrayWithObject:row(nil, @"Start Steam when the app opens", @"To undo it in Steam, hold the controller button at the top", toggle(@"startAtOnce"))];
     if (unlock_possible()) {
         UIAction *(^way)(NSString *, bool) = ^(NSString *name, bool yes) {
             UIAction *a = [UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *x) { [self useOwn:yes]; }];
