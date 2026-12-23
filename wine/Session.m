@@ -81,9 +81,26 @@ void *mmap(void *at, size_t size, int protection, int flags, int fd, off_t offse
     if (got != MAP_FAILED) mark((uint64_t)got, size, WINE);
     return got;
 }
+// Addresses of the browser's that it does not use (app/MacIpc.m). They are never free, only empty.
+static uint64_t lent, lent_end;
+static int give_back(uint64_t at, uint64_t size) {
+    if (at < lent || at + size > lent_end) return REAL(munmap)((void *)at, size);
+    return REAL(mmap)((void *)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED ? -1 : 0;
+}
+void *session_lent(size_t *size) {
+    void *(*lend)(size_t *) = dlsym(RTLD_DEFAULT, "lend_to_game");
+    if (!lent && lend && (lent = (uint64_t)lend(size))) lent_end = lent + *size;
+    if (lent) note("windows: %llu MB more at 0x%llx", (lent_end - lent) >> 20, lent);
+    return (void *)lent;
+}
+static void return_lent(void) {
+    void (*back)(void) = dlsym(RTLD_DEFAULT, "game_gave_back");
+    if (lent && back) back();
+    lent = lent_end = 0;
+}
 int munmap(void *at, size_t size) {
     mark((uint64_t)at, size, false);  // first: once it is free, another thread may get it
-    return REAL(munmap)(at, size);
+    return give_back((uint64_t)at, size);
 }
 #define AND_MARK(call, at, size) kern_return_t bad = call; if (!bad) mark(*(at), size, WINE); return bad
 kern_return_t vm_allocate(vm_map_t task, vm_address_t *at, vm_size_t size, int flags) { AND_MARK(REAL(vm_allocate)(task, at, size, flags), at, size); }
@@ -103,9 +120,9 @@ kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t
 kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
     AND_MARK(REAL(mach_vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
 }
-kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return REAL(vm_deallocate)(task, at, size); }
+kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return at >= lent && at < lent_end ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
 kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
-kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return REAL(mach_vm_deallocate)(task, at, size); }
+kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return at >= lent && at < lent_end ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
 // A place that was given back where it does not show here belongs to somebody else by now: the system's malloc says so in the kind of the memory.
 static bool somebody_elses(int kind) { return (kind >= 2 && kind <= 12) || kind == VM_MEMORY_STACK; }
 static void check_places(void) {
@@ -125,8 +142,9 @@ static void check_places(void) {
 static uint64_t free_places(void) {
     uint64_t all = 0;
     check_places();
-    for (int i = 0; i < places; i++) { all += place[i].to - place[i].from; REAL(munmap)((void *)place[i].from, place[i].to - place[i].from); }
+    for (int i = 0; i < places; i++) { all += place[i].to - place[i].from; give_back(place[i].from, place[i].to - place[i].from); }
     places = 0;
+    return_lent();
     return all;
 }
 
@@ -312,6 +330,38 @@ int session_sleep(unsigned us) {
     pthread_mutex_unlock(&lock);
     return over;
 }
+// Mesa's threads wait for work without an end of their own.
+enum { WAITS = 64 };
+static struct { pthread_cond_t *cond; pthread_mutex_t *mutex; } waits[WAITS];
+int session_wait(pthread_cond_t *cond, pthread_mutex_t *mutex) {
+    int i = 0, bad = 0;
+    pthread_mutex_lock(&lock);
+    while (i < WAITS && waits[i].cond) i++;
+    if (i < WAITS && !over) { waits[i].cond = cond; waits[i].mutex = mutex; }
+    bool leave = over;
+    pthread_mutex_unlock(&lock);
+    if (!leave) {
+        bad = pthread_cond_wait(cond, mutex);
+        pthread_mutex_lock(&lock);
+        if (i < WAITS) waits[i].cond = NULL;
+        leave = over;
+        pthread_mutex_unlock(&lock);
+    }
+    if (leave) { pthread_mutex_unlock(mutex); pthread_exit(NULL); }
+    return bad;
+}
+static void wake_waits(void) {
+    for (int i = 0; i < WAITS; i++) {
+        pthread_mutex_lock(&lock);
+        __typeof__(waits[0]) w = waits[i];
+        pthread_mutex_unlock(&lock);
+        if (!w.cond) continue;
+        int tries = 0;
+        while (pthread_mutex_trylock(w.mutex) && tries++ < 100) usleep(1000);  // whoever has it is not waiting yet
+        pthread_cond_broadcast(w.cond);
+        if (tries <= 100) pthread_mutex_unlock(w.mutex);
+    }
+}
 static bool threads_left(int wanted, int patience) {
     for (int i = 0; i < patience / 5 && count > wanted; i++) usleep(5000);
     return count > wanted;
@@ -427,6 +477,7 @@ void session_end(void (*signals)(void)) {
     over = true;
     pthread_cond_broadcast(&wake);
     pthread_mutex_unlock(&lock);
+    wake_waits();
     task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_BREAKPOINT, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
     ios_end_exception_port();
     left |= threads_left(0, 5000);

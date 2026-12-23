@@ -1,5 +1,6 @@
 // Starts Windows programs: loads Wine (wine/Windows.m, libwindows.dylib) when the first one is asked for.
 // Documents/windows holds libwindows.dylib and the folders it needs (dev.sh windows).
+#import <sys/stat.h>
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -51,16 +52,56 @@ static NSString *put_together(NSString *proton) {
     probe_log("windows: %d files of Proton's and %d of ours", valve, ours);
     return to;
 }
-// As Proton's script does: its fonts under the names that Windows has.
-static void link_fonts(NSString *proton, NSString *prefix) {
+// As Proton's script does: its fonts under the names that Windows has, and the Unicode library behind Windows' icu.dll (.NET games).
+static void link_files(NSString *from, NSString *to, NSArray *kinds) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *to = [prefix stringByAppendingPathComponent:@"drive_c/windows/Fonts"], *share = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files/share"];
     [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
-    for (NSString *folder in @[@"fonts", @"wine/fonts"]) for (NSString *f in [fm contentsOfDirectoryAtPath:[share stringByAppendingPathComponent:folder] error:nil]) {
-        if (![@[@"ttf", @"ttc", @"otf", @"fon"] containsObject:f.pathExtension]) continue;
+    for (NSString *f in [fm contentsOfDirectoryAtPath:from error:nil]) {
+        if (![kinds containsObject:f.pathExtension]) continue;
         NSString *at = [to stringByAppendingPathComponent:f];
         if ([fm destinationOfSymbolicLinkAtPath:at error:nil]) [fm removeItemAtPath:at error:nil];  // the app's folder changes when it is installed again
-        [fm createSymbolicLinkAtPath:at withDestinationPath:[NSString stringWithFormat:@"%@/%@/%@", share, folder, f] error:nil];
+        [fm createSymbolicLinkAtPath:at withDestinationPath:[from stringByAppendingPathComponent:f] error:nil];
+    }
+}
+static void link_proton(NSString *proton, NSString *prefix) {
+    NSString *files = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files"], *to = [prefix stringByAppendingPathComponent:@"drive_c/windows"];
+    for (NSString *from in @[@"share/fonts", @"share/wine/fonts"])
+        link_files([files stringByAppendingPathComponent:from], [to stringByAppendingPathComponent:@"Fonts"], @[@"ttf", @"ttc", @"otf", @"fon"]);
+    link_files([files stringByAppendingPathComponent:@"lib/wine/icu/aarch64-windows"], [to stringByAppendingPathComponent:@"system32"], @[@"dll"]);
+    link_files([files stringByAppendingPathComponent:@"lib/wine/icu/i386-windows"], [to stringByAppendingPathComponent:@"syswow64"], @[@"dll"]);
+}
+// A game's Windows folder begins as a copy of the one that comes with Proton. Steam may have put saves from its cloud there before, which stay.
+static void fill(NSString *from, NSString *to) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:from error:nil]) {
+        NSString *source = [from stringByAppendingPathComponent:n], *at = [to stringByAppendingPathComponent:n];
+        if ([[fm attributesOfItemAtPath:source error:nil].fileType isEqual:NSFileTypeDirectory]) fill(source, at);
+        else if (![fm attributesOfItemAtPath:at error:nil] && [fm copyItemAtPath:source toPath:at error:nil]) chmod(at.fileSystemRepresentation, 0644);
+    }
+}
+static void make_prefix(NSString *proton, NSString *prefix) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *share = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files/share"], *made = [prefix stringByAppendingPathComponent:@"version"];
+    for (NSString *n in @[@"default_pfx_arm64", @"default_pfx"]) {
+        NSString *from = [share stringByAppendingPathComponent:n];
+        if ([fm fileExistsAtPath:made] || ![fm fileExistsAtPath:[from stringByAppendingPathComponent:@"system.reg"]]) continue;
+        fill(from, prefix);
+        [@"1" writeToFile:made atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        probe_log("windows: new folder from Proton's %s", n.UTF8String);
+    }
+    // Steam knows the folders for saves by the names of Windows XP. What it left under those goes to the real ones, except where a game has its own already.
+    NSString *user = [prefix stringByAppendingPathComponent:@"drive_c/users/steamuser"];
+    NSArray *moved = @[@[@"Application Data", @"AppData/Roaming", @"AppData/Roaming"], @[@"Local Settings/Application Data", @"AppData/Local", @"../AppData/Local"], @[@"My Documents", @"Documents", @"Documents"]];
+    for (NSArray *m in moved) {
+        NSString *old = [user stringByAppendingPathComponent:m[0]], *to = [user stringByAppendingPathComponent:m[1]];
+        NSString *kind = [fm attributesOfItemAtPath:old error:nil].fileType;
+        if ([kind isEqual:NSFileTypeSymbolicLink]) continue;
+        [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
+        for (NSString *n in kind ? [fm contentsOfDirectoryAtPath:old error:nil] : nil) [fm copyItemAtPath:[old stringByAppendingPathComponent:n] toPath:[to stringByAppendingPathComponent:n] error:nil];
+        if (kind) [fm moveItemAtPath:old toPath:[old stringByAppendingString:@" BACKUP"] error:nil];
+        [fm createDirectoryAtPath:old.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm createSymbolicLinkAtPath:old withDestinationPath:m[2] error:nil];
     }
 }
 static NSString *windows;  // the folder that the program is started from
@@ -78,10 +119,12 @@ bool game_test(void) {
     for (NSString *s in [text componentsSeparatedByString:@"\n"]) [line addObject:[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
     while (line.count < 3) [line addObject:@""];
     probe_log("windows: test of %s", line[0].UTF8String);
+    NSString *proton = nil, *prefix = [documents stringByAppendingPathComponent:@"windows-test"];
     NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
     for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:common error:nil])
-        if ([n hasPrefix:@"Proton"] && !windows) windows = put_together([NSString stringWithFormat:@"%@/%@/proton", common, n]);
-    game_start([documents stringByAppendingPathComponent:@"windows-test"], line[0], line[1], line[2], NULL, NULL, NULL);
+        if ([n hasPrefix:@"Proton"] && !windows) windows = put_together(proton = [NSString stringWithFormat:@"%@/%@/proton", common, n]);
+    if (proton) make_prefix(proton, prefix);
+    game_start(prefix, line[0], line[1], line[2], NULL, NULL, NULL);
     return true;
 }
 // What Steam asks for when it starts a game with our compatibility tool: run waitforexitandrun <program> <arguments>. As with Proton, the game's Windows
@@ -142,14 +185,35 @@ void game_prepare(void) {
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
 extern void leaks_game(bool starts);
-// A game's connections to Steam end with its process; here they are closed for it.
+// A game's connections to Steam end with its process; here they are closed for it, in a game's own order: first the users, then the connection. What
+// Steam keeps for a user points to what it keeps for the connection, and the next game would be given what is left.
 static void (*game_over)(int code);
+static volatile bool steam_is_stuck;
+static void close_connections(void) {
+    enum { RELEASE_USER = 6, IS_USER = 7 };  // of IClientEngine
+    void *client = create_interface ? create_interface("SteamClient017", NULL) : NULL, *engine = create_interface ? create_interface("CLIENTENGINE_INTERFACE_VERSION005", NULL) : NULL;
+    int closed = 0, users = 0;
+    for (int pipe = 1; client && pipe <= 16; pipe++) {
+        for (int user = 1; engine && user <= 16; user++)
+            for (int n = 0; n < 64 && ((bool (*)(void *, int, int))slot(engine, IS_USER))(engine, user, pipe); n++, users++)
+                ((void (*)(void *, int, int))slot(engine, RELEASE_USER))(engine, pipe, user);
+        closed += ((bool (*)(void *, int))slot(client, 1))(client, pipe);
+    }
+    probe_log("game: %d connections to Steam closed, %d users", closed, users);
+}
 static void ended(int code) {
     leaks_game(false);
-    void *client = create_interface ? create_interface("SteamClient017", NULL) : NULL;
-    int closed = 0;
-    for (int pipe = 1; client && pipe <= 16; pipe++) closed += ((bool (*)(void *, int))slot(client, 1))(client, pipe);
-    probe_log("game: %d connections to Steam closed", closed);
+    // A game that crashed inside Steam's library may have left it locked. Steam has to hear of the end all the same.
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    steam_is_stuck = true;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        close_connections();
+        steam_is_stuck = false;
+        dispatch_semaphore_signal(done);
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC))) probe_log("game: Steam's library does not let go of the game");
+    // Steam gives the next game all of the app's settings
+    for (NSString *n in @[@"MADEIRA_STEAM_APPID", @"MADEIRA_STEAM_APPPATH", @"MADEIRA_WOW_HOLD_WINDOWS"]) unsetenv(n.UTF8String);
     if (game_over) game_over(code);
 }
 static bool is_32bit(NSString *program) {
@@ -170,6 +234,7 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     NSString *library = [program substringToIndex:at.location];
     NSString *prefix = [data ? @(data) : [NSString stringWithFormat:@"%@/steamapps/compatdata/%s", library, id] stringByAppendingPathComponent:@"pfx"];
     NSString *steam = [prefix stringByAppendingPathComponent:@"drive_c/Program Files (x86)/Steam"], *apps = [steam stringByAppendingPathComponent:@"steamapps"];
+    make_prefix(@(argv[0]), prefix);
     NSFileManager *fm = NSFileManager.defaultManager;
     if ([fm destinationOfSymbolicLinkAtPath:apps error:nil]) [fm removeItemAtPath:apps error:nil];
     [fm createDirectoryAtPath:apps withIntermediateDirectories:YES attributes:nil error:nil];  // steam.exe writes a library list of its own there
@@ -190,7 +255,7 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     game_over = over;
     leaks_game(true);
     if (!(windows = put_together(@(argv[0])))) return false;
-    link_fonts(@(argv[0]), prefix);
+    link_proton(@(argv[0]), prefix);
     pid_t (*number)(void) = dlsym(RTLD_DEFAULT, "running_game");
     set_numbers((uint32_t)strtoul(id, NULL, 10), number ? number() : getpid());
     setenv("MADEIRA_STEAM_APPID", id, 1);
@@ -220,9 +285,9 @@ uint64_t game_pictures(void) {
 }
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
-        bool good = run(argv, env, folder, over);
+        bool good = !steam_is_stuck && run(argv, env, folder, over);
         bool (*again)(void) = lib ? dlsym(lib, "windows_can_start") : NULL;
-        if (!good && again && !again()) dispatch_async(dispatch_get_main_queue(), ^{ ask_to_close(); });
+        if (!good && (steam_is_stuck || (again && !again()))) dispatch_async(dispatch_get_main_queue(), ^{ ask_to_close(); });
         return good;
     }
 }

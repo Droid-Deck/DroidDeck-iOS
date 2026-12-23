@@ -51,6 +51,13 @@ void stop_ending_threads(void) {
     pthread_mutex_unlock(&lock);
 }
 
+// A thread that the program had suspended does not even get to the handler.
+static void go_on(mach_port_t port) {
+    struct thread_basic_info i;
+    mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(port, THREAD_BASIC_INFO, (thread_info_t)&i, &n)) return;
+    for (; i.suspend_count > 0; i.suspend_count--) thread_resume(port);
+}
 static void *repeat(void *unused) {
     pthread_setname_np("killed threads");
     int rounds = 0;
@@ -64,6 +71,7 @@ static void *repeat(void *unused) {
                 killed[i].id = 0;
                 continue;
             }
+            if (killed[i].tries > 10) go_on(killed[i].port);
             if (pthread_kill(killed[i].thread, SIGQUIT)) { killed[i].id = 0; continue; }  // ended, but nothing has joined it
             n++;
         }

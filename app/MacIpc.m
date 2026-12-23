@@ -344,6 +344,30 @@ static void *lend(void) {
     pthread_mutex_unlock(&lending);
     return p;
 }
+// A game gets the end of the first pool as long as it runs (wine/Session.m). It stays reserved, so that nothing of the system's comes to lie in it.
+static int game_first = -1, game_last;
+EX void *lend_to_game(size_t *size) {
+    enum { FOR_BROWSER = 6 };  // it may start another script engine meanwhile
+    void *p = NULL;
+    pthread_mutex_lock(&lending);
+    if (pool_count && game_first < 0) {
+        int i = game_last = pools[0].count;
+        while (i > FOR_BROWSER && !pools[0].lent[i - 1]) i--;
+        if (i < game_last) {
+            game_first = i;
+            for (int j = i; j < game_last; j++) pools[0].lent[j] = true;
+        }
+    }
+    if (game_first >= 0) { p = (void *)(pools[0].from + (size_t)game_first * TABLE); *size = (size_t)(game_last - game_first) * TABLE; }
+    pthread_mutex_unlock(&lending);
+    return p;
+}
+EX void game_gave_back(void) {
+    pthread_mutex_lock(&lending);
+    for (int j = game_first; j >= 0 && j < game_last; j++) pools[0].lent[j] = false;
+    game_first = -1;
+    pthread_mutex_unlock(&lending);
+}
 EX int Zunmap(void *at, size_t size) {
     uintptr_t p = (uintptr_t)at;
     if (p == oversize.at && size < oversize.size && pool_count < 2) {
