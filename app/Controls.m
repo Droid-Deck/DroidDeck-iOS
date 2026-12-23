@@ -384,6 +384,7 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
 @end
 
+extern void gamescope_start(UIWindow *controls), gamescope_compose(bool game, int state);  // Gamescope.m
 // Main thread.
 void controls_start(UIWindow *over) {
     tap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
@@ -393,6 +394,7 @@ void controls_start(UIWindow *over) {
     view = [[ControlsView alloc] initWithFrame:window.rootViewController.view.bounds];
     view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [window.rootViewController.view addSubview:view];
+    gamescope_start(window);
     window.hidden = NO;
     for (GCController *c in GCController.controllers) follow(c);
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
@@ -420,6 +422,7 @@ EX void controls_composition(int state) {
     if (game_shown == (state < 2) && composition == state) return;
     composition = state;
     show_game(state);
+    gamescope_compose(true, state);
     front_changed();
 }
 EX void controls_keyboard(bool open) {
@@ -435,5 +438,6 @@ EX void controls_game(void (*show)(int state), int state) {
     composition = state;
     cef_host_compose(show ? state : 3);
     if (!same) [view rebuild];
+    gamescope_compose(show, show ? state : 3);
     front_changed();
 }

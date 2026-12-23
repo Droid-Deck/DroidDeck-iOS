@@ -116,9 +116,13 @@ bool game_start(NSString *prefix, NSString *program, NSString *arguments, NSStri
 }
 // Steam's variables with those of Proton's script before them: the first one of a name counts. The lists stay, a few KB for each game.
 extern NSDictionary *proton_settings(NSString *script, char *const given[], NSMutableArray *arguments);  // Proton.m
+static const char *value(char *const env[], const char *name);
+extern bool gamescope_size(const char *app, int *w, int *h);  // Gamescope.m
 static char *const *with_settings(NSString *script, char *const env[], NSMutableString *arguments) {
     NSMutableArray *more = [NSMutableArray new];
-    NSDictionary *settings = proton_settings(script, env, more);
+    NSMutableDictionary *settings = [proton_settings(script, env, more) mutableCopy];
+    int w, h;
+    if (gamescope_size(value(env, "SteamAppId"), &w, &h)) { settings[@"MADEIRA_SCREEN_W"] = @(w).stringValue; settings[@"MADEIRA_SCREEN_H"] = @(h).stringValue; }
     for (NSString *m in more) [arguments appendFormat:@" %@", m];
     probe_log("game: Proton's settings: %s %s", [[settings description] stringByReplacingOccurrencesOfString:@"\n" withString:@""].UTF8String, [more componentsJoinedByString:@" "].UTF8String);
     size_t given = 0, n = 0;

@@ -61,6 +61,10 @@
     return n > b.length - 8 ? null : { header: parse(b.subarray(8, 8 + n)), body: b.subarray(8 + n) };
   };
   const string = (b) => b ? read.decode(b) : "";
+  // For steam-gamescope.js: the same with fractions, and services of the client's that are answered here
+  const float = (field, value, out) => { out.push(...head(field, 5), ...new Uint8Array(new Float32Array([value]).buffer)); return out; };
+  const services = {};
+  state.wire = { put, float, fields: parse, services };
 
   const details = (app) => new Promise((done) => {
     let at;
@@ -92,6 +96,10 @@
   WebSocket.prototype.send = function (data) {
     const m = open(data);
     m && (m.name = string(m.header[12]));
+    if (m && services[m.name]) {
+      const reply = message(RESPONSE, put(13, 1, put(11, m.header[10], [])), services[m.name](m.body));
+      return void setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: reply })));
+    }
     if (!m || m.name !== QUESTION && m.name !== CHOICE || state.answered) return real.call(this, data);
     const mine = () => answer(this, m, (b) => this.dispatchEvent(new MessageEvent("message", { data: b }))).catch((e) => console.error("Steam Play:", e));
     if (state.answered === false) return void mine();
@@ -106,6 +114,14 @@
     if (m.header[9]) put(9, string(m.header[9]), header);
     real.call(this, message(REQUEST, header, []));
   };
+
+  // Which app is in front. A Mac's client says "the desktop" for one that it did not see start as a Mac program, though it lists the game's window.
+  // gamescope says which game it is.
+  const DESKTOP = 413080, ui = SteamClient.System?.UI, front = ui?.RegisterForFocusChangeEvents;
+  if (front) ui.RegisterForFocusChangeEvents = (f) => front.call(ui, (e) => {
+    const game = e?.focusedApp?.appid === DESKTOP && e.rgFocusable?.find((w) => w.pid === e.focusedApp.pid && w.appid !== DESKTOP);
+    f(game ? { ...e, focusedApp: { ...e.focusedApp, appid: game.appid } } : e);
+  });
 
   // A running game. SteamOS's compositor learns from this page whether the game, Steam over the game or Steam alone is to be seen. The page says so on
   // every system, and here the app hears it through the console (CefHost.m). The menu lists the game as on SteamOS, where Steam draws over games itself.

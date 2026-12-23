@@ -18,7 +18,7 @@ LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loade
 FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework QuartzCore -framework Metal
   -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacDraw MacAudio)            # what a Mac has and an iPhone lacks
-APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls)
+APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope)
 SHELL_PARTS=(shell Setup ValveUpdate Unlock)                                 # the signed program
 mkdir -p build
 rm -f build/failed
@@ -30,13 +30,15 @@ for f in "${SHIM[@]}" "${APP[@]}" "${SHELL_PARTS[@]}"; do
 done
 for j in "${jobs[@]}"; do wait "$j"; done
 [ ! -e build/failed ]
+. app/mangohud/build.sh
+mango
 objects() { for f in "$@"; do echo build/$f.o; done; }
 
 # Stand-ins for the Mac functions that Valve's libraries name and that nothing above has
 "${NM[@]}" -gjU $(objects "${SHIM[@]}") | grep '^_' | sort -u > build/have.txt
 $PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins-data.txt >/dev/null
 "${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/libMacShim.dylib $(objects "${SHIM[@]}") build/Stubs.m -o build/libMacShim.dylib
-"${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/app.dylib $(objects "${APP[@]}") -lz -o build/app.dylib
+"${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/app.dylib $(objects "${APP[@]}") "${MANGO[@]}" -lc++ -lz -o build/app.dylib
 [ "$1" = code ] && exit
 
 # The helper that unlocks the app, and its Rust part, of which the app has the pairing

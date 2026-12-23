@@ -4,6 +4,7 @@
 !/.gitattributes
 !/.github/
 !/LICENSE
+!/NOTICE.md
 !/README.md
 !/build.sh
 !/dev.sh

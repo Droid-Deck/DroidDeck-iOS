@@ -361,3 +361,18 @@ swap("FEX/Source/Windows/WOW64/Module.cpp", [("  void MarkGuestExecutableRange(F
   }
 
   void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override {""")])
+
+# Where a game shows a picture, our compositor makes the one for the display of it (Gamescope.m).
+swap(METAL, [("  int mode = g_madeira_vsync_mode;\n  {   /* madeira-bcd fps-gov", """  extern id gamescope_finish(id commands, id picture);
+  struct unixcall_generic_obj_obj_noret one = *params;
+  one.arg = (obj_handle_t)gamescope_finish((id)params->handle, (id)params->arg);
+  if (!one.arg) return STATUS_SUCCESS;
+  params = &one;
+  int mode = g_madeira_vsync_mode;
+  {   /* madeira-bcd fps-gov"""),
+])
+swap("app/Madeira/Winios/WiniosGL.m", [("    double minimum = gl_cap_frame_time();\n", """    extern id gamescope_finish(id commands, id picture);
+    drawable = gamescope_finish(cb, drawable);
+    if (!drawable) { [cb commit]; s->last = cb; return NO; }
+    double minimum = gl_cap_frame_time();
+""")])

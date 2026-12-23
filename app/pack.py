@@ -14,7 +14,7 @@ info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = os.environ.get("BUILD_NUMBER", "1")
 files = [os.path.join(build, n) for n in ("DroidDeck", "app.dylib", "libMacShim.dylib")]
 files += [os.path.join(app, n) for n in sorted(os.listdir(app)) if n.endswith(".png") or n in ("angle.metal", "unlock.js", "windows-pack.json")]
-files.append(os.path.join(app, "..", "LICENSE"))
+files += [os.path.join(app, "..", n) for n in ("LICENSE", "NOTICE.md")]
 with open(os.path.join(app, "windows-pack.json")) as f:
     pack = json.load(f)
 with open(os.path.join(app, "..", "wine", "out", os.path.basename(pack["url"])), "rb") as f:

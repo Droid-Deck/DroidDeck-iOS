@@ -39,6 +39,11 @@ as a Steam Deck's controls. In a game, STEAM and "..." open Steam's menus over i
 Steam Input works as on a Steam Deck too: every game has its layout, which you can change in Steam, and a game made for a mouse and keyboard gets them from
 the controller. Steam's pages and games also take touches, and Steam's own keyboard opens for typing.
 
+The Performance tab of the "..." menu does what it does on SteamOS, for all games or for one: frame limit, scaling mode and filter, sharpness, and the
+performance overlay, which is [MangoHud](https://github.com/flightlessmango/MangoHud) itself. An iPhone tells no app its temperatures, clock speeds and watts, so
+these are missing in it. "Allow Tearing" changes nothing, because iOS never shows half a picture, and there is no HDR. A game's resolution is in its
+properties, and night mode in the quick settings.
+
 ## How it works
 
 iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all run inside the one app.
@@ -55,6 +60,8 @@ iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all 
 | Controllers, on-screen controls, and the Steam Deck controller that Steam sees | `app/Controls.m`, `app/DeckPad.m` |
 | Steam Input: the controller, mouse and keyboard that Steam makes for a game | `app/SteamInput.m` |
 | Steam Play: starts Windows games for Steam | `app/Games.m`, `wine/Windows.m`, `wine/GameWindow.m` |
+| The compositor, by the rules of SteamOS's [gamescope](https://github.com/ValveSoftware/gamescope): frame limit, scaling, blur, night mode, and what is over what | `app/steam-gamescope.js`, `app/Gamescope.m`, `wine/Gamescope.m` |
+| MangoHud, built from its own source, with the iPhone's numbers | `app/mangohud/` |
 | Builds Wine for the iPhone, without a Mac | `wine/` |
 
 Everything outside the signed program has to be approved by the debugger before it runs. The app asks for that with the same requests as StikDebug's own
@@ -111,4 +118,5 @@ bash dev.sh clean      # back to what the app came with
 ## License
 
 GPL-3.0, like DroidDeck. The app's helper is built on [idevice](https://github.com/jkcoxson/idevice) (MIT). The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1),
-GnuTLS (LGPL-2.1) and Mozilla's list of certificate authorities (MPL-2.0) under their own licenses; `wine/make.sh` fetches the source of each. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.
+GnuTLS (LGPL-2.1) and Mozilla's list of certificate authorities (MPL-2.0) under their own licenses; `wine/make.sh` fetches the source of each.
+`NOTICE.md` has those of MangoHud and of what comes from gamescope. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.

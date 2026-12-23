@@ -8,11 +8,12 @@
 #import "Winios/WiniosCursor.h"
 #include <dlfcn.h>
 #include "Pads.h"
+#include "Gamescope.h"
 
 @interface GamePicture : UIView
 @end
 @implementation GamePicture
-+ (Class)layerClass { return CAMetalLayer.class; }
++ (Class)layerClass { return GameLayer.class; }
 @end
 
 @interface GameScreen : UIViewController
@@ -56,10 +57,19 @@ static __weak UIWindow *before;
     CGSize all = self.view.bounds.size;
     int w, h;
     winios_screen_size(&w, &h);
-    CGFloat scale = MIN(all.width / w, all.height / h);
-    CGSize s = CGSizeMake(round(w * scale), round(h * scale));
-    CGRect at = CGRectMake(round((all.width - s.width) / 2), round((all.height - s.height) / 2), s.width, s.height);
+    // gamescope's scalers, in the display's pixels
+    CGFloat px = UIScreen.mainScreen.nativeScale, x = all.width * px / w, y = all.height * px / h;
+    switch (gamescope_wants.scaler) {
+    case 1: x = y = MIN(x, y) > 1 ? floor(MIN(x, y)) : MIN(x, y); break;
+    case 3: x = y = MAX(x, y); break;
+    case 4: break;
+    default: x = y = MIN(x, y);
+    }
+    CGSize s = CGSizeMake(round(w * x), round(h * y));
+    CGRect at = CGRectMake(floor((all.width * px - s.width) / 2) / px, floor((all.height * px - s.height) / 2) / px, s.width / px, s.height / px);
     self.picture.frame = at;
+    self.picture.layer.magnificationFilter = gamescope_wants.filter == 1 ? kCAFilterNearest : kCAFilterLinear;
+    gamescope_output(s.width, s.height);
     winios_set_compositor_frame(0, 0, all.width, all.height);
     winios_set_desktop_rect(at.origin.x, at.origin.y, at.size.width, at.size.height, 1);
 }
@@ -169,7 +179,11 @@ static void game_window_compose(int now) {
     tell_controls();
 }
 
-// Main thread only.
+// What the player chose in Steam's menu for performance (app/Gamescope.m). Main thread only, as the rest.
+__attribute__((visibility("default"))) void gamescope_set(int fps, int filter, int scaler, int sharpness) {
+    gamescope_wants = (GamescopeWants){fps, filter, scaler, sharpness};
+    [window.rootViewController.view setNeedsLayout];
+}
 void game_window_show(void) {
     if (!window) {
         for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
@@ -210,5 +224,8 @@ void game_window_hide(void) {
     [before makeKeyAndVisible];
 }
 @implementation GameScreen (Pads)
-- (void)readPad { if (running) { read_pad(); [self drawCursor]; } }
+- (void)readPad {
+    gamescope_vblank(frames.timestamp, (int)UIScreen.mainScreen.maximumFramesPerSecond);
+    if (running) { read_pad(); [self drawCursor]; }
+}
 @end
