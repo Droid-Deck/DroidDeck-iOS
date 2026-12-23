@@ -5,7 +5,9 @@
 typedef void (^Tell)(double part);
 extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_install(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
-extern void shell_notes(void), shell_note(const char *fmt, ...);
+extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_debugger(void);
+extern const char *shell_last_note(void);
+extern NSString *shell_device(void);
 
 #define SAVED NSUserDefaults.standardUserDefaults
 static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug";
@@ -56,7 +58,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 
 @interface Setup : UIViewController
 @property(nonatomic) Step *steam, *unlock;
-@property(nonatomic) UIButton *main;
+@property(nonatomic) UIButton *main, *share;
 @property(nonatomic) UILabel *problem;
 @property(nonatomic) NSTimer *watch;
 @property(nonatomic) bool busy, started;
@@ -92,7 +94,13 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     self.steam = [[Step alloc] initWithName:@"Steam"];
     self.unlock = [[Step alloc] initWithName:@"Unlock"];
     self.problem = [UILabel new]; self.problem.numberOfLines = 0; self.problem.font = [UIFont systemFontOfSize:13]; self.problem.textColor = [UIColor colorWithRed:1 green:.62 blue:.45 alpha:1];
-    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.unlock, self.problem]];
+    UIButtonConfiguration *plain = UIButtonConfiguration.grayButtonConfiguration;
+    plain.title = @"Share the log"; plain.image = [UIImage systemImageNamed:@"square.and.arrow.up"]; plain.imagePadding = 6; plain.buttonSize = UIButtonConfigurationSizeSmall;
+    self.share = [UIButton buttonWithConfiguration:plain primaryAction:nil];
+    [self.share addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
+    self.share.overrideUserInterfaceStyle = UIUserInterfaceStyleDark; self.share.hidden = YES;
+    self.share.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.unlock, self.problem, self.share]];
     right.axis = UILayoutConstraintAxisVertical; right.spacing = 10;
 
     UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[left, right]];
@@ -107,10 +115,13 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
         [all.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor], [all.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         [all.widthAnchor constraintLessThanOrEqualToConstant:860], wide]];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:UIApplicationDidBecomeActiveNotification object:nil];
-    self.watch = [NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(NSTimer *t) { if (shell_unlocked() && valve_here() && windows_here()) [self start]; }];
+    [self wait];
     [self refresh];
     if (valve_here() && !windows_here()) [self download];  // a new version of the app
     else if (!shell_unlocked() && valve_here() && [SAVED boolForKey:@"unlockedBefore"] && [self stikdebug]) [self ask];
+}
+- (void)wait {
+    self.watch = [NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(NSTimer *t) { if (shell_unlocked() && valve_here() && windows_here()) [self start]; }];
 }
 - (bool)stikdebug { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:@"stikdebug://"]]; }
 - (void)title:(NSString *)title of:(UIButton *)b { UIButtonConfiguration *c = b.configuration; c.title = title; b.configuration = c; b.hidden = !title; }
@@ -123,7 +134,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     [self title:!steam ? @"Download" : here ? @"Unlock and play" : @"Get StikDebug" of:self.main];
 }
 - (void)next {
-    self.problem.text = nil;
+    self.problem.text = nil; self.share.hidden = YES;
     if (!valve_here() || !windows_here()) [self download];
     else if ([self stikdebug]) [self ask];
     else [UIApplication.sharedApplication openURL:[NSURL URLWithString:STIKDEBUG_PAGE] options:@{} completionHandler:nil];
@@ -180,11 +191,28 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
             problem = shell_start(w, valve);
         }
         if (!problem) return;
-        shell_note("%s", problem.UTF8String);
-        w.rootViewController = self;
-        self.problem.text = problem;
-        self.main.hidden = YES;
+        [self failed:problem in:w];
     });
+}
+// What went wrong, for the player and for whoever is asked about it. StikDebug lets go of the app, so that it can be asked again.
+- (void)failed:(NSString *)problem in:(UIWindow *)w {
+    NSString *detail = [NSString stringWithFormat:@"%s", shell_last_note()];
+    shell_note("%s", problem.UTF8String);
+    w.rootViewController = self;
+    self.problem.text = [NSString stringWithFormat:@"%@\n\nDroidDeck %@ on %@\n%@", problem, NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], shell_device(), detail];
+    self.share.hidden = NO;
+    shell_leave_debugger();
+    self.started = false;
+    [self refresh];
+    if (shell_unlocked()) { self.main.hidden = YES; self.unlock.detail.text = @"Close the app and open it again."; return; }
+    [self title:@"Try again" of:self.main];
+    [self wait];
+}
+- (void)shareLog {
+    NSURL *log = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask][0];
+    UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[[log URLByAppendingPathComponent:@"shell.log"]] applicationActivities:nil];
+    a.popoverPresentationController.sourceView = self.share;
+    [self presentViewController:a animated:YES completion:nil];
 }
 @end
 

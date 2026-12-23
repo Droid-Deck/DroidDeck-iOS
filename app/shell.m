@@ -19,11 +19,13 @@
 extern int csops(pid_t, unsigned, void *, size_t);
 
 static FILE *notes;
+static char last_note[300];
 #define note shell_note
 void note(const char *fmt, ...) {
-    va_list a; va_start(a, fmt); vfprintf(notes, fmt, a); va_end(a);
-    fputc('\n', notes); fflush(notes);
+    va_list a; va_start(a, fmt); vsnprintf(last_note, sizeof last_note, fmt, a); va_end(a);
+    fprintf(notes, "%s\n", last_note); fflush(notes);
 }
+const char *shell_last_note(void) { return last_note; }
 
 // Code that is not signed. From iOS 26 on it runs only from pages that a debugger has written to, so the debugger is asked for each range.
 
@@ -56,6 +58,9 @@ EX void *shell_code(void *at, size_t n, bool fixed, void **writable) {
     return NULL;
 }
 EX void shell_leave_debugger(void) { if (has_debugger()) ask(NULL, 0, NULL, LEAVE); }
+
+static NSString *const NOT_FOUND = @"DroidDeck can't load Steam on this iOS version yet.", *const NOT_CHANGED = @"StikDebug answered, but did not unlock the app. "
+    "Press Try again. If StikDebug has a script chosen for DroidDeck, remove it: the app brings its own.";
 
 // Files that dyld gets from memory
 
@@ -114,22 +119,45 @@ static int my_fcntl(int fd, int what, void *with) {
     return fcntl(fd, what, with);
 }
 
-// dyld's own copies of two system calls are pointed at the functions above. No other thread runs yet.
+// dyld's own copies of two system calls are pointed at the functions above. Nothing else is being loaded meanwhile.
 static bool redirect(uint32_t *at, void *to) {
     struct { uint32_t code[2]; void *to; } jump = {{0x58000050, 0xD61F0200}, to};  // ldr x16, the address after the next instruction; br x16
-    ask(at, sizeof jump, &jump, CHANGE);
+    if (!memcmp(at, &jump, sizeof jump)) return true;
+    void *answer = ask(at, sizeof jump, &jump, CHANGE);
+    if (memcmp(at, &jump, sizeof jump)) {
+        // A script that is not ours does not know CHANGE, but each one can approve pages. That writes to the first byte of a page and makes it this
+        // app's own; the byte and the change are then written through a second view.
+        uintptr_t page = (uintptr_t)at & ~(vm_page_size - 1), size = ((uintptr_t)(at + 4) + vm_page_size - 1 & ~(vm_page_size - 1)) - page;
+        void *before = malloc(size);
+        vm_address_t view = 0;
+        vm_prot_t now, most;
+        memcpy(before, (void *)page, size);
+        void *approved = ask((void *)page, size, NULL, APPROVE);
+        kern_return_t r = vm_remap(mach_task_self(), &view, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(), page, false, &now, &most, VM_INHERIT_NONE);
+        if (!r) r = vm_protect(mach_task_self(), view, size, false, VM_PROT_READ | VM_PROT_WRITE);
+        if (!r) {
+            memcpy((char *)before + ((uintptr_t)at - page), &jump, sizeof jump);
+            memcpy((void *)view, before, size);
+            sys_icache_invalidate((void *)page, size);
+        }
+        note("dyld changed through a view: answers %p %p, result %d", answer, approved, r);
+        if (view) vm_deallocate(mach_task_self(), view, size);
+        free(before);
+    }
     sys_icache_invalidate(at, sizeof jump);
-    bool done = !memcmp(at, &jump, sizeof jump);
-    if (!done) note("dyld cannot be changed");
-    return done;
+    return !memcmp(at, &jump, sizeof jump);
 }
-static bool reach_dyld(void) {
+// Returns what is wrong, or nil.
+static NSString *reach_dyld(void) {
+    static uint32_t *map, *control;  // they look different once they are changed
+    if (map && control) return redirect(map, my_mmap) && redirect(control, my_fcntl) ? nil : NOT_CHANGED;
     struct task_dyld_info info;
     mach_msg_type_number_t n = TASK_DYLD_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&info, &n)) return false;
+    kern_return_t r = task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&info, &n);
+    if (r) { note("no information about dyld (%d)", r); return NOT_FOUND; }
     const struct mach_header_64 *h = (void *)((struct dyld_all_image_infos *)info.all_image_info_addr)->dyldImageLoadAddress;
     const struct load_command *c = (void *)(h + 1);
-    uint32_t *text = NULL, *map = NULL, *control = NULL;
+    uint32_t *text = NULL;
     size_t words = 0;
     for (uint32_t i = 0; i < h->ncmds; i++, c = (void *)((char *)c + c->cmdsize)) {
         const struct segment_command_64 *s = (void *)c;
@@ -140,8 +168,8 @@ static bool reach_dyld(void) {
         if (text[i] == (0xD2800010 | 197 << 5) && !map) map = text + i;
         if (text[i] == (0xD2800010 | 92 << 5) && !control) control = text + i;
     }
-    if (!map || !control) { note("dyld looks different on this iOS version"); return false; }
-    return redirect(map, my_mmap) && redirect(control, my_fcntl);
+    if (!map || !control) { note("dyld looks different: %zu words, mmap %p, fcntl %p", words, map, control); return NOT_FOUND; }
+    return redirect(map, my_mmap) && redirect(control, my_fcntl) ? nil : NOT_CHANGED;
 }
 
 // The folder everything is loaded from: this app's own files and links to Valve's.
@@ -160,11 +188,20 @@ static bool gather(void) {
     }
     return true;
 }
+// iPhone15,4, iOS 27.3.1 (24C101)
+NSString *shell_device(void) {
+    char model[64] = "", build[64] = "";
+    size_t m = sizeof model, b = sizeof build;
+    sysctlbyname("hw.machine", model, &m, NULL, 0);
+    sysctlbyname("kern.osversion", build, &b, NULL, 0);
+    return [NSString stringWithFormat:@"%s, iOS %@ (%s)", model, UIDevice.currentDevice.systemVersion, build];
+}
 void shell_notes(void) {
     notes = fopen([NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"shell.log"].fileSystemRepresentation, "w");
     uint32_t flags = 0;
     csops(getpid(), 0, &flags, sizeof flags);
-    note("code flags %x", flags);
+    NSDictionary *app = NSBundle.mainBundle.infoDictionary;
+    note("DroidDeck %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
 }
 bool shell_unlocked(void) { return has_debugger(); }
 // With the debugger attached: starts Steam in the window. Returns what is wrong, or nil.
@@ -174,7 +211,8 @@ NSString *shell_start(UIWindow *window, NSString *valve) {
         "send_command('M'+x0.toString(16)+','+n+':'+send_command('m'+f.toString(16)+','+n))}";
     ask((void *)addition, strlen(addition), NULL, SCRIPT);
     if (!gather()) return @"A part of the app is missing. Install it again.";
-    if (!reach_dyld()) return @"This iOS version needs a newer version of the app.";
+    NSString *problem = reach_dyld();
+    if (problem) return problem;
     NSString *app = [run_folder stringByAppendingPathComponent:@"app.dylib"];
     shell_view(app.fileSystemRepresentation, NULL, NULL);
     void *h = dlopen(app.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);

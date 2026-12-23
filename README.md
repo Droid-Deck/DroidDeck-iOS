@@ -13,13 +13,17 @@ GPU. Both 64-bit and 32-bit games work. Nothing of Valve's is in this repository
 
 ## Installing
 
-You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, about 2 GB of free space, and a free Apple ID.
+You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, about 2 GB of free space, and a free Apple ID. It is developed on an
+iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here yet.
 
 1. Get `DroidDeck.ipa` from the [releases](https://github.com/Droid-Deck/DroidDeck-iOS/releases) and install it with a sideloading tool such as
    [iloader](https://github.com/nab138/iloader) or SideStore. With a free Apple ID it has to be renewed every 7 days.
 2. Install [StikDebug](https://github.com/StikDebug/StikDebug) and set it up as it explains. iOS lets an app run code it downloaded only when a debugger has
    approved that code. StikDebug does this on the phone, in the first seconds of every start.
-3. Open DroidDeck. It downloads what it needs, asks StikDebug to unlock it, and Steam starts.
+3. Open DroidDeck. It downloads what it needs, asks StikDebug to unlock it, and Steam starts. Start it from its own icon, not from StikDebug's list,
+   and choose no script for it there: the app brings its own.
+
+If it can't start, it says why. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
 
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees either
 as a Steam Deck's controls. In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
@@ -87,6 +91,7 @@ bash dev.sh clean      # back to what the app came with
 | `tools/install` | signs an IPA and installs it, for `dev.sh install` |
 | `tools/soak.sh <times> [app ids]` | plays and quits games that many times, with memory use and crashes. Take Steam offline first (`tools/offline.js`) |
 | `tools/touch.py <steps>` | touches the on-screen controls and takes screenshots, but only while the app is in front |
+| `tools/stikdebug.py <app id> <script>` | starts the app with one of StikDebug's scripts, or `app/unlock.js`, on the iPhone's own debugserver |
 | `tools/win.sh <seconds> <program>` | runs one Windows program without Steam |
 | `tools/cdp.py <page> <file>` | runs JavaScript in one of Steam's pages |
 | `tools/slog.sh`, `tools/crash.sh` | Steam's logs, newest crash report |
