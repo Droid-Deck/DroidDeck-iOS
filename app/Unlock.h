@@ -6,5 +6,7 @@ bool unlock_paired(void);
 void unlock_forget(void);
 // said comes on the main thread, with an UNLOCK_ number or -1 while the developer image is being downloaded
 void unlock_ask(void (^said)(int outcome));
+// Whether the VPN is on that leads to this iPhone's debug service
+void unlock_reachable(void (^said)(bool yes));
 // Announces the app as a computer that this iPhone can pair with: ready once that is so, and done after pairing (nil) or when it can't be done.
 void pair_begin(void (^ready)(void), void (^done)(NSString *problem));

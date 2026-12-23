@@ -385,7 +385,6 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
 
 // Main thread.
 void controls_start(UIWindow *over) {
-    [SAVED registerDefaults:@{@"controlsInGames": @YES, @"controlsInSteam": @NO, @"controlsSize": @1, @"controlsAlpha": @.6, @"controlsTap": @YES, @"controlsRumble": @YES}];
     tap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     window = over.windowScene ? [[ControlsWindow alloc] initWithWindowScene:over.windowScene] : [[ControlsWindow alloc] initWithFrame:over.bounds];
     window.windowLevel = UIWindowLevelNormal + 2;

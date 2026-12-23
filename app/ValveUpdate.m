@@ -234,6 +234,7 @@ static void set_base(void) {
     [[NSURL fileURLWithPath:base isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
 }
 bool valve_here(void) { set_base(); return choose(); }
+void valve_forget(void) { set_base(); [FM removeItemAtPath:base error:nil]; base = nil; }
 bool valve_download(Tell tell) { set_base(); return update(tell); }
 // The folder with Valve's packages to start from, with the shared ones put into Steam's folder; nil if that failed. Later it looks for an update.
 NSString *valve_use(NSString *steam) {

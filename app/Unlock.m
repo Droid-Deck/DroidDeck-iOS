@@ -1,6 +1,7 @@
 // Pairs the app with the iPhone it runs on, starts the helper that unlocks the app, and hears from it how it went.
 #import "Unlock.h"
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <poll.h>
 
@@ -94,16 +95,33 @@ static void hear(int s, void (^said)(int)) {
     if (f) fclose(f);
     dispatch_async(dispatch_get_main_queue(), ^{ said(outcome); });
 }
+// What the VPN app's loopback profile calls this iPhone. For development, Documents/dev/unlock.txt names another place, such as a computer that passes it on.
+static NSArray<NSString *> *place(void) {
+    NSString *own = [NSString stringWithContentsOfFile:[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"dev/unlock.txt"]
+                                              encoding:NSUTF8StringEncoding error:nil];
+    NSArray *part = [[own stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsSeparatedByString:@" "];
+    return part.count == 2 ? part : @[@"10.7.0.1", @"49152"];
+}
+void unlock_reachable(void (^said)(bool)) {
+    NSArray<NSString *> *part = place();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET, .sin_port = htons(part[1].intValue), .sin_addr = {inet_addr(part[0].UTF8String)}};
+        int s = socket(AF_INET, SOCK_STREAM, 0), bad = 1;
+        socklen_t n = sizeof bad;
+        fcntl(s, F_SETFL, O_NONBLOCK);
+        connect(s, (void *)&a, sizeof a);
+        if (poll(&(struct pollfd){s, POLLOUT}, 1, 1500) > 0) getsockopt(s, SOL_SOCKET, SO_ERROR, &bad, &n);
+        close(s);
+        dispatch_async(dispatch_get_main_queue(), ^{ said(!bad); });
+    });
+}
 void unlock_ask(void (^said)(int)) {
-    // What the VPN app's loopback profile calls this iPhone. For development, Documents/dev/unlock.txt names another place, such as a computer that passes it on.
-    NSString *place = [NSString stringWithContentsOfFile:[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"dev/unlock.txt"]
-                                                encoding:NSUTF8StringEncoding error:nil] ?: @"10.7.0.1 49152";
-    NSArray *part = [[place stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsSeparatedByString:@" "];
+    NSArray<NSString *> *part = place();
     struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET, .sin_addr = {htonl(INADDR_LOOPBACK)}};
     socklen_t n = sizeof a;
     int s = socket(AF_INET, SOCK_STREAM, 0);
     NSData *pairing = [NSData dataWithContentsOfFile:pairing_file()];
-    if (part.count != 2 || !pairing || bind(s, (void *)&a, n) || listen(s, 1) || getsockname(s, (void *)&a, &n)) { close(s); said(UNLOCK_NOT_PAIRED); return; }
+    if (!pairing || bind(s, (void *)&a, n) || listen(s, 1) || getsockname(s, (void *)&a, &n)) { close(s); said(UNLOCK_NOT_PAIRED); return; }
     NSExtensionItem *item = [NSExtensionItem new];
     item.userInfo = @{@"answer": @(ntohs(a.sin_port)), @"address": part[0], @"port": @([part[1] intValue]), @"pairing": pairing, @"pid": @(getpid())};
     NSError *e = nil;

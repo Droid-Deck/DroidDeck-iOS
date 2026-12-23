@@ -1,10 +1,11 @@
-// The app's first screen. It gets Steam from Valve, unpacks Wine, unlocks the app, and starts Steam. On iOS 27 the app's own helper unlocks it (Unlock.m),
-// for which the iPhone is paired with the app once and a VPN app leads back to the iPhone itself; StikDebug does it otherwise.
-// After the first time this screen only passes by: the app is unlocked at once, and Steam starts when that is done.
+// The app's own screens. Until all is set up they lead through it, one thing at a time: Steam from Valve, then what unlocks the app. On iOS 27 that is
+// the app's own helper (Unlock.m), for which the iPhone is paired with the app once and a VPN app leads back to the iPhone itself; StikDebug does it
+// otherwise. After that there is one screen, with the options and the button that unlocks the app and starts Steam.
 #import "Unlock.h"
 
 typedef void (^Tell)(double part);
 extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_install(void);
+extern void valve_forget(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
 extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_debugger(void);
 extern const char *shell_last_note(void);
@@ -15,8 +16,6 @@ static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug
 static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2FDroid-Deck%2FDroidDeck-iOS%2Fmain%2Fapp%2Floopback.yaml&name=DroidDeck.yaml";
 static void open_page(NSString *url) { [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil]; }
 static bool can_open(NSString *url) { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:url]]; }
-static UIColor *blue(void) { return [UIColor colorWithRed:.102 green:.624 blue:1 alpha:1]; }
-static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 
 // The screen Steam is shown on
 @interface Screen : UIViewController
@@ -27,231 +26,435 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 @end
 
-// One line of what is needed: a mark, a name, what it is or how far it is
-@interface Step : UIView
-@property(nonatomic) UIImageView *mark;
-@property(nonatomic) UILabel *name, *detail;
-@property(nonatomic) UIProgressView *bar;
-@end
-@implementation Step
-- (instancetype)initWithName:(NSString *)name {
-    self = [super initWithFrame:CGRectZero];
-    self.backgroundColor = white(.06);
-    self.layer.cornerRadius = 14;
-    self.mark = [UIImageView new]; self.mark.contentMode = UIViewContentModeScaleAspectFit;
-    self.name = [UILabel new]; self.name.text = name; self.name.textColor = UIColor.whiteColor; self.name.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    self.detail = [UILabel new]; self.detail.textColor = white(.65); self.detail.font = [UIFont systemFontOfSize:13]; self.detail.numberOfLines = 0;
-    self.bar = [UIProgressView new]; self.bar.progressTintColor = blue(); self.bar.trackTintColor = white(.12); self.bar.hidden = YES;
-    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[self.name, self.detail, self.bar]];
-    text.axis = UILayoutConstraintAxisVertical; text.spacing = 3; [text setCustomSpacing:7 afterView:self.detail];
-    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[self.mark, text]];
-    all.spacing = 12; all.alignment = UIStackViewAlignmentCenter; all.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:all];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.mark.widthAnchor constraintEqualToConstant:24], [self.mark.heightAnchor constraintEqualToConstant:24],
-        [all.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14], [all.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
-        [all.topAnchor constraintEqualToAnchor:self.topAnchor constant:11], [all.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-11]]];
-    return self;
-}
-- (void)show:(NSString *)detail done:(bool)done {
-    self.detail.text = detail;
-    self.mark.image = [UIImage systemImageNamed:done ? @"checkmark.circle.fill" : @"circle"];
-    self.mark.tintColor = done ? blue() : white(.35);
-}
-@end
+// What the screens are made of
 
-@interface Setup : UIViewController
-@property(nonatomic) Step *steam, *unlock;
-@property(nonatomic) UIButton *main, *profile, *other, *share;
-@property(nonatomic) UILabel *problem;
-@property(nonatomic) NSTimer *watch;
-@property(nonatomic) UIStackView *left, *right, *all;
-@property(nonatomic) NSArray<NSLayoutConstraint *> *beside;
-@property(nonatomic) bool busy, started, asking, noVPN, passing;
-@end
-@implementation Setup
-// Upright while there is something to do here, like the apps it leads to. When it only passes by it lies down already, as Steam does.
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return self.passing ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait; }
-- (instancetype)init {
-    if ((self = [super init])) self.passing = valve_here() && windows_here() && [SAVED boolForKey:@"unlockedBefore"] && ([self own] ? unlock_paired() : [self stikdebug]);
-    return self;
-}
-- (void)viewWillLayoutSubviews {
-    [super viewWillLayoutSubviews];
-    bool upright = self.view.bounds.size.height > self.view.bounds.size.width;
-    if (upright == (self.all.axis == UILayoutConstraintAxisVertical)) return;
-    [NSLayoutConstraint deactivateConstraints:self.beside];
-    self.all.axis = upright ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
-    self.all.alignment = upright ? UIStackViewAlignmentFill : UIStackViewAlignmentCenter;
-    if (upright) [self.right insertArrangedSubview:self.main atIndex:[self.right.arrangedSubviews indexOfObject:self.problem] + 1];
-    else { [self.left addArrangedSubview:self.main]; [NSLayoutConstraint activateConstraints:self.beside]; }
-}
-- (BOOL)prefersStatusBarHidden { return YES; }
-- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
-- (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
+static UIColor *rgb(int c) { return [UIColor colorWithRed:(c >> 16) / 255. green:(c >> 8 & 255) / 255. blue:(c & 255) / 255. alpha:1]; }
+#define BACK rgb(0x0E141B)
+#define CARD rgb(0x1B232D)
+#define BLUE rgb(0x1A9FFF)
+#define GOOD rgb(0x4CD37F)
+#define AMBER rgb(0xFFB84D)
+#define SOFT rgb(0x9AA3AF)
 
-- (UIButton *)button:(SEL)action {
-    UIButtonConfiguration *c = UIButtonConfiguration.filledButtonConfiguration;
-    c.cornerStyle = UIButtonConfigurationCornerStyleLarge; c.buttonSize = UIButtonConfigurationSizeLarge;
-    c.baseBackgroundColor = blue(); c.baseForegroundColor = UIColor.whiteColor;
-    UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
-    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    b.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;  // for the colours it has while it is off
+static UILabel *text(NSString *what, CGFloat size, UIFontWeight weight, UIColor *color) {
+    UILabel *l = [UILabel new];
+    l.text = what; l.textColor = color; l.font = [UIFont systemFontOfSize:size weight:weight]; l.numberOfLines = 0;
+    return l;
+}
+static UIStackView *stack(UILayoutConstraintAxis axis, CGFloat space, NSArray<UIView *> *views) {
+    UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:views];
+    s.axis = axis; s.spacing = space;
+    if (axis == UILayoutConstraintAxisHorizontal) s.alignment = UIStackViewAlignmentCenter;
+    return s;
+}
+static UIImageView *symbol(NSString *name, CGFloat size, UIColor *color) {
+    UIImageView *v = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:name withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:size weight:UIImageSymbolWeightMedium]]];
+    v.tintColor = color; v.contentMode = UIViewContentModeCenter;
+    [v setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [v setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    return v;
+}
+static UIView *sized(UIView *v, CGFloat w, CGFloat h) {
+    [v.widthAnchor constraintEqualToConstant:w].active = YES;
+    if (h) [v.heightAnchor constraintEqualToConstant:h].active = YES;
+    return v;
+}
+static UIView *logo(CGFloat size) {
+    UIImageView *v = [[UIImageView alloc] initWithImage:[UIImage imageWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"logo" ofType:@"png"]]];
+    v.contentMode = UIViewContentModeScaleAspectFit;
+    return sized(v, size, size);
+}
+// Rows on one surface, with a line between them
+static UIView *card(NSArray<UIView *> *rows) {
+    UIStackView *s = stack(UILayoutConstraintAxisVertical, 0, @[]);
+    s.backgroundColor = CARD; s.layer.cornerRadius = 16; s.clipsToBounds = YES;
+    for (UIView *row in rows) {
+        if (row != rows.firstObject) {
+            UIView *line = [UIView new], *inset = [UIView new];
+            line.backgroundColor = [UIColor colorWithWhite:1 alpha:.07]; line.translatesAutoresizingMaskIntoConstraints = NO;
+            [inset addSubview:line];
+            [NSLayoutConstraint activateConstraints:@[[inset.heightAnchor constraintEqualToConstant:1], [line.heightAnchor constraintEqualToAnchor:inset.heightAnchor],
+                [line.leadingAnchor constraintEqualToAnchor:inset.leadingAnchor constant:16], [line.trailingAnchor constraintEqualToAnchor:inset.trailingAnchor]]];
+            [s addArrangedSubview:inset];
+        }
+        [s addArrangedSubview:row];
+    }
+    return s;
+}
+static UIStackView *row(UIView *before, NSString *title, NSString *detail, UIView *after) {
+    UIStackView *words = stack(UILayoutConstraintAxisVertical, 2, @[text(title, 16, UIFontWeightRegular, UIColor.whiteColor)]);
+    if (detail) [words addArrangedSubview:text(detail, 13, UIFontWeightRegular, SOFT)];
+    UIStackView *s = stack(UILayoutConstraintAxisHorizontal, 14, @[words]);
+    if (before) [s insertArrangedSubview:before atIndex:0];
+    if (after) {
+        [after setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [after setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [s addArrangedSubview:after];
+    }
+    s.layoutMarginsRelativeArrangement = YES; s.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(11, 16, 11, 16);
+    [s.heightAnchor constraintGreaterThanOrEqualToConstant:52].active = YES;
+    return s;
+}
+static UIView *step(int number, NSString *title, NSString *detail, bool done) {
+    return row(sized(symbol(done ? @"checkmark.circle.fill" : [NSString stringWithFormat:@"%d.circle.fill", number], 22, done ? GOOD : BLUE), 26, 0), title, detail, nil);
+}
+static UISwitch *toggle(NSString *key) {
+    UISwitch *s = [UISwitch new];
+    s.on = [SAVED boolForKey:key]; s.onTintColor = BLUE;
+    __weak UISwitch *me = s;
+    [s addAction:[UIAction actionWithHandler:^(UIAction *a) { [SAVED setBool:me.on forKey:key]; }] forControlEvents:UIControlEventValueChanged];
+    return s;
+}
+static UIButton *menu(NSArray<UIMenuElement *> *children) {
+    UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
+    look.baseForegroundColor = SOFT; look.contentInsets = NSDirectionalEdgeInsetsMake(6, 0, 6, 0);
+    UIButton *b = [UIButton buttonWithConfiguration:look primaryAction:nil];
+    b.menu = [UIMenu menuWithTitle:@"" children:children];
+    b.showsMenuAsPrimaryAction = YES; b.changesSelectionAsPrimaryAction = YES;
     return b;
 }
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithRed:.055 green:.078 blue:.106 alpha:1];
-    UIImageView *logo = [[UIImageView alloc] initWithImage:[UIImage imageWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"logo" ofType:@"png"]]];
-    logo.contentMode = UIViewContentModeScaleAspectFit;
-    UILabel *name = [UILabel new]; name.text = @"DroidDeck"; name.textColor = UIColor.whiteColor; name.font = [UIFont systemFontOfSize:30 weight:UIFontWeightBold];
-    UILabel *what = [UILabel new]; what.text = @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."; what.numberOfLines = 0;
-    what.textColor = white(.65); what.font = [UIFont systemFontOfSize:14];
-    self.main = [self button:@selector(next)];
-    UIStackView *left = self.left = [[UIStackView alloc] initWithArrangedSubviews:@[logo, name, what, self.main]];
-    left.axis = UILayoutConstraintAxisVertical; left.spacing = 8; left.alignment = UIStackViewAlignmentLeading;
-    [left setCustomSpacing:18 afterView:what];
-
-    self.steam = [[Step alloc] initWithName:@"Steam"];
-    self.unlock = [[Step alloc] initWithName:@"Unlock"];
-    self.problem = [UILabel new]; self.problem.numberOfLines = 0; self.problem.font = [UIFont systemFontOfSize:13]; self.problem.textColor = [UIColor colorWithRed:1 green:.62 blue:.45 alpha:1];
-    UIButtonConfiguration *plain = UIButtonConfiguration.grayButtonConfiguration;
-    plain.title = @"Share the log"; plain.image = [UIImage systemImageNamed:@"square.and.arrow.up"]; plain.imagePadding = 6; plain.buttonSize = UIButtonConfigurationSizeSmall;
-    self.share = [UIButton buttonWithConfiguration:plain primaryAction:nil];
-    [self.share addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
-    self.share.overrideUserInterfaceStyle = UIUserInterfaceStyleDark; self.share.hidden = YES;
-    self.share.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    self.other = [UIButton buttonWithConfiguration:UIButtonConfiguration.plainButtonConfiguration primaryAction:nil];
-    [self.other addTarget:self action:@selector(change) forControlEvents:UIControlEventTouchUpInside];
-    self.other.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    self.profile = [UIButton buttonWithConfiguration:UIButtonConfiguration.plainButtonConfiguration primaryAction:nil];
-    [self.profile setTitle:@"Add the DroidDeck profile again" forState:UIControlStateNormal];
-    [self.profile addTarget:self action:@selector(addProfile) forControlEvents:UIControlEventTouchUpInside];
-    self.profile.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    UIStackView *right = self.right = [[UIStackView alloc] initWithArrangedSubviews:@[self.steam, self.unlock, self.problem, self.share, self.profile, self.other]];
-    right.axis = UILayoutConstraintAxisVertical; right.spacing = 10;
-
-    UIStackView *all = self.all = [[UIStackView alloc] initWithArrangedSubviews:@[left, right]];
-    all.spacing = 36; all.alignment = UIStackViewAlignmentCenter; all.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:all];
-    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    NSLayoutConstraint *wide = [all.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-32];
-    wide.priority = UILayoutPriorityRequired - 1;
-    self.beside = @[[left.widthAnchor constraintEqualToAnchor:all.widthAnchor multiplier:.38], [self.main.widthAnchor constraintEqualToAnchor:left.widthAnchor]];
-    [NSLayoutConstraint activateConstraints:self.beside];
-    [NSLayoutConstraint activateConstraints:@[
-        [logo.widthAnchor constraintEqualToConstant:64], [logo.heightAnchor constraintEqualToConstant:64],
-        [all.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor], [all.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-        [all.widthAnchor constraintLessThanOrEqualToConstant:860], wide]];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(again) name:UIApplicationDidBecomeActiveNotification object:nil];
-    [self wait];
-    [self refresh];
-    if (valve_here() && !windows_here()) [self download];  // a new version of the app
-    else if (!shell_unlocked() && valve_here() && [SAVED boolForKey:@"unlockedBefore"] && ([self own] ? unlock_paired() : [self stikdebug])) [self ask];
+static UIButton *pick(NSString *key, NSArray<NSString *> *names, NSArray<NSNumber *> *values) {
+    NSMutableArray *all = [NSMutableArray new];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        UIAction *a = [UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *x) { [SAVED setFloat:values[i].floatValue forKey:key]; }];
+        a.state = fabsf([SAVED floatForKey:key] - values[i].floatValue) < .01 ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [all addObject:a];
+    }
+    return menu(all);
 }
-- (void)wait {
-    self.watch = [NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(NSTimer *t) { if (shell_unlocked() && valve_here() && windows_here()) [self start]; }];
-}
+
+typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
+
+@interface Setup : UIViewController
+@property(nonatomic) UIScrollView *scroll;
+@property(nonatomic) UIStackView *content, *bottom;
+@property(nonatomic) UIView *splash;
+@property(nonatomic) UILabel *doing, *amount;  // what is being done while Steam starts, and how far the download is
+@property(nonatomic) UIProgressView *bar;
+@property(nonatomic) NSString *problem, *drawn;
+@property(nonatomic) NSTimer *watch;
+@property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
+@property(nonatomic) bool busy, started, starting, asking, broken, looking;
+@end
+@implementation Setup
+// Upright, as the apps it leads to are, and lying down like Steam while Steam starts
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return self.starting ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait; }
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return self.starting; }
+
 - (bool)stikdebug { return can_open(@"stikdebug://"); }
 // Whether the app unlocks itself: what the player chose, or else what is set up already
 - (bool)own {
     NSNumber *chosen = [SAVED objectForKey:@"unlockItself"];
     return unlock_possible() && (chosen ? chosen.boolValue : unlock_paired() || ![self stikdebug]);
 }
-- (void)change {
-    [SAVED setBool:![self own] forKey:@"unlockItself"];
-    self.problem.text = nil; self.noVPN = false;
+- (void)useOwn:(bool)own {
+    [SAVED setBool:own forKey:@"unlockItself"];
+    self.problem = nil;
     [self refresh];
 }
-- (void)title:(NSString *)title of:(UIButton *)b { UIButtonConfiguration *c = b.configuration; c.title = title; b.configuration = c; b.hidden = !title; }
+- (Page)page {
+    if (!valve_here() || !windows_here()) return STEAM;
+    if (![self own]) return [self stikdebug] ? HOME : STIKDEBUG;
+    if (!unlock_paired()) return PAIR;
+    return [SAVED boolForKey:@"setUp"] && (self.vpn == 1 || can_open(@"clashmi://")) ? HOME : VPN;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        self.vpn = -1;
+        self.starting = [SAVED boolForKey:@"startAtOnce"] && [self page] == HOME;
+    }
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = BACK;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.scroll = [UIScrollView new];
+    self.content = stack(UILayoutConstraintAxisVertical, 12, @[]);
+    self.bottom = stack(UILayoutConstraintAxisVertical, 4, @[]);
+    self.doing = text(@"Starting Steam", 15, UIFontWeightRegular, SOFT);
+    UIActivityIndicatorView *turning = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    [turning startAnimating];
+    UIStackView *splash = stack(UILayoutConstraintAxisVertical, 22, @[logo(88), stack(UILayoutConstraintAxisHorizontal, 10, @[turning, self.doing])]);
+    splash.alignment = UIStackViewAlignmentCenter;
+    self.splash = splash;
+    [self.scroll addSubview:self.content];
+    for (UIView *v in @[self.scroll, self.bottom, splash]) [self.view addSubview:v];
+    for (UIView *v in @[self.scroll, self.content, self.bottom, splash]) v.translatesAutoresizingMaskIntoConstraints = NO;
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide, *in = self.scroll.contentLayoutGuide;
+    NSLayoutConstraint *wide = [self.bottom.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-40];
+    wide.priority = UILayoutPriorityRequired - 1;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scroll.topAnchor constraintEqualToAnchor:safe.topAnchor], [self.scroll.bottomAnchor constraintEqualToAnchor:self.bottom.topAnchor constant:-10],
+        [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor], [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.content.topAnchor constraintEqualToAnchor:in.topAnchor constant:16], [self.content.bottomAnchor constraintEqualToAnchor:in.bottomAnchor constant:-16],
+        [in.widthAnchor constraintEqualToAnchor:self.scroll.widthAnchor],
+        [self.content.centerXAnchor constraintEqualToAnchor:in.centerXAnchor], [self.content.widthAnchor constraintEqualToAnchor:self.bottom.widthAnchor],
+        [self.bottom.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor], [self.bottom.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8],
+        [self.bottom.widthAnchor constraintLessThanOrEqualToConstant:520], wide,
+        [splash.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor], [splash.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor]]];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(again) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [self wait];
+    [self refresh];
+    if (valve_here() && !windows_here()) [self download];  // a new version of the app
+    else if (self.starting && !shell_unlocked()) [self ask];
+}
+// Steam starts as soon as something has unlocked the app, which on a development phone can be the computer.
+- (void)wait {
+    __block int turn = 0;
+    self.watch = [NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(NSTimer *t) {
+        if (shell_unlocked() && valve_here() && windows_here()) [self start];
+        else if (++turn % 8 == 0) [self look];
+    }];
+}
+// Whether the VPN is on, as long as that matters here
+- (void)look {
+    if (self.looking || self.starting || self.vpn == 1 || ![self own] || !unlock_paired() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    self.looking = true;
+    unlock_reachable(^(bool yes) {
+        self.looking = false;
+        self.vpn = yes;
+        if (yes) [SAVED setBool:YES forKey:@"setUp"];
+        [self refresh];
+    });
+}
+// Back from another app
+- (void)again {
+    if (self.vpn == 1) self.vpn = -1;
+    [self look];
+    [self refresh];
+    if (self.starting && !self.asking && !self.started) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{  // from StikDebug
+        if (!self.started && !self.asking && self.starting) [self stop:@"StikDebug did not unlock the app. Check that its VPN is on."];
+    });
+}
+
+// Drawing
+
+- (UIButton *)button:(NSString *)title does:(void (^)(void))does {
+    UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
+    look.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]}];
+    look.baseBackgroundColor = BLUE; look.baseForegroundColor = UIColor.whiteColor; look.background.cornerRadius = 16; look.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    UIButton *b = [UIButton buttonWithConfiguration:look primaryAction:nil];
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a) { does(); }] forControlEvents:UIControlEventTouchUpInside];
+    [b.heightAnchor constraintEqualToConstant:54].active = YES;
+    return b;
+}
+- (UIButton *)link:(NSString *)title does:(void (^)(void))does {
+    UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
+    look.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:15]}];
+    look.baseForegroundColor = BLUE;
+    UIButton *b = [UIButton buttonWithConfiguration:look primaryAction:nil];
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a) { does(); }] forControlEvents:UIControlEventTouchUpInside];
+    [b.heightAnchor constraintEqualToConstant:40].active = YES;
+    return b;
+}
+- (void)add:(UIView *)v space:(CGFloat)space {
+    [self.content addArrangedSubview:v];
+    [self.content setCustomSpacing:space afterView:v];
+}
+// The head of a page: how far the player is, a picture, what is to be done and why
+- (void)head:(int)number picture:(NSString *)picture title:(NSString *)title why:(NSString *)why {
+    UIStackView *parts = stack(UILayoutConstraintAxisHorizontal, 6, @[]);
+    int count = [self own] ? 3 : 2;
+    for (int i = 0; i < count; i++) {
+        UIView *part = [UIView new];
+        part.backgroundColor = i <= number ? BLUE : [UIColor colorWithWhite:1 alpha:.12]; part.layer.cornerRadius = 2;
+        [parts addArrangedSubview:sized(part, 34, 4)];
+    }
+    UIView *round = sized([UIView new], 92, 92), *image = symbol(picture, 38, BLUE);
+    round.backgroundColor = [BLUE colorWithAlphaComponent:.14]; round.layer.cornerRadius = 46;
+    image.translatesAutoresizingMaskIntoConstraints = NO;
+    [round addSubview:image];
+    [NSLayoutConstraint activateConstraints:@[[image.centerXAnchor constraintEqualToAnchor:round.centerXAnchor], [image.centerYAnchor constraintEqualToAnchor:round.centerYAnchor]]];
+    UILabel *name = text(title, 28, UIFontWeightBold, UIColor.whiteColor), *reason = text(why, 16, UIFontWeightRegular, SOFT);
+    name.textAlignment = reason.textAlignment = NSTextAlignmentCenter;
+    for (NSArray *a in @[@[parts, @36], @[round, @22]]) {
+        UIStackView *middle = stack(UILayoutConstraintAxisVertical, 0, @[a[0]]);
+        middle.alignment = UIStackViewAlignmentCenter;
+        [self add:middle space:[a[1] doubleValue]];
+    }
+    [self add:name space:10];
+    [self add:reason space:28];
+}
 - (void)refresh {
-    if (self.busy || self.started || self.asking) return;
-    bool steam = valve_here(), here = [self stikdebug];
-    [self.steam show:steam ? @"Ready" : @"Valve's own client, downloaded from Valve (330 MB)" done:steam];
-    self.other.hidden = !steam || !unlock_possible();
-    self.profile.hidden = !steam || ![self own] || !unlock_paired() || !self.noVPN || !can_open(@"clashmi://") || ![SAVED boolForKey:@"vpnProfile"];
-    [self.other setTitle:[self own] ? @"Use StikDebug instead" : @"Unlock without StikDebug" forState:UIControlStateNormal];
-    if ([self own]) {
-        bool paired = unlock_paired(), vpn = can_open(@"clashmi://");
-        [self.unlock show:!paired ? @"Steam and Wine bring code of their own, which iOS allows once DroidDeck may unlock itself. Pair it once: in Settings, open Privacy & Security, then Developer "
-                                     "Mode, and tap Pair with DroidDeck."
-                         : self.noVPN ? vpn ? @"Turn on the VPN in Clash Mi with the DroidDeck profile, then come back. It leads from this iPhone to itself."
-                                            : @"One more app is needed: Clash Mi, a free VPN app. With the DroidDeck profile it leads from this iPhone to itself."
-                         : @"DroidDeck unlocks itself at every start. The VPN in Clash Mi has to be on for that." done:false];
-        [self title:!steam ? @"Download" : !paired ? @"Open Settings" : !self.noVPN ? @"Unlock and play" : !vpn ? @"Get Clash Mi"
-                   : [SAVED boolForKey:@"vpnProfile"] ? @"Open Clash Mi" : @"Add the profile" of:self.main];
+    if (!self.isViewLoaded || self.started) return;
+    self.splash.hidden = !self.starting;
+    self.scroll.hidden = self.bottom.hidden = self.starting;
+    Page page = [self page];
+    bool vpnApp = can_open(@"clashmi://"), profile = [SAVED boolForKey:@"vpnProfile"];
+    // Drawn anew only when something is different, so that an open menu stays
+    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.problem];
+    if ([now isEqual:self.drawn]) return;
+    self.drawn = now;
+    for (UIStackView *s in @[self.content, self.bottom]) for (UIView *v in s.arrangedSubviews) [v removeFromSuperview];
+    if (page == STEAM) [self drawSteam];
+    else if (page == PAIR) [self drawPair];
+    else if (page == VPN) [self drawVPN:vpnApp profile:profile];
+    else if (page == STIKDEBUG) [self drawStikDebug];
+    else [self drawHome];
+    if (self.problem) {
+        UIView *said = card(@[row(symbol(@"exclamationmark.triangle.fill", 18, AMBER), self.problem, nil, nil)]);
+        if (page == HOME) [self.content insertArrangedSubview:said atIndex:1];
+        else [self.content addArrangedSubview:said];
+    }
+}
+- (void)drawSteam {
+    bool update = valve_here();
+    [self head:0 picture:@"arrow.down.to.line" title:update ? @"One moment" : @"Get Steam"
+           why:update ? @"This version of DroidDeck brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
+    if (self.busy) {
+        self.bar = [UIProgressView new]; self.bar.progressTintColor = BLUE; self.bar.trackTintColor = [UIColor colorWithWhite:1 alpha:.12];
+        self.amount = text(update ? @"Unpacking" : @"Starting the download", 14, UIFontWeightRegular, SOFT);
+        self.amount.textAlignment = NSTextAlignmentCenter;
+        [self add:self.bar space:12];
+        [self add:self.amount space:12];
         return;
     }
-    [self.unlock show:here ? @"Steam and Wine bring code of their own. iOS allows that when StikDebug unlocks this app, at every start."
-                           : @"iOS lets an app run code it downloaded only with the help of StikDebug, a free app. Install it and turn on its loopback VPN, then come back." done:false];
-    [self title:!steam ? @"Download" : here ? @"Unlock and play" : @"Get StikDebug" of:self.main];
+    [self add:card(@[row(symbol(@"checkmark.seal", 20, BLUE), @"Valve's own client", @"Downloaded from Valve, 330 MB, and never changed", nil),
+                     row(symbol(@"gamecontroller", 20, BLUE), @"Your Windows games", @"With the Proton that Steam downloads", nil)]) space:12];
+    [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
 }
-- (void)next {
-    self.problem.text = nil; self.share.hidden = YES;
-    if (!valve_here() || !windows_here()) [self download];
-    else if ([self own]) {
-        if (!unlock_paired()) [self pair];
-        else if (!self.noVPN) [self ask];
-        else if (!can_open(@"clashmi://")) open_page(VPN_PAGE);
-        else if ([SAVED boolForKey:@"vpnProfile"]) open_page(@"clashmi://connect");
-        else [self addProfile];
+- (void)drawPair {
+    [self head:1 picture:@"iphone.gen3.badge.checkmark" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
+    [self add:card(@[step(1, @"Open Settings with the button below", @"Allow the local network if iOS asks", false),
+                     step(2, @"Go to Privacy & Security, then Developer Mode", nil, false),
+                     step(3, @"Tap Pair with DroidDeck", @"Then come back here", false)]) space:12];
+    [self.bottom addArrangedSubview:[self button:@"Open Settings" does:^{ [self pair]; }]];
+    [self.bottom addArrangedSubview:[self link:@"Use StikDebug instead" does:^{ [self useOwn:false]; }]];
+}
+- (void)drawVPN:(bool)app profile:(bool)profile {
+    [self head:2 picture:@"arrow.trianglehead.2.clockwise.rotate.90" title:@"Turn on the VPN" why:@"iOS takes the unlock only from outside the iPhone. A free VPN app leads there and straight back. The rest of your traffic goes its usual way."];
+    [self add:card(@[step(1, @"Install Clash Mi", @"Free, from the App Store", app),
+                     step(2, @"Add the DroidDeck profile", @"In Clash Mi, tap ✓ at the top right to save it", app && profile),
+                     step(3, @"Select DroidDeck.yaml and connect", @"Allow the VPN, then come back here", false)]) space:12];
+    [self.bottom addArrangedSubview:[self button:!app ? @"Get Clash Mi" : !profile ? @"Add the profile" : @"Open Clash Mi" does:^{
+        if (!app) open_page(VPN_PAGE);
+        else if (!profile) [self addProfile];
+        else open_page(@"clashmi://connect");
+    }]];
+    [self.bottom addArrangedSubview:app && profile ? [self link:@"Add the profile again" does:^{ [self addProfile]; }]
+                                                   : [self link:@"Use StikDebug instead" does:^{ [self useOwn:false]; }]];
+}
+- (void)drawStikDebug {
+    [self head:1 picture:@"lock.open" title:@"Install StikDebug" why:@"iOS lets Steam run only if something unlocks DroidDeck. StikDebug, a free app, does it at every start."];
+    [self add:card(@[step(1, @"Install StikDebug", @"Its page explains how", false), step(2, @"Set it up, with its VPN", nil, false), step(3, @"Come back here", nil, false)]) space:12];
+    [self.bottom addArrangedSubview:[self button:@"Get StikDebug" does:^{ open_page(STIKDEBUG_PAGE); }]];
+    if (unlock_possible()) [self.bottom addArrangedSubview:[self link:@"Set up without StikDebug" does:^{ [self useOwn:true]; }]];
+}
+- (UIView *)title:(NSString *)title {
+    UIStackView *s = stack(UILayoutConstraintAxisVertical, 0, @[text(title, 14, UIFontWeightSemibold, SOFT)]);
+    s.layoutMarginsRelativeArrangement = YES; s.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(12, 16, 0, 16);
+    return s;
+}
+- (void)drawHome {
+    bool own = [self own], off = own && self.vpn == 0;
+    NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+    [self add:stack(UILayoutConstraintAxisHorizontal, 14, @[logo(52), stack(UILayoutConstraintAxisVertical, 1, @[text(@"DroidDeck", 26, UIFontWeightBold, UIColor.whiteColor),
+        text([@"Version " stringByAppendingString:version], 13, UIFontWeightRegular, SOFT)])]) space:20];
+
+    UIView *state = !own ? row(symbol(@"lock.open", 20, BLUE), @"StikDebug unlocks the app", @"Its VPN has to be on", nil)
+        : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN is off", @"Steam needs it to start. Turn it on in Clash Mi.", nil)
+        : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
+        : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
+    [self add:card(@[state]) space:12];
+
+    [self add:[self title:@"Start"] space:8];
+    NSMutableArray *start = [NSMutableArray arrayWithObject:row(nil, @"Start Steam when the app opens", nil, toggle(@"startAtOnce"))];
+    if (unlock_possible()) {
+        UIAction *(^way)(NSString *, bool) = ^(NSString *name, bool yes) {
+            UIAction *a = [UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *x) { [self useOwn:yes]; }];
+            a.state = yes == own ? UIMenuElementStateOn : UIMenuElementStateOff;
+            return a;
+        };
+        [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"DroidDeck", true), way(@"StikDebug", false)]))];
     }
-    else if ([self stikdebug]) [self ask];
-    else open_page(STIKDEBUG_PAGE);
+    [self add:card(start) space:12];
+
+    [self add:[self title:@"On-screen controls"] space:8];
+    [self add:card(@[row(nil, @"Size", nil, pick(@"controlsSize", @[@"Small", @"Medium", @"Large"], @[@.85, @1, @1.15])),
+                     row(nil, @"Visibility", nil, pick(@"controlsAlpha", @[@"Faint", @"Medium", @"Strong"], @[@.35, @.6, @.9])),
+                     row(nil, @"Right trackpad instead of stick", nil, toggle(@"controlsTrackpad")), row(nil, @"Back buttons", nil, toggle(@"controlsBack")),
+                     row(nil, @"Vibrate when touched", nil, toggle(@"controlsTap")), row(nil, @"Rumble", nil, toggle(@"controlsRumble"))]) space:12];
+
+    [self add:[self title:@"Help"] space:8];
+    UIButton *share = [self link:@"Share" does:^{ [self shareLog]; }];
+    UIButton *anew = [self link:@"Reset" does:^{}];
+    UIAction *unlocking = [UIAction actionWithTitle:@"Unlocking" image:nil identifier:nil handler:^(UIAction *a) { [self reset:false]; }];
+    UIAction *all = [UIAction actionWithTitle:@"Unlocking, and download Steam again" image:nil identifier:nil handler:^(UIAction *a) { [self reset:true]; }];
+    all.attributes = unlocking.attributes = UIMenuElementAttributesDestructive;
+    anew.menu = [UIMenu menuWithTitle:@"Your login, games and saves stay." children:@[unlocking, all]];
+    anew.showsMenuAsPrimaryAction = YES;
+    [self add:card(@[row(nil, @"Log of the last start", @"Without your login name", share), row(nil, @"Set up again", nil, anew)]) space:12];
+
+    if (self.broken) return;
+    [self.bottom addArrangedSubview:[self button:off ? @"Turn on the VPN" : @"Start Steam" does:^{
+        if (off) open_page(@"clashmi://connect");
+        else { self.problem = nil; [self go:true]; [self ask]; }
+    }]];
+    if (off) [self.bottom addArrangedSubview:[self link:@"Add the profile again" does:^{ [self addProfile]; }]];
+}
+
+// Doing
+
+- (void)go:(bool)starting {
+    self.starting = starting;
+    self.doing.text = @"Starting Steam";
+    [self refresh];
+    [self setNeedsUpdateOfSupportedInterfaceOrientations];
+}
+- (void)stop:(NSString *)problem {
+    self.problem = problem;
+    [self go:false];
+}
+- (void)reset:(bool)steam {
+    unlock_forget();
+    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"startAtOnce"]) [SAVED removeObjectForKey:key];
+    if (steam) valve_forget();
+    self.vpn = -1;
+    self.problem = nil;
+    [self refresh];
 }
 - (void)addProfile { [SAVED setBool:YES forKey:@"vpnProfile"]; open_page(VPN_PROFILE); }
 - (void)pair {
     pair_begin(^{ open_page(@"App-prefs:"); }, ^(NSString *problem) {
-        self.problem.text = problem;
+        self.problem = problem;
         [self refresh];
-        if (!problem && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self ask];
     });
-}
-// Back from another app, such as the one with the VPN
-- (void)again {
-    [self refresh];
-    if ([self own] && self.noVPN && !self.asking && can_open(@"clashmi://")) [self ask];
 }
 // The app's own helper
 - (void)askHelper {
     if (self.asking) return;
     self.asking = true;
-    self.unlock.detail.text = @"Unlocking"; self.problem.text = nil;
     unlock_ask(^(int outcome) {
-        if (outcome < 0) { self.unlock.detail.text = @"Downloading Apple's developer image (20 MB)"; return; }
+        if (outcome < 0) { self.doing.text = @"Downloading Apple's developer image (20 MB)"; return; }
         self.asking = false;
         shell_note("unlock: %d", outcome);
-        self.noVPN = outcome == UNLOCK_NOT_REACHED;
         if (outcome == UNLOCK_DONE) return;
-        self.passing = false;
-        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        if (outcome == UNLOCK_NOT_REACHED) self.vpn = 0;
         if (outcome == UNLOCK_NOT_PAIRED) unlock_forget();
-        self.problem.text = outcome == UNLOCK_NOT_PAIRED ? @"The iPhone does not know DroidDeck any more, as after a change of its passcode. Pair it again."
-            : outcome == UNLOCK_NEEDS_IMAGE ? @"Apple's developer image could not be downloaded. Check the internet connection and try again."
-            : outcome == UNLOCK_FAILED ? [NSString stringWithFormat:@"The app could not unlock itself.\n%s", shell_last_note()] : nil;
-        self.share.hidden = outcome != UNLOCK_FAILED;
-        [self refresh];
+        [self stop:outcome == UNLOCK_NOT_PAIRED ? @"The iPhone does not know DroidDeck any more. Pair it again."
+            : outcome == UNLOCK_NEEDS_IMAGE ? @"Apple's developer image could not be downloaded. Check the internet connection."
+            : outcome == UNLOCK_FAILED ? [NSString stringWithFormat:@"The app could not unlock itself.\n%s", shell_last_note()] : nil];
     });
 }
 - (void)download {
     if (self.busy) return;
     self.busy = true;
-    [self title:valve_here() ? @"Unpacking" : @"Downloading" of:self.main];
-    self.main.userInteractionEnabled = NO; self.main.alpha = .55;
+    self.problem = nil;
+    [self refresh];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
-    Step *s = self.steam;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         bool windows = windows_here() || windows_install();
         bool steam = valve_here() || (windows && valve_download(^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
-            s.bar.hidden = NO;
-            [s.bar setProgress:part animated:YES];
-            s.detail.text = part < .999 ? [NSString stringWithFormat:@"Downloading, %.0f%%", part * 100] : @"Unpacking";
+            [self.bar setProgress:part animated:YES];
+            self.amount.text = part < .999 ? [NSString stringWithFormat:@"Downloading, %.0f%%", part * 100] : @"Unpacking";
         }); }));
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = false;
-            self.main.userInteractionEnabled = YES; self.main.alpha = 1;
-            s.bar.hidden = YES;
-            self.problem.text = !windows ? @"Wine could not be unpacked. There may be too little space on this iPhone."
+            UIApplication.sharedApplication.idleTimerDisabled = NO;
+            self.problem = !windows ? @"Wine could not be unpacked. There may be too little space on this iPhone."
                 : !steam ? @"Steam could not be downloaded. Check the internet connection and try again; what is there already is kept." : nil;
             [self refresh];
         });
@@ -261,32 +464,24 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 - (void)ask {
     if ([self own]) { [self askHelper]; return; }
     NSData *script = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"unlock" ofType:@"js"]];
-    NSString *text = [[[script base64EncodedStringWithOptions:0] stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
-    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"="]];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"stikdebug://enable-jit?bundle-id=%@&pid=%d&script-name=DroidDeck&script-data=%@", NSBundle.mainBundle.bundleIdentifier, getpid(), text]];
-    self.unlock.detail.text = @"Waiting for StikDebug";
+    NSString *code = [[[script base64EncodedStringWithOptions:0] stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    code = [code stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"="]];
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"stikdebug://enable-jit?bundle-id=%@&pid=%d&script-name=DroidDeck&script-data=%@", NSBundle.mainBundle.bundleIdentifier, getpid(), code]];
+    self.doing.text = @"Waiting for StikDebug";
     [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL opened) {
-        if (!opened) self.problem.text = @"StikDebug did not open.";
+        if (!opened) [self stop:@"StikDebug did not open."];
     }];
 }
 - (void)start {
     if (self.started || self.busy) return;
+    if (!self.starting) [self go:true];
     self.started = true;
     [self.watch invalidate];
-    [self.unlock show:@"Unlocked" done:true];
-    [SAVED setBool:YES forKey:@"unlockedBefore"];
     NSString *steam = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Steam"];
     dispatch_async(dispatch_get_main_queue(), ^{  // after this screen has been drawn
-        NSString *valve = valve_use(steam), *problem = valve ? nil : @"Steam's files could not be put in place. There may be too little space.";
-        UIWindow *w = self.view.window;
-        if (valve) {
-            UIViewController *plain = [Screen new];
-            plain.view.backgroundColor = self.view.backgroundColor;
-            w.rootViewController = plain;
-            [plain setNeedsUpdateOfSupportedInterfaceOrientations];
-            [self startSteam:valve in:w tries:20];
-        }
-        else [self failed:problem in:w];
+        NSString *valve = valve_use(steam);
+        if (valve) [self startSteam:valve in:self.view.window tries:20];
+        else [self failed:@"Steam's files could not be put in place. There may be too little space." in:self.view.window];
     });
 }
 // Steam takes its size from the window, so it waits until that lies down.
@@ -295,6 +490,9 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ [self startSteam:valve in:w tries:tries - 1]; });
         return;
     }
+    UIViewController *plain = [Screen new];
+    plain.view.backgroundColor = BACK;
+    w.rootViewController = plain;
     NSString *problem = shell_start(w, valve);
     if (problem) [self failed:problem in:w];
 }
@@ -303,19 +501,17 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
     NSString *detail = [NSString stringWithFormat:@"%s", shell_last_note()];
     shell_note("%s", problem.UTF8String);
     w.rootViewController = self;
-    self.problem.text = [NSString stringWithFormat:@"%@\n\nDroidDeck %@ on %@\n%@", problem, NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], shell_device(), detail];
-    self.share.hidden = NO;
     shell_leave_debugger();
     self.started = false;
-    [self refresh];
-    if (shell_unlocked()) { self.main.hidden = YES; self.unlock.detail.text = @"Close the app and open it again."; return; }
-    [self title:@"Try again" of:self.main];
-    [self wait];
+    self.broken = shell_unlocked();
+    [self stop:[NSString stringWithFormat:@"%@%@\n\nDroidDeck %@ on %@\n%@", problem, self.broken ? @" Close the app and open it again." : @"",
+                NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], shell_device(), detail]];
+    if (!self.broken) [self wait];
 }
 - (void)shareLog {
     NSURL *log = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask][0];
     UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[[log URLByAppendingPathComponent:@"shell.log"]] applicationActivities:nil];
-    a.popoverPresentationController.sourceView = self.share;
+    a.popoverPresentationController.sourceView = self.view;
     [self presentViewController:a animated:YES completion:nil];
 }
 @end
@@ -325,6 +521,7 @@ static UIColor *white(CGFloat a) { return [UIColor colorWithWhite:1 alpha:a]; }
 @end
 @implementation Shell
 - (BOOL)application:(UIApplication *)a didFinishLaunchingWithOptions:(NSDictionary *)o {
+    [SAVED registerDefaults:@{@"controlsInGames": @YES, @"controlsInSteam": @NO, @"controlsSize": @1, @"controlsAlpha": @.6, @"controlsTap": @YES, @"controlsRumble": @YES}];
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [Setup new];
     [self.window makeKeyAndVisible];
