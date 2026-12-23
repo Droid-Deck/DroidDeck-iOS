@@ -19,10 +19,16 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
 1. Get `DroidDeck.ipa` from the [releases](https://github.com/Droid-Deck/DroidDeck-iOS/releases) and install it with a sideloading tool such as
    [iloader](https://github.com/nab138/iloader) or SideStore. With a free Apple ID it has to be renewed every 7 days. Games need the app to have Apple's
    "Increased Memory Limit" right. iloader gives it; without it Steam runs, but the app says that games can't. Inside LiveContainer the app doesn't start.
-2. Install [StikDebug](https://github.com/StikDebug/StikDebug) and set it up as it explains. iOS lets an app run code it downloaded only when a debugger has
-   approved that code. StikDebug does this on the phone, in the first seconds of every start. Other stores' ways to turn on JIT are not known to work.
-3. Open DroidDeck. It downloads what it needs, asks StikDebug to unlock it, and Steam starts. Start it from its own icon, not from StikDebug's list,
-   and choose no script for it there: the app brings its own.
+   If the tool asks what to do with the app's extension, keep it: that is what unlocks the app.
+2. Open DroidDeck. It downloads Steam and then guides you through what unlocks it, because iOS lets an app run code it downloaded only when a debugger has
+   approved that code. From iOS 27 on the app does this itself, at every start:
+   - Pair it with the iPhone once: Settings, Privacy & Security, Developer Mode, "Pair with DroidDeck".
+   - Install [Clash Mi](https://apps.apple.com/app/clash-mi/id6744321968), a free VPN app, and connect it with the profile that DroidDeck gives it. iOS
+     accepts a debugger only from outside the iPhone, and this VPN leads from the iPhone to itself. It has to be on whenever Steam starts.
+3. Tap Start Steam. The same screen has the options, such as starting Steam as soon as the app opens.
+
+   On iOS 26, or if you prefer it, [StikDebug](https://github.com/StikDebug/StikDebug) unlocks the app instead; set it up as it explains. Start DroidDeck from
+   its own icon, not from StikDebug's list, and choose no script for it there: the app brings its own. Other stores' ways to turn on JIT are not known to work.
 
 If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
 Your Steam login name and number are taken out of it.
@@ -39,7 +45,8 @@ iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all 
 
 | Part | File |
 |---|---|
-| First start: downloads, unlocking | `app/Setup.m`, `app/unlock.js` |
+| First start: downloads, unlocking | `app/Setup.m` |
+| Unlocks the app: pairing, and the helper, a process of its own that connects to the iPhone's debug service; the script for StikDebug | `app/Unlock.m`, `unlock/`, `app/unlock.js` |
 | The signed program: has code approved, and makes iOS load libraries that are not signed for the phone | `app/shell.m` |
 | Downloads and updates Steam from Valve | `app/ValveUpdate.m` |
 | Loads Valve's Mac libraries; what differs from iOS is adjusted in memory only | `app/ValveLoad.m` |
@@ -62,8 +69,8 @@ Direct3D goes through DXMT to Metal; OpenGL through [Mesa](https://mesa3d.org) a
 
 ## Building
 
-`build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and elsewhere with LLVM and an iPhoneOS SDK in `src/sdks`. GitHub Actions
-builds it for every push; a tag such as `v0.1.0` makes a release.
+`build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and elsewhere with LLVM and an iPhoneOS SDK in `src/sdks`. It needs Rust with
+the target `aarch64-apple-ios`. GitHub Actions builds it for every push; a tag such as `v0.1.0` makes a release.
 
 `wine/make.sh` builds Wine in Docker, and `wine/pack.py` packs our part of it for the app. The zip goes into a release named after it, where `build.sh`
 gets it from, and `app/windows-pack.json`, which says where it is, into a commit.
@@ -77,7 +84,7 @@ python wine/pack.py
 ## Working on it
 
 With an iPhone on USB, `dev.sh` signs and installs the app, and after that replaces its code without signing it again (about 20 s). It needs Rust, and
-`pip install -r tools/requirements.txt` in `venv`.
+`pip install -r tools/requirements.txt` in `venv`. Put the iPhone's UDID in a file `.phone`: the tools touch no other iPhone that is connected.
 
 ```sh
 bash dev.sh login      # once: sign in with an Apple ID; a free one will do
@@ -103,5 +110,5 @@ bash dev.sh clean      # back to what the app came with
 
 ## License
 
-GPL-3.0, like DroidDeck. The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1),
+GPL-3.0, like DroidDeck. The app's helper is built on [idevice](https://github.com/jkcoxson/idevice) (MIT). The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1),
 GnuTLS (LGPL-2.1) and Mozilla's list of certificate authorities (MPL-2.0) under their own licenses; `wine/make.sh` fetches the source of each. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.
