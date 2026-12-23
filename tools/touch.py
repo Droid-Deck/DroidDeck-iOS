@@ -1,4 +1,4 @@
-"""touch.py <step>...: touches, buttons and screenshots over one connection to the iPhone. Every touch is made only while the app is in front.
+"""touch.py <step>...: touches, buttons and screenshots over one connection to the iPhone. Touches and screenshots are made only while the app is in front.
 
 Places are points of the 430 x 932 screen held upright; names stand for the on-screen controls.
   a b x y l1 r1 l2 r2 steam quick menu view up down left right pad game    tap that control; a:2 holds it for 2 s
@@ -36,7 +36,8 @@ async def main():
             # The app only shows itself lying down, and the home screen and other apps of an iPhone stand up.
             image = await shot()
             if image.width < image.height:
-                sys.exit("the app is not in front; nothing was touched")
+                sys.exit("the app is not in front; nothing was touched or kept")
+            return image
 
         for step in sys.argv[1:]:
             name, _, rest = step.partition(":")
@@ -44,7 +45,7 @@ async def main():
             if name == "wait":
                 await asyncio.sleep(numbers[0])
             elif name == "shot":
-                image = await shot()
+                image = await in_front()
                 image.save(SHOTS / f"{rest}.png")
                 image.resize((image.width // 3, image.height // 3)).save(SHOTS / f"{rest}_s.png")
             elif name == "home":
