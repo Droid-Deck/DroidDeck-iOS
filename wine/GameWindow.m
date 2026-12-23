@@ -2,10 +2,11 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
-#import <GameController/GameController.h>
 #import "IOSDisplayShim.h"
 #import "Winios/Winios.h"
 #import "Winios/WiniosGamepad.h"
+#include <dlfcn.h>
+#include "Pads.h"
 
 @interface GamePicture : UIView
 @end
@@ -17,6 +18,7 @@
 @property(nonatomic) GamePicture *picture;
 @end
 static UIWindow *window;
+static bool running;
 static __weak UIWindow *before;
 
 @implementation GameScreen
@@ -66,22 +68,39 @@ static __weak UIWindow *before;
 - (void)touchesCancelled:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_up]; }
 @end
 
-static int16_t axis(float v) { return (int16_t)lroundf(MIN(MAX(v, -1), 1) * 32767); }
-static void read_pads(void) {
-    NSArray<GCController *> *all = window && !window.hidden ? GCController.controllers : @[];
-    for (int i = 0; i < WINIOS_GAMEPAD_MAX; i++) {
-        GCExtendedGamepad *g = i < (int)all.count ? all[i].extendedGamepad : nil;
-        if (!g) { winios_gamepad_set_state(i, NULL); continue; }
-        struct winios_gamepad s = {.connected = 1};
-        GCControllerButtonInput *b[] = {g.dpad.up, g.dpad.down, g.dpad.left, g.dpad.right, g.buttonMenu, g.buttonOptions, g.leftThumbstickButton, g.rightThumbstickButton,
-                                        g.leftShoulder, g.rightShoulder, g.buttonHome, nil, g.buttonA, g.buttonB, g.buttonX, g.buttonY};
-        for (int k = 0; k < 16; k++) if (b[k].isPressed) s.buttons |= 1 << k;
-        s.left_trigger = (uint8_t)lroundf(g.leftTrigger.value * 255);
-        s.right_trigger = (uint8_t)lroundf(g.rightTrigger.value * 255);
-        s.lx = axis(g.leftThumbstick.xAxis.value); s.ly = axis(g.leftThumbstick.yAxis.value);
-        s.rx = axis(g.rightThumbstick.xAxis.value); s.ry = axis(g.rightThumbstick.yAxis.value);
-        winios_gamepad_set_state(i, &s);
+// The app's controller (app/Controls.m) as an Xbox controller. While Steam is in front of the game, nothing is pressed.
+static void read_pad(void) {
+    static unsigned (*read)(Pad *);
+    if (!read) read = dlsym(RTLD_DEFAULT, "pad_read");
+    Pad p = {0};
+    if (read && !window.hidden) read(&p);
+    static const uint32_t bit[16] = {PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_MENU, PAD_VIEW, PAD_L3, PAD_R3, PAD_L1, PAD_R1, 0, 0, PAD_A, PAD_B, PAD_X, PAD_Y};
+    struct winios_gamepad s = {.connected = 1, .lx = p.lx, .ly = p.ly, .rx = p.rx, .ry = p.ry, .left_trigger = p.lt >> 7, .right_trigger = p.rt >> 7};
+    for (int i = 0; i < 16; i++) if (p.low & bit[i]) s.buttons |= 1 << i;
+    // A finger on the trackpad turns the view as a stick does, by how fast it moves.
+    static int16_t x, y;
+    static bool touched;
+    static float vx, vy;
+    if (p.low & PAD_RIGHT_TOUCH) {
+        if (touched) { vx = vx * .5f + (p.right_x - x) * 6.f; vy = vy * .5f + (p.right_y - y) * 6.f; } else vx = vy = 0;
+        x = p.right_x; y = p.right_y;
+        s.rx = MIN(MAX(vx, -32767), 32767); s.ry = MIN(MAX(vy, -32767), 32767);
+        if (p.low & PAD_RIGHT_CLICK) s.buttons |= 1 << 7;
     }
+    touched = p.low & PAD_RIGHT_TOUCH;
+    winios_gamepad_set_state(0, &s);
+}
+static void game_window_front(bool front);
+static void tell_controls(bool running) {
+    void (*game)(void (*)(bool), bool) = dlsym(RTLD_DEFAULT, "controls_game");
+    if (game) game(running ? game_window_front : NULL, running && !window.hidden);
+}
+// The Steam button puts the game away and shows Steam, and back. The game goes on.
+static void game_window_front(bool front) {
+    window.hidden = !front;
+    if (front) [window makeKeyAndVisible]; else [before makeKeyAndVisible];
+    winios_compositor_set_hidden(!front);
+    tell_controls(true);
 }
 
 // Main thread only.
@@ -94,21 +113,25 @@ void game_window_show(void) {
         window.rootViewController = [GameScreen new];
     }
     for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow && w != window) before = w;
+    running = true;
     [window makeKeyAndVisible];
     [window.rootViewController.view setNeedsLayout];
+    tell_controls(true);
     // One reading per frame, as games ask for it.
     static CADisplayLink *link;
     if (!link) {
-        link = [CADisplayLink displayLinkWithTarget:window.rootViewController selector:@selector(readPads)];
+        link = [CADisplayLink displayLinkWithTarget:window.rootViewController selector:@selector(readPad)];
         [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
 }
 void game_window_hide(void) {
     window.hidden = YES;
-    read_pads();
+    running = false;
+    winios_gamepad_set_state(0, NULL);
+    tell_controls(false);
     winios_compositor_set_hidden(1);
     [before makeKeyAndVisible];
 }
 @implementation GameScreen (Pads)
-- (void)readPads { if (!window.hidden) read_pads(); }
+- (void)readPad { if (running) read_pad(); }
 @end

@@ -87,7 +87,8 @@ const char *madeira_wmt_released_class(uintptr_t at, uint64_t *ago) { return NUL
 
 // The debugger approves one range for all the code that Wine and FEX produce, before the first program. Memory is only used for what is written there.
 // Code runs in these addresses only, not in another view of the same memory, so every program uses them; Madeira's records of the pool stay (changes.py).
-static bool code_pool(size_t size) {
+static bool code_pool(void) {
+    enum { size = 256 << 20 };
     static void *run, *writable;
     void *(*shell_code)(void *, size_t, bool, void **) = dlsym(RTLD_DEFAULT, "shell_code");
     if (!run) run = shell_code ? shell_code(NULL, size, false, &writable) : NULL;
@@ -96,10 +97,13 @@ static bool code_pool(size_t size) {
     char text[32];
     snprintf(text, sizeof text, "%lx", (unsigned long)run); setenv("WINE_IOS_JIT_RX", text, 1);
     snprintf(text, sizeof text, "%lx", (unsigned long)writable); setenv("WINE_IOS_JIT_RW", text, 1);
-    snprintf(text, sizeof text, "%lx", size); setenv("WINE_IOS_JIT_SIZE", text, 1);
-    note("windows: %zu MB for code at %p, written at %p", size >> 20, run, writable);
+    snprintf(text, sizeof text, "%x", size); setenv("WINE_IOS_JIT_SIZE", text, 1);
+    note("windows: %d MB for code at %p, written at %p", size >> 20, run, writable);
     return true;
 }
+
+// Before the debugger leaves (app/App.m)
+__attribute__((visibility("default"))) bool windows_prepare(void (*log)(const char *, ...)) { note = log; return code_pool(); }
 
 // What a game looks up to find Steam. Proton's Wine has these in the registry of every new prefix (wine.inf); ours gets them before its first start.
 static void steam_registry(NSString *prefix) {
@@ -129,7 +133,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     extern bool session_begin(NSString *folder); extern void session_end(void (*signals)(void));  // Session.m
     if (!session_begin(folder)) return false;
     remember();
-    if (!code_pool((size_t)256 << 20)) { restore(); return false; }
+    if (!code_pool()) { restore(); return false; }
     unlink([folder.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"madeira-log.txt"].fileSystemRepresentation);  // one game at a time
     steam = client;
     for (int i = 0; env && env[i]; i++) {  // Steam gives a game all of its own settings and more; the additions are the game's
@@ -143,9 +147,6 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
     if (start_in && *start_in) setenv("MADEIRA_WORKDIR", start_in, 1); else unsetenv("MADEIRA_WORKDIR");
     [NSFileManager.defaultManager createDirectoryAtPath:@(prefix) withIntermediateDirectories:YES attributes:nil error:nil];
-    // Wine raises signals and faults all the time, and with a debugger attached each one takes a round trip to it. Approved code keeps running without it.
-    void (*leave)(void) = dlsym(RTLD_DEFAULT, "shell_leave_debugger");
-    if (leave) leave();
     char *place = strdup(prefix);
     if (!getenv("MADEIRA_SCREEN_W")) { setenv("MADEIRA_SCREEN_W", "1280", 1); setenv("MADEIRA_SCREEN_H", "720", 1); }
     dispatch_async(dispatch_get_main_queue(), ^{ game_window_show(); });

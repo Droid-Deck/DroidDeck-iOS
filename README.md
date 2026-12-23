@@ -1,60 +1,80 @@
 # DroidDeck for iOS
 
-Runs Steam on an iPhone without a jailbreak, as DroidDeck does on Android. Research project, private for now.
+Runs your Steam library on an iPhone, without a jailbreak and without streaming, as [DroidDeck](https://github.com/Droid-Deck/DroidDeck) does on Android.
+An early version: expect rough edges.
 
-Valve's own **Mac client** (arm64) runs inside one iOS app, from the files Valve publishes. They are downloaded from Valve on the
-phone, checked against Valve's hashes, and never changed on disk. Nothing of Valve's is in this repository.
+The app is small. At its first start it downloads **Steam from Valve's servers**, checks it against Valve's hashes, and never changes it. Steam runs in
+its SteamOS mode, and Windows games run through Wine, FEX and DXMT on the iPhone's GPU. Nothing of Valve's is in this repository or in the app.
 
-## What works (iPhone 15 Plus, iOS 27.3.1, free Apple ID)
+## Installing
 
-- Sign-in, library, store and Big Picture mode, drawn by Valve's Chromium on the GPU: 61 fps idle, 59-60 fps scrolling, about 1 s to start.
-- Steam updates: the app reads Valve's published list, downloads what changed, and uses it from the next start. A version that never drew
-  a page is not used again. Checked with a real update, 1797451042 to 1797911173.
-- Steam Play: `steam_dev.cfg` with Valve's own `@sSteamCmdForcePlatformType linux` turns on compatibility tools. No code is patched.
+You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, about 2 GB of free space, and a free Apple ID.
 
-- Windows programs: x86-64 Direct3D 11 programs run inside the app and draw on the iPhone's GPU, through Wine (ARM64EC), FEX and DXMT.
+1. Get `DroidDeck.ipa` from the [releases](https://github.com/Droid-Deck/DroidDeck-iOS/releases) and install it with a sideloading tool such as
+   [iloader](https://github.com/nab138/iloader) or SideStore. With a free Apple ID it has to be renewed every 7 days.
+2. Install [StikDebug](https://github.com/StikDebug/StikDebug) and set it up as it explains. iOS lets an app run code it downloaded only when a debugger has
+   approved that code. StikDebug does this on the phone, in the first seconds of every start.
+3. Open DroidDeck. It downloads what it needs, asks StikDebug to unlock it, and Steam starts.
 
-Not yet: starting a game from Steam. iOS apps cannot start other programs, so everything runs inside the app.
+Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees either
+as a Steam Deck's controls.
 
 ## How it works
 
+iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all run inside the one app.
+
 | Part | File |
 |---|---|
-| Small signed app. Makes dyld accept files from memory, then loads `Documents/dev/app.dylib`, which is unsigned | `macprobe/shell.m` |
-| Loads Valve's libraries: load commands are adjusted in memory only | `macprobe/ValveLoad.m` |
-| Downloads and updates Steam | `macprobe/ValveUpdate.m` |
-| Starts Steam, takes the place of the Mac start program | `macprobe/main-lib.m` |
-| Mac-only functions and classes that iOS lacks | `macprobe/Mac*.m`, `Sdl*.m`, `genstubs.py` |
-| Chromium's pages on screen, touch and windows | `macprobe/CefHost.m` |
-| Chromium's Mac graphics library on the iPhone's GPU | `macprobe/MetalFix.m` |
-| Starts Windows programs | `macprobe/Games.m`, `wine/Windows.m`, `wine/GameWindow.m` |
+| First start: downloads, unlocking | `app/Setup.m`, `app/unlock.js` |
+| The signed program: has code approved, and makes iOS load libraries that are not signed for the phone | `app/shell.m` |
+| Downloads and updates Steam from Valve | `app/ValveUpdate.m` |
+| Loads Valve's Mac libraries; what differs from iOS is adjusted in memory only | `app/ValveLoad.m` |
+| Mac functions and classes that iOS lacks | `app/Mac*.m`, `app/Sdl*.m`, `app/genstubs.py` |
+| Steam's pages on screen, touch, and Chromium's graphics on the iPhone's GPU | `app/CefHost.m`, `app/MetalFix.m` |
+| Controllers, on-screen controls, and the Steam Deck controller that Steam sees | `app/Controls.m`, `app/DeckPad.m` |
+| Steam Play: starts Windows games for Steam | `app/Games.m`, `wine/Windows.m`, `wine/GameWindow.m` |
 | Builds Wine for the iPhone, without a Mac | `wine/` |
 
-From iOS 26 on, code that is not signed runs only from memory that a debugger has approved. `jit_host.py` on the PC starts the app with the phone's
-debugger attached and answers its requests (`shell.m`). They use the same protocol as StikDebug's scripts, so an app on the phone can replace the PC
-later. When a Windows program starts, the debugger lets go: approved code keeps running, and Wine's many signals would be slow with it.
+Everything outside the signed program has to be approved by the debugger before it runs. The app asks for that with the same requests as StikDebug's own
+scripts, plus one that copies approved code. Once Steam has drawn its first page the debugger lets go; approved code keeps running.
 
-Wine, FEX and DXMT come from [Madeira](https://github.com/willfaust/Madeira) (GPL-3), which runs them in one iOS process. `wine/make.sh` builds the
-iPhone half from its sources in a container and links it into one library; the Windows half is in Madeira's repository.
+Wine, FEX and DXMT come from [Madeira](https://github.com/willfaust/Madeira), which made them work in one iOS process, with parts of Valve's
+[Proton](https://github.com/ValveSoftware/Proton) on top. `wine/make.sh` has the exact versions.
+
+## Building
+
+`build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and elsewhere with LLVM and an iPhoneOS SDK in `src/sdks`. GitHub Actions
+builds it for every push; a tag such as `v0.1.0` makes a release.
+
+`wine/make.sh` builds Wine in Docker, and `wine/pack.py` packs it for the app to download. The zip goes into a release named after it, and
+`app/windows-pack.json`, which says where it is, into a commit.
+
+```sh
+bash wine/make.sh sync                                                          # once: the sources
+bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt steam link
+python wine/pack.py
+```
 
 ## Working on it
 
+With an iPhone on USB, `dev.sh` replaces the app's code without signing or installing it again (about 20 s). Put the app's id on the phone, with
+what the sideloading tool added to it, in `.phone-app`, and `pip install -r tools/requirements.txt` in `venv`.
+
 ```sh
-bash macprobe/build-shell.sh   # the signed shell; install it once with any sideloading tool
-bash dev.sh                    # build, copy over USB, start with JIT, show the log (about 20 s, no signing)
-bash dev.sh run                # start again
-bash wine/make.sh sync         # once: Madeira's sources; then: setup headers libs server ntdll win32u llvm dxmt link
-bash dev.sh windows            # copy Wine to the phone
-bash win.sh 15 hello-x64.exe   # run a Windows program without Steam and show Wine's log; win.sh off: back to Steam
+bash dev.sh            # build, copy, start unlocked from the PC, show the log
+bash dev.sh windows    # copy a newly built Wine
+bash dev.sh clean      # back to what the app came with
 ```
 
-`dev.sh` needs LLVM, an iPhoneOS SDK in `src/sdks`, CEF's headers in `cef-src`, ANGLE's shader source in `angle-src/shaders`, and
-pymobiledevice3 in `venv`. Other tools: `whereis.py` (names the functions in a crash), `crash.sh` (newest crash report), `pshot.sh` (screenshot), `cdp.py` (run JavaScript in a Steam
-page), `scfind.py` and `objcfn.py` (read Valve's libraries). `Documents/leaks.txt` turns on the leak finder.
-
-`macport.py`, `macprobe/convert*.sh`, `main-ui.m`, `main-qr.m`, `steamui-host/` and the `*steam-start*`/`lr-*` scripts are earlier approaches
-(converted libraries, WebKit pages, the Linux client under emulation), kept for reference.
+| Tool | |
+|---|---|
+| `tools/again.sh <name> <times>` | starts Steam, then plays and quits a game that many times, with memory use and crashes |
+| `tools/win.sh <seconds> <program>` | runs one Windows program without Steam |
+| `tools/cdp.py <page> <file or -e code>` | runs JavaScript in one of Steam's pages |
+| `tools/pshot.sh`, `tools/slog.sh`, `tools/crash.sh` | screenshot, Steam's logs, newest crash report |
+| `tools/stacks.py`, `tools/whereis.py` | where every thread is; which function an address belongs to |
+| `tools/scfind.py`, `tools/objcfn.py`, `tools/findref.py`, `tools/arm.py` | read libraries |
 
 ## License
 
-GPL-3.0, like DroidDeck.
+GPL-3.0, like DroidDeck. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.

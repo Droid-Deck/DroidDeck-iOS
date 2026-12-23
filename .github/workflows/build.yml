@@ -1,0 +1,49 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "tools/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          case $GITHUB_REF in refs/tags/v*) export VERSION=${GITHUB_REF_NAME#v} ;; esac
+          bash build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DroidDeck
+          path: build/DroidDeck.ipa
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: ipa
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: DroidDeck
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(python3 -c 'import json; print(json.load(open("app/windows-pack.json"))["url"])')
+          tag=$(basename "$(dirname "$url")")
+          gh release view "$tag" >/dev/null || { echo "The Windows pack $tag is not released yet"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" DroidDeck.ipa --title "DroidDeck ${GITHUB_REF_NAME#v}" --generate-notes

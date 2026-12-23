@@ -1,0 +1,6 @@
+capstone
+numpy
+pillow
+pymobiledevice3
+websockets
+lief

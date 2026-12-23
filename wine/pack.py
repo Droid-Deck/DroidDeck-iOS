@@ -1,4 +1,4 @@
-"""pack.py [Madeira's app/Madeira folder]: puts Wine and its files into one zip for the app to download. macprobe/windows-pack.json says which."""
+"""pack.py [Madeira's app/Madeira folder]: puts Wine and its files into one zip for the app to download. app/windows-pack.json says which."""
 import hashlib, json, os, sys, zipfile
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -18,8 +18,8 @@ with zipfile.ZipFile(to, "w") as z:
             z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), f.read(), zipfile.ZIP_DEFLATED, 9)
 with open(to, "rb") as f:
     sha = hashlib.sha256(f.read()).hexdigest()
-pack = {"file": "windows-%s.zip" % sha[:12], "sha256": sha, "size": os.path.getsize(to)}
-os.replace(to, os.path.join(ours, pack["file"]))
-with open(os.path.join(here, "..", "macprobe", "windows-pack.json"), "w", newline="\n") as f:
+pack = {"url": "https://github.com/Droid-Deck/DroidDeck-iOS/releases/download/windows-%s/windows-%s.zip" % (sha[:12], sha[:12]), "sha256": sha, "size": os.path.getsize(to)}
+os.replace(to, os.path.join(ours, os.path.basename(pack["url"])))
+with open(os.path.join(here, "..", "app", "windows-pack.json"), "w", newline="\n") as f:
     f.write(json.dumps(pack, indent=1) + "\n")
 print(len(files), "files,", sum(os.path.getsize(f) for f in files.values()) // 10**6, "MB unpacked,", pack)
