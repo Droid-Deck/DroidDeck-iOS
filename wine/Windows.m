@@ -85,15 +85,15 @@ int madeira_get_vsync_locked(void) { return 1; }
 const char *madeira_wmt_released_class(uintptr_t at, uint64_t *ago) { return NULL; }
 #endif
 
-// Windows programs live in the 16 GB from START. Steam's browser reserves much more than it uses, and would take that too. Half of it is kept free while no program
-// runs; what is in the other half stays there. An address is asked for without force, so nothing that exists is replaced.
+// Windows programs live in the 16 GB from START. Steam's browser reserves much more than it uses, and would take that too. 12 GB of it are kept free while no program
+// runs; what is in the other 4 GB stays there. An address is asked for without force, so nothing that exists is replaced.
 #define START ((char *)0x7000000000)
 #define GB ((size_t)1 << 30)
 static void *kept[64];
 static size_t kept_size[64];
 static void keep_room(void) {
     int n = 0;
-    for (char *at = START + 8 * GB; at < START + 16 * GB && n < 64;) {
+    for (char *at = START + 4 * GB; at < START + 16 * GB && n < 64;) {
         vm_address_t next = (vm_address_t)at;
         vm_size_t size = 0;
         natural_t depth = 0;

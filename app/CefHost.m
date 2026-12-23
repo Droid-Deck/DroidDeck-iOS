@@ -325,6 +325,12 @@ static cef_life_span_handler_t *CEF_CALLBACK my_life_span(cef_client_t *c) {
 __asm__(".section __TEXT,__const\n.globl _steam_play_js\n_steam_play_js:\n.incbin \"app/steam-play.js\"\n.byte 0\n.text\n");
 extern const char steam_play_js[];
 extern NSString *steam_play_tools(void);
+static cef_frame_t *steam_frame;
+void steam_page_run(const char *script) {
+    if (!steam_frame) return;
+    cef_string_utf8_t code = {.str = (char *)script, .length = strlen(script)}, name = {0};
+    steam_frame->execute_java_script(steam_frame, (cef_string_t *)&code, (cef_string_t *)&name, 0);
+}
 static cef_load_handler_t *(CEF_CALLBACK *their_load)(cef_client_t *);
 static void(CEF_CALLBACK *their_load_start)(cef_load_handler_t *, cef_browser_t *, cef_frame_t *, cef_transition_type_t);
 static void CEF_CALLBACK my_load_start(cef_load_handler_t *self, cef_browser_t *b, cef_frame_t *f, cef_transition_type_t how) {
@@ -335,9 +341,34 @@ static void CEF_CALLBACK my_load_start(cef_load_handler_t *self, cef_browser_t *
         NSData *js = [[NSString stringWithFormat:@"{const TOOLS=%@;%@}", steam_play_tools(), @(steam_play_js)] dataUsingEncoding:NSUTF8StringEncoding];
         cef_string_utf8_t code = {.str = (char *)js.bytes, .length = js.length}, name = {0};
         f->execute_java_script(f, (cef_string_t *)&code, (cef_string_t *)&name, 0);
+        RELEASE(steam_frame);
+        f->base.add_ref(&f->base);
+        steam_frame = f;
     }
     if (at && at->dtor) at->dtor(at->str);
     if (their_load_start) their_load_start(self, b, f, how);
+}
+// The page tells through its console what is to be seen while a game runs: 0 the game, 1 the game and a message, 2 Steam over the game, 3 Steam.
+extern void controls_composition(int state);  // Controls.m
+static cef_display_handler_t *(CEF_CALLBACK *their_display)(cef_client_t *);
+static int(CEF_CALLBACK *their_console)(cef_display_handler_t *, cef_browser_t *, cef_log_severity_t, const cef_string_t *, const cef_string_t *, int);
+static int CEF_CALLBACK my_console(cef_display_handler_t *self, cef_browser_t *b, cef_log_severity_t level, const cef_string_t *message, const cef_string_t *file, int line) {
+    static const char ours[] = "composition ";
+    const cef_string_utf8_t *m = (const cef_string_utf8_t *)message;
+    if (m && m->length == sizeof ours && !memcmp(m->str, ours, sizeof ours - 1)) {
+        int state = m->str[sizeof ours - 1] - '0';
+        dispatch_async(dispatch_get_main_queue(), ^{ controls_composition(state); });
+        return 1;
+    }
+    return their_console ? their_console(self, b, level, message, file, line) : 0;
+}
+static cef_display_handler_t *CEF_CALLBACK my_display(cef_client_t *c) {
+    static cef_display_handler_t own = {.base = {.size = sizeof own, .add_ref = keep, .release = kept, .has_one_ref = one, .has_at_least_one_ref = one}};
+    cef_display_handler_t *h = (their_display ? their_display(c) : NULL) ?: &own;
+    if (h->on_console_message == my_console) return h;
+    their_console = h->on_console_message;
+    h->on_console_message = my_console;
+    return h;
 }
 static cef_load_handler_t *CEF_CALLBACK my_load(cef_client_t *c) {
     static cef_load_handler_t own = {.base = {.size = sizeof own, .add_ref = keep, .release = kept, .has_one_ref = one, .has_at_least_one_ref = one}};
@@ -354,6 +385,8 @@ static void watch_client(cef_client_t *client) {
     client->get_life_span_handler = my_life_span;
     their_load = client->get_load_handler;
     client->get_load_handler = my_load;
+    their_display = client->get_display_handler;
+    client->get_display_handler = my_display;
 }
 static void take_over(cef_window_info_t *info, cef_client_t *client) {
     if (client->base.size < sizeof *client) {  // Valve adds its own entries at the end

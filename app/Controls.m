@@ -16,19 +16,13 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static void (*show_game)(bool);  // set while a game runs
 static bool game_shown;
+extern void steam_page_run(const char *script);  // CefHost.m
 
 static int16_t larger(int16_t a, int16_t b) { return abs(a) > abs(b) ? a : b; }
 static void publish(void) {
     const Pad *a = &on_screen, *b = &real;
     Pad p = {a->low | b->low, a->high | b->high, larger(a->lx, b->lx), larger(a->ly, b->ly), larger(a->rx, b->rx), larger(a->ry, b->ry),
              a->left_x, a->left_y, a->right_x, a->right_y, MAX(a->lt, b->lt), MAX(a->rt, b->rt)};
-    static bool held;
-    bool steam = p.low & PAD_STEAM;
-    if (show_game && game_shown) {  // in a game the Steam button leads to Steam; the press is not Steam's
-        if (steam && !held) { held = true; show_game(false); }
-        p.low &= ~PAD_STEAM;
-    } else if (held && steam) p.low &= ~PAD_STEAM;
-    if (!steam) held = false;
     pthread_mutex_lock(&lock);
     if (memcmp(&p, &together, sizeof p)) { together = p; changes++; pthread_cond_broadcast(&changed); }
     pthread_mutex_unlock(&lock);
@@ -40,13 +34,14 @@ EX unsigned pad_read(Pad *now) {
     pthread_mutex_unlock(&lock);
     return n;
 }
-// What Steam gets. A game in front of it has the controller for itself, also for the press that ended the game.
+// What Steam gets. A game in front of it has the controller for itself, also for the press that ended the game, but for the two buttons that are Steam's:
+// they open its menus over the game.
 EX unsigned pad_read_steam(Pad *now) {
     static bool kept;
     unsigned n = pad_read(now);
     if (show_game && game_shown) kept = true;
     else if (!now->low && !now->high) kept = false;
-    if (kept) *now = (Pad){0};
+    if (kept) *now = (Pad){.low = now->low & PAD_STEAM, .high = now->high & PAD_HIGH_QUICK};
     return n;
 }
 EX unsigned pad_wait(unsigned seen, int ms) {
@@ -145,7 +140,7 @@ static bool shown(void) { return [SAVED boolForKey:place()]; }
     return b;
 }
 - (void)flip { [SAVED setBool:!shown() forKey:place()]; [self rebuild]; }
-- (void)backToGame { if (show_game) show_game(true); }
+- (void)backToGame { steam_page_run("steamPlay.resume()"); }
 - (UIMenu *)options {
     UIAction *(^choice)(NSString *, NSString *, float) = ^(NSString *title, NSString *key, float value) {
         UIAction *a = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *x) { [SAVED setFloat:value forKey:key]; [self rebuild]; }];
@@ -379,6 +374,8 @@ void controls_start(UIWindow *over) {
         [view rebuild];
     }];
 }
+// Main thread. Steam's page says what is to be seen (steam-play.js): from 2 on Steam.
+EX void controls_composition(int state) { if (show_game && game_shown != (state < 2)) show_game(state < 2); }
 // Main thread. A game has started (show: puts its window on the screen or away), was shown or hidden, or has ended (NULL).
 EX void controls_game(void (*show)(bool), bool on_screen_now) {
     show_game = show;

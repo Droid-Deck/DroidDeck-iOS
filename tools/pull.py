@@ -1,4 +1,4 @@
-"""pull.py <remote file> <local file>: like `apps pull`, but tries again while the app is writing to the file. Leaves out zero bytes."""
+"""pull.py <remote file> <local file>: like `apps pull`, but tries again while the app is writing to the file. Logs (.txt, .log) lose their zero bytes."""
 import asyncio
 import sys
 
@@ -18,7 +18,9 @@ async def main():
                 await asyncio.sleep(1)
         else:
             sys.exit(1)
-        open(sys.argv[2], "wb").write(data.replace(bytes(1), b""))
+        if sys.argv[1].endswith((".txt", ".log")):
+            data = data.replace(bytes(1), b"")
+        open(sys.argv[2], "wb").write(data)
         print(len(data))
 
 asyncio.run(main())

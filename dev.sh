@@ -3,6 +3,7 @@
 # installed app uses the code in its Documents/dev in place of its own. The app's id on the phone is in .phone-app.
 #   dev.sh [secs]        build, copy, start, wait secs (default 8)
 #   dev.sh run [secs]    start again without building
+#   dev.sh wait          unlock the app when it is opened on the iPhone
 #   dev.sh windows       copy Wine (wine/make.sh) and its files to the iPhone
 #   dev.sh login         once: sign in with an Apple ID for signing; the password is typed there and kept in the system's credential store
 #   dev.sh install [ipa] sign the app (built now, or the IPA given) and install it on the iPhone over USB
@@ -30,6 +31,7 @@ case $1 in
     team=$(install "${2:-build/DroidDeck.ipa}") || exit 1
     echo "com.droiddeck.ios.$team" | tee .phone-app ;;
   run) start "$2" ;;
+  wait) $PY tools/jit_host.py "$B" wait ;;
   windows)
     $PY wine/pack.py --folder "${MADEIRA_SRC:-D:/dd-ios-wine/Madeira}/app/Madeira" && (cd wine/out/pack && find . -type f | cut -c3-) > logs/files.txt
     $PY tools/push_tree.py "$B" wine/out/pack logs/files.txt Documents/windows only ;;

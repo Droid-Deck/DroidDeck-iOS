@@ -1,6 +1,7 @@
 """Start the app with the iPhone's debugserver attached and do for it what iOS lets only a debugger do.
 
-Usage: jit_host.py <bundle id>        runs until the app ends or asks to be left alone
+Usage: jit_host.py <bundle id> [wait]  runs until the app ends or asks to be left alone
+wait: ends the app if it runs, and attaches when it is opened on the iPhone
 
 From iOS 26 on, code that is not signed runs only from pages that a debugger has written to, so attaching once is no longer enough.
 The app asks with "brk #0xf00d" and a number in x16 (shell.m):
@@ -11,6 +12,7 @@ The app asks with "brk #0xf00d" and a number in x16 (shell.m):
 On the phone, StikDebug does the same with logs/unlock.js.
 A crash is shown here (registers and callers) and then handed to the app.
 """
+import asyncio
 import os
 import re
 import select
@@ -110,6 +112,21 @@ def launch_suspended(bundle: str) -> int:
     return int(found[1])
 
 
+async def opened(bundle: str) -> int:
+    from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
+    from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+    from pymobiledevice3.services.dvt.instruments.process_control import ProcessControl
+
+    async with UserspaceRsdTunnel() as rsd, DvtProvider(rsd) as dvt, ProcessControl(dvt) as processes:
+        old = await processes.process_identifier_for_bundle_identifier(bundle)
+        if old:
+            await processes.kill(old)
+        say("waiting for the app to be opened")
+        while (pid := await processes.process_identifier_for_bundle_identifier(bundle)) in (0, old):
+            await asyncio.sleep(0.2)
+        return pid
+
+
 def show_crash(remote, stop, regs):
     where = {n: regs.get(n, 0) for n in (0x20, 0x1E, 0x1D, 0x1F)}
     say("stopped:", re.sub(r"\b[0-9a-f]{2}:[0-9a-f]{16};", "", stop)[:300])
@@ -179,7 +196,7 @@ def serve(remote):
 
 
 def main():
-    pid = launch_suspended(sys.argv[1])
+    pid = 0 if sys.argv[2:] == ["wait"] else launch_suspended(sys.argv[1])
     server = subprocess.Popen([PMD3, "developer", "debugserver", "start-server", "--userspace", "--local-port", str(PORT)],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
@@ -189,6 +206,7 @@ def main():
         remote.sock.sendall(b"+")
         remote.ask("QStartNoAckMode")
         remote.ack = False
+        pid = pid or asyncio.run(opened(sys.argv[1]))
         reply = remote.ask(f"vAttach;{pid:x}")
         if reply[:1] not in "TS":
             raise SystemExit("attach refused: " + reply[:200])

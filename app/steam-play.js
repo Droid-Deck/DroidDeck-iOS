@@ -98,6 +98,36 @@
     real.call(this, message(REQUEST, header, []));
   };
 
+  // A running game. SteamOS's compositor learns from this page whether the game, Steam over the game or Steam alone is to be seen. The page says so on
+  // every system, and here the app hears it through the console (CefHost.m). The menu lists the game as on SteamOS, where Steam draws over games itself.
+  setInterval(() => {
+    const store = window.SteamUIStore, page = store?.WindowStore?.GamepadUIMainWindowInstance, screen = page?.BrowserWindow?.SteamClient?.Window;
+    if (!screen || screen.steamPlay) return;
+    const compose = screen.SetComposition;
+    let last;
+    screen.steamPlay = true;
+    // When a game has started, Steam goes to its page for a running game once it looks again. What it says before that would show for a moment.
+    screen.SetComposition = (now, ...rest) => {
+      last = now;
+      setTimeout(() => store.OnGameRunStateChanged());
+      setTimeout(() => last === now && console.debug("composition " + now), now < 2 ? 0 : 80);
+      return compose.call(screen, now, ...rest);
+    };
+    Object.getPrototypeOf(page).BUseSeparateOverlayWindows = () => false;
+    state.resume = () => { page.MenuStore.CloseSideMenus(); store.NavigateToRunningApp(); };
+    // Steam takes a game for running as long as it knows a window of it, and nobody tells it here that the window is gone.
+    const scope = store.ScopeRunningApps;
+    store.ScopeRunningApps = function () {
+      for (const app of [...this.m_runningAppIDs]) if (![1, 2, 4].includes(appStore.GetAppOverviewByAppID(app)?.display_status)) {
+        page.CompositionStateStore.m_mapFocusableApps.delete(app);
+        this.WindowStore.RemoveRunningAppWindowIDs(app);
+      }
+      return scope.call(this);
+    };
+    const run = store.SetRunningApp;
+    store.SetRunningApp = function (app) { run.call(this, app); if (this.MainRunningApp?.appid === app && this.MainRunningApp.display_status === 4) state.resume(); };
+  }, 1000);
+
   // Only Windows games run here. So the default tool is for all of them, also for those that Steam would take a Linux edition of.
   const choose = (d) => {
     if (d?.nCompatToolPriority < 250 && d.vecPlatforms?.includes("windows") && !own.has(d.strCompatToolName)) SteamClient.Apps.SpecifyCompatTool(d.unAppID, usual());
