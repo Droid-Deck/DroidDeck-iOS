@@ -43,10 +43,10 @@ EX unsigned pad_read_steam(Pad *now) {
     unsigned n = pad_read(now);
     if (show_game && game_shown) kept = true;
     else if (!now->low && !now->high) kept = false;
-    static bool (*steams)(uint8_t *);  // SteamInput.m, in a library that comes after this one
-    if (!steams) steams = (bool (*)(uint8_t *))dlsym(RTLD_DEFAULT, "steam_input_pad");
+    static int (*steams)(uint8_t *);  // SteamInput.m, in a library that comes after this one
+    if (!steams) steams = (int (*)(uint8_t *))dlsym(RTLD_DEFAULT, "steam_input_pad");
     uint8_t report[20];
-    if (kept && !(show_game && game_shown && steams && steams(report))) *now = (Pad){.low = now->low & PAD_STEAM, .high = now->high & PAD_HIGH_QUICK};
+    if (kept && !(show_game && game_shown && steams && steams(report) >= 0)) *now = (Pad){.low = now->low & PAD_STEAM, .high = now->high & PAD_HIGH_QUICK};
     return n;
 }
 EX unsigned pad_wait(unsigned seen, int ms) {

@@ -5,6 +5,7 @@
 #import "IOSDisplayShim.h"
 #import "Winios/Winios.h"
 #import "Winios/WiniosGamepad.h"
+#import "Winios/WiniosCursor.h"
 #include <dlfcn.h>
 #include "Pads.h"
 
@@ -16,10 +17,12 @@
 
 @interface GameScreen : UIViewController
 @property(nonatomic) GamePicture *picture;
+@property(nonatomic) CALayer *cursor;
 @end
 static UIWindow *window;
 static CADisplayLink *frames;
 static bool running;
+static _Atomic double mouse_moved;  // when Steam Input last moved the mouse
 static int state;  // what is on the screen, see controls_composition in app/Controls.m
 static __weak UIWindow *before;
 
@@ -35,6 +38,11 @@ static __weak UIWindow *before;
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     layer.opaque = YES;
     [self.view addSubview:self.picture];
+    self.cursor = [CALayer layer];
+    self.cursor.anchorPoint = CGPointZero;
+    self.cursor.hidden = YES;
+    self.cursor.actions = @{@"position": NSNull.null, @"bounds": NSNull.null, @"contents": NSNull.null, @"hidden": NSNull.null};
+    [self.picture.layer addSublayer:self.cursor];
     madeira_display_set_layer(layer);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(modeChanged) name:MadeiraDisplayModeChangedNotification object:nil];
 }
@@ -55,14 +63,40 @@ static __weak UIWindow *before;
     winios_set_compositor_frame(0, 0, all.width, all.height);
     winios_set_desktop_rect(at.origin.x, at.origin.y, at.size.width, at.size.height, 1);
 }
+// The part of Windows' screen that the picture shows
+- (CGRect)shows {
+    int x = 0, y = 0, w, h;
+    if (!winios_game_client_rect(&x, &y, &w, &h)) { x = y = 0; winios_screen_size(&w, &h); }
+    return CGRectMake(x, y, w, h);
+}
 - (void)touch:(NSSet<UITouch *> *)touches with:(void (*)(int, int))post {
     CGPoint p = [touches.anyObject locationInView:self.picture];
     CGSize s = self.picture.bounds.size;
-    int w, h, x = 0, y = 0;
-    winios_screen_size(&w, &h);
-    int cw = w, ch = h;
-    if (!winios_game_client_rect(&x, &y, &cw, &ch)) { x = y = 0; cw = w; ch = h; }
-    post(x + (int)(MIN(MAX(p.x / s.width, 0), 1) * (cw - 1)), y + (int)(MIN(MAX(p.y / s.height, 0), 1) * (ch - 1)));
+    CGRect all = [self shows];
+    mouse_moved = 0;
+    [self drawCursor];
+    post(all.origin.x + (int)(MIN(MAX(p.x / s.width, 0), 1) * (all.size.width - 1)), all.origin.y + (int)(MIN(MAX(p.y / s.height, 0), 1) * (all.size.height - 1)));
+}
+// The game's own cursor, where Windows has it: while Steam Input moves the mouse and three seconds longer, as on a Steam Deck.
+- (void)drawCursor {
+    static uint8_t image[WINIOS_CURSOR_MAX * WINIOS_CURSOR_MAX * 4];
+    static unsigned drawn;
+    struct winios_direct_cursor_state c, i = {0};
+    winios_direct_cursor_get(&c);
+    self.cursor.hidden = !c.shown || !c.w || CACurrentMediaTime() - mouse_moved > 3;
+    if (self.cursor.hidden) return;
+    if ((c.image_serial != drawn || !self.cursor.contents) && winios_direct_cursor_copy_image(image, sizeof image, &i)) {
+        CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
+        CGDataProviderRef data = CGDataProviderCreateWithCFData((__bridge CFDataRef)[NSData dataWithBytes:image length:i.w * i.h * 4]);
+        CGImageRef picture = CGImageCreate(i.w, i.h, 8, 32, i.w * 4, colors, kCGBitmapByteOrder32Little | kCGImageAlphaFirst, data, NULL, false, kCGRenderingIntentDefault);
+        self.cursor.contents = (__bridge id)picture;
+        CGImageRelease(picture); CGDataProviderRelease(data); CGColorSpaceRelease(colors);
+        drawn = i.image_serial;
+    }
+    CGRect all = [self shows];
+    CGFloat sx = self.picture.bounds.size.width / all.size.width, sy = self.picture.bounds.size.height / all.size.height;
+    self.cursor.bounds = CGRectMake(0, 0, c.w * sx, c.h * sy);
+    self.cursor.position = CGPointMake((c.x - c.hot_x - all.origin.x) * sx, (c.y - c.hot_y - all.origin.y) * sy);
 }
 - (void)touchesBegan:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_down]; }
 - (void)touchesMoved:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_move]; }
@@ -73,14 +107,13 @@ static __weak UIWindow *before;
 // The app's controller (app/Controls.m) as an Xbox controller. While Steam's menus are over the game, nothing is pressed.
 static void read_pad(void) {
     // Steam Input's controller, when Steam makes one. Its report is an Xbox controller's.
-    static bool (*steams)(uint8_t *);
+    static int (*steams)(uint8_t *);
     if (!steams) steams = dlsym(RTLD_DEFAULT, "steam_input_pad");
     struct { uint8_t kind, size; uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; uint8_t more[6]; } r;
-    if (steams && steams((uint8_t *)&r)) {
+    int is = steams ? steams((uint8_t *)&r) : -1;
+    if (is >= 0) {
         struct winios_gamepad s = {.connected = 1, .buttons = r.buttons, .lx = r.lx, .ly = r.ly, .rx = r.rx, .ry = r.ry, .left_trigger = r.lt, .right_trigger = r.rt};
-        winios_gamepad_set_state(0, &s);
-        static bool said;
-        if (!said) { said = true; fprintf(stderr, "[pad] Steam Input's\n"); }
+        winios_gamepad_set_state(0, is ? &s : NULL);
         return;
     }
     static unsigned (*read)(Pad *);
@@ -110,7 +143,7 @@ __attribute__((visibility("default"))) void game_mouse(int x, int y, int wheel, 
     static const unsigned DOWN[] = {0x0002, 0x0008, 0x0020, 0x0080, 0x0080}, UP[] = {0x0004, 0x0010, 0x0040, 0x0100, 0x0100};  // MOUSEEVENTF_*
     static unsigned was;
     if (!running) return;
-    if (x || y) winios_pointer(x, y, 0x0001, 0);
+    if (x || y) { mouse_moved = CACurrentMediaTime(); winios_pointer(x, y, 0x0001, 0); }
     for (int i = 0; i < 5; i++) if ((was ^ buttons) >> i & 1) winios_pointer(0, 0, buttons >> i & 1 ? DOWN[i] : UP[i], i > 2 ? i - 2 : 0);
     was = buttons;
     if (wheel) winios_pointer(0, 0, 0x0800, wheel * 120);
@@ -141,6 +174,8 @@ void game_window_show(void) {
     for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow && w != window) before = w;
     running = true;
     state = 0;
+    mouse_moved = 0;
+    winios_direct_cursor_enable(NULL);
     [window makeKeyAndVisible];
     [window.rootViewController.view setNeedsLayout];
     tell_controls();
@@ -158,11 +193,12 @@ void game_window_hide(void) {
     window = nil;
     madeira_display_set_layer(nil);
     running = false;
+    winios_direct_cursor_show(0);
     winios_gamepad_set_state(0, NULL);
     tell_controls();
     winios_compositor_set_hidden(1);
     [before makeKeyAndVisible];
 }
 @implementation GameScreen (Pads)
-- (void)readPad { if (running) read_pad(); }
+- (void)readPad { if (running) { read_pad(); [self drawCursor]; } }
 @end

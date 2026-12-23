@@ -25,6 +25,7 @@ static bool load(void) {
     probe_log("windows: library %s in %.0f ms%s%s", lib ? "loaded" : "FAILED", (CFAbsoluteTimeGetCurrent() - began) * 1000, lib ? "" : ": ", lib ? "" : dlerror());
     return lib;
 }
+__attribute__((visibility("default"))) void *windows_function(const char *name) { return lib ? dlsym(lib, name) : NULL; }
 // Windows itself: Valve's files from the Proton that Steam downloaded (its script is given), and over them the few that have to be ours (wine/ours.txt).
 // All of them are links in one folder, which looks to Wine as if it had been installed there.
 static NSString *put_together(NSString *proton) {

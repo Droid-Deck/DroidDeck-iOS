@@ -9,7 +9,8 @@
 extern void probe_log(const char *format, ...) __attribute__((weak_import));
 extern bool controls_to_game(void);                                          // Controls.m
 extern void cef_host_type(int vk, const char *name, const char *text);       // CefHost.m
-#define GAME(name) ((typeof(name) *)dlsym(RTLD_DEFAULT, #name))              // wine/GameWindow.m, once a game has run
+extern void *windows_function(const char *name);                             // Games.m
+#define GAME(name) ((typeof(name) *)windows_function(#name))                 // wine/GameWindow.m
 extern void game_key(int vk, bool down), game_text(unsigned c, int vk, bool shift), game_mouse(int x, int y, int wheel, unsigned buttons);
 
 // Windows' numbers for the keys of a USB keyboard, from 0x04 on, and for its eight modifiers
@@ -21,7 +22,7 @@ static const uint8_t KEYS[] = {
 static const uint8_t MODIFIERS[] = {0xA2, 0xA0, 0xA4, 0x5B, 0xA3, 0xA1, 0xA5, 0x5C};
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-static bool pad;                    // Steam has made a controller
+static bool used, pad;              // Steam has made a device; and a controller
 static uint8_t pad_now[20], keys_now[8];
 
 static bool held(const uint8_t *keys, uint8_t key) { return memchr(keys + 2, key, 6) != NULL; }
@@ -42,6 +43,7 @@ EX bool SteamInput_Available(void) { return true; }
 EX bool SteamInput_Create(const char *name, const char *maker, const char *serial, uint32_t vendor, uint32_t product, uint32_t kind, const uint8_t *description, uint32_t size) {
     probe_log("steam input: %s", name);
     os_unfair_lock_lock(&lock);
+    used = true;
     if (!strcmp(name, "GamePad-1")) { pad = true; memset(pad_now, 0, sizeof pad_now); }
     os_unfair_lock_unlock(&lock);
     return true;
@@ -63,11 +65,11 @@ EX void SteamInput_Destroy(const char *name) {
     if (!strcmp(name, "GamePad-1")) pad = false;
     os_unfair_lock_unlock(&lock);
 }
-// For the game's XInput: the last report of Steam's controller, if it has made one.
-EX bool steam_input_pad(uint8_t *report) {
+// For the game's XInput: 1 with the last report of Steam's controller, 0 when the game's layout has none but keys and a mouse, -1 without Steam Input.
+EX int steam_input_pad(uint8_t *report) {
     os_unfair_lock_lock(&lock);
     memcpy(report, pad_now, sizeof pad_now);
-    bool is = pad;
+    int is = used ? pad : -1;
     os_unfair_lock_unlock(&lock);
     return is;
 }
