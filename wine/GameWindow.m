@@ -106,6 +106,13 @@ static __weak UIWindow *before;
 
 // The app's controller (app/Controls.m) as an Xbox controller. While Steam's menus are over the game, nothing is pressed.
 static void read_pad(void) {
+    static void (*rumble)(uint16_t, uint16_t);
+    static uint32_t shaken;
+    if (!rumble) rumble = dlsym(RTLD_DEFAULT, "pad_rumble");
+    struct winios_gamepad_vibration v = {0};
+    winios_gamepad_get_vibration(0, &v);
+    uint32_t want = state < 2 ? (uint32_t)v.left << 16 | v.right : 0;
+    if (want != shaken && rumble) rumble((shaken = want) >> 16, want);
     // Steam Input's controller, when Steam makes one. Its report is an Xbox controller's.
     static int (*steams)(uint8_t *);
     if (!steams) steams = dlsym(RTLD_DEFAULT, "steam_input_pad");
@@ -176,6 +183,7 @@ void game_window_show(void) {
     state = 0;
     mouse_moved = 0;
     winios_direct_cursor_enable(NULL);
+    winios_gamepad_set_rumble_caps(1);
     [window makeKeyAndVisible];
     [window.rootViewController.view setNeedsLayout];
     tell_controls();
@@ -194,6 +202,8 @@ void game_window_hide(void) {
     madeira_display_set_layer(nil);
     running = false;
     winios_direct_cursor_show(0);
+    winios_gamepad_set_vibration(0, 0, 0);
+    read_pad();
     winios_gamepad_set_state(0, NULL);
     tell_controls();
     winios_compositor_set_hidden(1);

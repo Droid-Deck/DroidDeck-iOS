@@ -1,6 +1,7 @@
 // The app's controller: the controls on the screen, real controllers, and the button that shows and hides the controls.
 // They are in a window of their own above Steam and games, which lets every touch through that is not on a control.
 #import <dlfcn.h>
+#import <CoreHaptics/CoreHaptics.h>
 #import <GameController/GameController.h>
 #import <UIKit/UIKit.h>
 #include <pthread.h>
@@ -87,9 +88,34 @@ static bool has_real(void) {
     return false;
 }
 static UIImpactFeedbackGenerator *tap;
+// Goes on until it is told otherwise: in the real controller, or in the phone when there is none.
 EX void pad_rumble(uint16_t strong, uint16_t weak) {
-    if (!strong && !weak) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ if (!has_real()) [tap impactOccurredWithIntensity:MAX(strong, weak) / 65535.]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static CHHapticEngine *engine;
+        static id<CHHapticAdvancedPatternPlayer> player;
+        static GCController *in;
+        static bool on;
+        if (!strong && !weak) { if (on) [player stopAtTime:0 error:nil]; on = false; return; }
+        GCController *now = nil;
+        for (GCController *c in GCController.controllers) if (c.extendedGamepad) { now = c; break; }
+        if (!now && ![SAVED boolForKey:@"controlsRumble"]) return;
+        if (!engine || in != now) {
+            in = now; on = false; player = nil;
+            engine = now ? [now.haptics createEngineWithLocality:GCHapticsLocalityDefault] : [[CHHapticEngine alloc] initAndReturnError:nil];
+            engine.playsHapticsOnly = YES;
+            void (^gone)(void) = ^{ dispatch_async(dispatch_get_main_queue(), ^{ engine = nil; player = nil; on = false; }); };
+            engine.stoppedHandler = ^(CHHapticEngineStoppedReason why) { gone(); };
+            engine.resetHandler = gone;
+            CHHapticEvent *e = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[] relativeTime:0 duration:30];
+            CHHapticPattern *p = [[CHHapticPattern alloc] initWithEvents:@[e] parameters:@[] error:nil];
+            if ([engine startAndReturnError:nil] && p) player = [engine createAdvancedPlayerWithPattern:p error:nil];
+            player.loopEnabled = YES;
+        }
+        if (!on) on = [player startAtTime:0 error:nil];
+        CHHapticDynamicParameter *(^set)(CHHapticDynamicParameterID, float) = ^(CHHapticDynamicParameterID what, float v) { return [[CHHapticDynamicParameter alloc] initWithParameterID:what value:v relativeTime:0]; };
+        [player sendParameters:@[set(CHHapticDynamicParameterIDHapticIntensityControl, MAX(strong, weak * .7) / 65535),
+                                 set(CHHapticDynamicParameterIDHapticSharpnessControl, weak > strong ? .3 : -.4)] atTime:0 error:nil];
+    });
 }
 
 // The controls on the screen
@@ -161,7 +187,7 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
     return [UIMenu menuWithTitle:@"On-screen controls" children:@[
         [UIMenu menuWithTitle:@"Size" children:@[choice(@"Small", @"controlsSize", .85), choice(@"Medium", @"controlsSize", 1), choice(@"Large", @"controlsSize", 1.15)]],
         [UIMenu menuWithTitle:@"Visibility" children:@[choice(@"Faint", @"controlsAlpha", .35), choice(@"Medium", @"controlsAlpha", .6), choice(@"Strong", @"controlsAlpha", .9)]],
-        option(@"Right trackpad instead of stick", @"controlsTrackpad"), option(@"Back buttons", @"controlsBack"), option(@"Vibrate when touched", @"controlsTap")]];
+        option(@"Right trackpad instead of stick", @"controlsTrackpad"), option(@"Back buttons", @"controlsBack"), option(@"Vibrate when touched", @"controlsTap"), option(@"Rumble", @"controlsRumble")]];
 }
 - (Control *)add:(Kind)kind title:(NSString *)title low:(uint32_t)low high:(uint32_t)high at:(CGPoint)at size:(CGSize)size {
     Control *c = [Control new];
@@ -359,7 +385,7 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
 
 // Main thread.
 void controls_start(UIWindow *over) {
-    [SAVED registerDefaults:@{@"controlsInGames": @YES, @"controlsInSteam": @NO, @"controlsSize": @1, @"controlsAlpha": @.6, @"controlsTap": @YES}];
+    [SAVED registerDefaults:@{@"controlsInGames": @YES, @"controlsInSteam": @NO, @"controlsSize": @1, @"controlsAlpha": @.6, @"controlsTap": @YES, @"controlsRumble": @YES}];
     tap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     window = over.windowScene ? [[ControlsWindow alloc] initWithWindowScene:over.windowScene] : [[ControlsWindow alloc] initWithFrame:over.bounds];
     window.windowLevel = UIWindowLevelNormal + 2;
