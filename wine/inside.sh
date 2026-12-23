@@ -109,6 +109,8 @@ wow() {
   mkdir -p $TO
   for f in d3d11/d3d11 dxgi/dxgi d3d10/d3d10core winemetal/winemetal d3d9/d3d9; do $T/i686-w64-mingw32-strip -o app/Madeira/i386-windows/$(basename $f).dll $D/src/$f.dll; done
   cp app/Madeira/i386-windows/*.* $TO/
+  mkdir -p /ours/out/aarch64-windows; $T/llvm-nm app/Madeira/aarch64-windows/xtajit.dll > /work/xtajit.txt
+  python3 /ours/room.py /work/xtajit.txt app/Madeira/aarch64-windows/xtajit.dll /ours/out/aarch64-windows/xtajit.dll || return 1
   ls $TO | wc -l
 }
 . /ours/link.sh

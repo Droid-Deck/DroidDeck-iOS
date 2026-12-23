@@ -11,7 +11,7 @@ with open(os.path.join(here, "ours.txt")) as f:
 ours, madeira = os.path.join(here, "out"), sys.argv[1] if len(sys.argv) > 1 else "D:/dd-ios-wine/Madeira/app/Madeira"
 files = {"without.txt": os.path.join(here, "without.txt")}
 for root, names in ((madeira, ("arm64ec-windows", "aarch64-windows", "prefix-template.tar.gz")),
-                    (ours, ("arm64ec-windows", "i386-windows", "libwindows.dylib", "windows.state"))):
+                    (ours, ("arm64ec-windows", "aarch64-windows", "i386-windows", "libwindows.dylib", "windows.state"))):
     for name in names:
         top = os.path.join(root, name)
         found = [top] if os.path.isfile(top) else [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs]

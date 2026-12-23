@@ -66,10 +66,11 @@ for path in ("app/Madeira/WineProcessBridge.m", "app/Madeira/WineServerBridge.m"
 swap("build/ntdll-unix/virtual_ios.c", [("if (anon_mmap_fixed( (void *)(uintptr_t)IOS_CAGE_BASE, IOS_CAGE_REAL_SIZE, PROT_NONE, 0 ) != MAP_FAILED)", "if (0 /* not next to Steam */)")])
 # Valve's lsteamclient.dll (Proton), has its other half in our library (inside.sh steam).
 swap("build/ntdll-unix/virtual_ios.c", [
-    ("extern const void *ws2_32_unix_call_funcs[];", "extern const void *ws2_32_unix_call_funcs[];" + chr(10) + "extern const void *lsteamclient_unix_call_funcs[];"),
+    ("extern const void *ws2_32_unix_call_funcs[];", "extern const void *ws2_32_unix_call_funcs[];" + chr(10) + "extern const void *lsteamclient_unix_call_funcs[], *lsteamclient_unix_call_wow64_funcs[];"),
     ("} else if (match && strstr(match, " + chr(34) + "ws2_32" + chr(34) + ")) {",
      "} else if (match && strstr(match, " + chr(34) + "steamclient" + chr(34) + ")) {" + chr(10) + "            libname = " + chr(34) + "lsteamclient" + chr(34) + ";" + chr(10)
      + "            funcs64 = (const void *)lsteamclient_unix_call_funcs;" + chr(10)
+     + "            funcs_wow64 = (const void *)lsteamclient_unix_call_wow64_funcs;" + chr(10)
      + "        } else if (match && strstr(match, " + chr(34) + "ws2_32" + chr(34) + ")) {"),
 ])
 # A second name for the log. Apple's file service does not open files that have two.

@@ -94,3 +94,35 @@ swap("build/ntdll-unix/loader_ios.c", [
 ])
 # lsteamclient has more calls than any library of Wine's.
 swap("build/ntdll-unix/signal_arm64_ios.c", [("IOS_UNIXLIB_MAX_CODE     0x1000", "IOS_UNIXLIB_MAX_CODE     0x4000"), ('IOS_UNIXLIB_MAX_CODE_STR "0x1000"', 'IOS_UNIXLIB_MAX_CODE_STR "0x4000"')])
+# Steam starts a 32-bit game from its own steam.exe, an ARM64EC program. The 64-bit half of a 32-bit program is plain ARM64 and needs that kind of ntdll.
+swap("build/ntdll-unix/loader_ios.c", [
+    ("static int ios_load_child_ec_ntdll( PEB *child_peb )", "static int ios_load_child_ec_ntdll( PEB *child_peb, WORD machine )"),
+    ("const char *pe_dir = get_pe_dir( IMAGE_FILE_MACHINE_AMD64 );  /* owner-aware", "const char *pe_dir = get_pe_dir( machine );  /* owner-aware"),
+    ("                                   IMAGE_FILE_MACHINE_AMD64, FALSE, 0 );\n    if (status == STATUS_IMAGE_NOT_AT_BASE) status = virtual_relocate_module( module );\n    if (status)\n    {\n        dprintf(2, \"[ec-child-ntdll] FAILED",
+     "                                   machine, FALSE, 0 );\n    if (status == STATUS_IMAGE_NOT_AT_BASE) status = virtual_relocate_module( module );\n    if (status)\n    {\n        dprintf(2, \"[ec-child-ntdll] FAILED"),
+    ("    if (!child_peb->EcCodeBitMap) child_peb->EcCodeBitMap = ios_arm64ec_bitmap_base();\n    dprintf(2, \"[ec-child-ntdll] EcCodeBitMap",
+     "    if (machine == IMAGE_FILE_MACHINE_ARM64)\n    {\n        void *block = (void *)find_named_export( module, exports, \"LdrSystemDllInitBlock\" );\n"
+     "        if (!block) return -1;\n        memcpy( block, pLdrSystemDllInitBlock, sizeof(*pLdrSystemDllInitBlock) );\n        ios_jit_sync_write( block, sizeof(*pLdrSystemDllInitBlock) );\n    }\n"
+     "    else if (!child_peb->EcCodeBitMap) child_peb->EcCodeBitMap = ios_arm64ec_bitmap_base();\n    dprintf(2, \"[ec-child-ntdll] EcCodeBitMap"),
+    ("        if (ios_cur_image_info()->Machine == IMAGE_FILE_MACHINE_AMD64 && !is_arm64ec())\n        {\n            CHILD_STAGE( \"load_child_ec_ntdll\" );\n            if (ios_load_child_ec_ntdll( child_peb ) != 0)",
+     "        if (is_arm64ec() != (ios_cur_image_info()->Machine == IMAGE_FILE_MACHINE_AMD64))\n        {\n            CHILD_STAGE( \"load_child_ec_ntdll\" );\n            if (ios_load_child_ec_ntdll( child_peb, is_arm64ec() ? IMAGE_FILE_MACHINE_ARM64 : IMAGE_FILE_MACHINE_AMD64 ) != 0)"),
+])
+# system32 has the ARM64EC files in such a session; those for the 64-bit half of a 32-bit program are next to it.
+swap("wine/dlls/ntdll/unix/file.c", [
+    ("#ifndef _WIN64\n        get_redirect( attr, nt_name );\n#endif\n        status = nt_to_unix_file_name( attr, nt_name, unix_name_ret, disposition, open_reparse );\n",
+     "#ifndef _WIN64\n        get_redirect( attr, nt_name );\n#endif\n"
+     "        extern int ios_is_arm64ec_cur(void);\n"
+     "        static const WCHAR ecW[] = u\"\\\\??\\\\C:\\\\windows\\\\system32\\\\\", plainW[] = u\"\\\\??\\\\C:\\\\windows\\\\sysaa64\\\\\";\n"
+     "        const ULONG ec = ARRAY_SIZE(ecW) - 1, plain = ARRAY_SIZE(plainW) - 1;\n\n"
+     "        status = STATUS_NO_SUCH_FILE;\n"
+     "        if (is_arm64ec() && !attr->RootDirectory && lenW > ec && !wcsnicmp( orig->Buffer, ecW, ec ) && !ios_is_arm64ec_cur() &&\n"
+     "            (nt_name->Buffer = malloc( lenW * sizeof(WCHAR) )))\n        {\n"
+     "            memcpy( nt_name->Buffer, plainW, plain * sizeof(WCHAR) );\n"
+     "            memcpy( nt_name->Buffer + plain, orig->Buffer + ec, (lenW - ec) * sizeof(WCHAR) );\n"
+     "            nt_name->Buffer[lenW - 1] = 0;\n"
+     "            nt_name->Length = (lenW - 1) * sizeof(WCHAR);\n            nt_name->MaximumLength = lenW * sizeof(WCHAR);\n"
+     "            attr->ObjectName = nt_name;\n"
+     "            if ((status = nt_to_unix_file_name( attr, nt_name, unix_name_ret, FILE_OPEN, open_reparse )))\n            {\n"
+     "                free( nt_name->Buffer );\n                nt_name->Buffer = NULL;\n                free( *unix_name_ret );\n                *unix_name_ret = NULL;\n                attr->ObjectName = orig;\n            }\n        }\n"
+     "        if (status) status = nt_to_unix_file_name( attr, nt_name, unix_name_ret, disposition, open_reparse );\n"),
+])
