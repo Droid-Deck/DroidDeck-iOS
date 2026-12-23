@@ -27,6 +27,7 @@ static bool on_chip;  // the graphics chip paints the pages; Documents/cefsoft.t
 void metal_fix(NSString *angle_shaders);
 extern NSString *own_folder(void), *valve_folder;
 extern int (*valve_program(const char *name))(int, char **);
+extern void *valve_load(const char *name);
 extern void valve_works(void);
 static volatile bool drawn;
 bool cef_host_loaded(void) { return drawn; }
@@ -479,6 +480,17 @@ static NSString *lay_out(void) {  // the folders Chromium expects around its pro
     if (![fm fileExistsAtPath:program]) [NSData.data writeToFile:program atomically:YES];
     return app;
 }
+// Steam's library keeps a list of the connections to it. Every new one can move the list in memory, while Steam's main thread reads it without a lock. On a
+// Mac the helper is a process with a list of its own; here it shares Steam's. So the list gets its size now: the main thread only reads once the helper runs.
+static void size_connection_list(void) {
+    enum { MANY = 32 };
+    void *lib = valve_load("steamclient.dylib");
+    int (*open)(void) = dlsym(lib, "Steam_CreateSteamPipe"), all[MANY], n = 0;
+    bool (*close)(int) = dlsym(lib, "Steam_BReleaseSteamPipe");
+    while (open && close && n < MANY && (all[n] = open())) n++;
+    probe_log("helper: room for %d connections", n);
+    while (n) close(all[--n]);
+}
 static void start_helper(char *const argv[]) {
     static int started;
     if (started++) { probe_log("helper: asked to start again"); return; }
@@ -514,6 +526,7 @@ static void start_helper(char *const argv[]) {
     NSThread *t = [[NSThread alloc] initWithBlock:^{
         int (*start)(int, char **) = valve_program("Steam Helper");
         if (!start) return;
+        size_connection_list();
         probe_log("helper: starting at %p", start);
         int r = start(n, list);
         probe_log("helper: ended with %d", r);
