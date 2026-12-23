@@ -109,6 +109,17 @@ EX @interface NSScreen : MSAbsorb
 - (NSDictionary *)deviceDescription { return @{ @"NSScreenNumber" : @1 }; }
 - (id)colorSpace { return [NSClassFromString(@"NSColorSpace") performSelector:NSSelectorFromString(@"sRGBColorSpace")]; }
 @end
+// Steam's main loop takes its pause in here, while it waits for a key or the mouse. Those come another way (CefHost.m), so there is only the pause.
+EX @interface NSApplication : MSAbsorb
+@end
+@implementation NSApplication
++ (NSApplication *)sharedApplication { static NSApplication *a; static dispatch_once_t o; dispatch_once(&o, ^{ a = [NSApplication new]; }); return a; }
+- (id)nextEventMatchingMask:(unsigned long long)mask untilDate:(NSDate *)date inMode:(NSString *)mode dequeue:(BOOL)take {
+    NSTimeInterval left = date.timeIntervalSinceNow;
+    if (left > 0) [NSThread sleepForTimeInterval:MIN(left, 0.1)];
+    return nil;
+}
+@end
 EX @interface NSWorkspace : MSAbsorb
 @end
 @implementation NSWorkspace
