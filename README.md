@@ -57,10 +57,12 @@ python wine/pack.py
 
 ## Working on it
 
-With an iPhone on USB, `dev.sh` replaces the app's code without signing or installing it again (about 20 s). Put the app's id on the phone, with
-what the sideloading tool added to it, in `.phone-app`, and `pip install -r tools/requirements.txt` in `venv`.
+With an iPhone on USB, `dev.sh` signs and installs the app, and after that replaces its code without signing it again (about 20 s). It needs Rust, and
+`pip install -r tools/requirements.txt` in `venv`.
 
 ```sh
+bash dev.sh login      # once: sign in with an Apple ID; a free one will do
+bash dev.sh install    # build, sign and install; or an IPA: bash dev.sh install DroidDeck.ipa
 bash dev.sh            # build, copy, start unlocked from the PC, show the log
 bash dev.sh windows    # copy a newly built Wine
 bash dev.sh clean      # back to what the app came with
@@ -68,6 +70,7 @@ bash dev.sh clean      # back to what the app came with
 
 | Tool | |
 |---|---|
+| `tools/install` | signs an IPA and installs it, for `dev.sh install` |
 | `tools/again.sh <name> <times>` | starts Steam, then plays and quits a game that many times, with memory use and crashes |
 | `tools/win.sh <seconds> <program>` | runs one Windows program without Steam |
 | `tools/cdp.py <page> <file or -e code>` | runs JavaScript in one of Steam's pages |

@@ -4,7 +4,9 @@
 #   dev.sh [secs]        build, copy, start, wait secs (default 8)
 #   dev.sh run [secs]    start again without building
 #   dev.sh windows       copy Wine (wine/make.sh) and its files to the iPhone
-#   dev.sh clean         remove both from the iPhone, so that the app uses what it came with
+#   dev.sh login         once: sign in with an Apple ID for signing; the password is typed there and kept in the system's credential store
+#   dev.sh install [ipa] sign the app (built now, or the IPA given) and install it on the iPhone over USB
+#   dev.sh clean        remove both from the iPhone, so that the app uses what it came with
 cd "$(dirname "$0")" || exit 1
 export NO_COLOR=1 MSYS_NO_PATHCONV=1
 B=$(cat .phone-app) PY=./venv/Scripts/python.exe
@@ -20,7 +22,13 @@ start() {
   for f in shell.log probe.log; do timeout 25 $PY tools/pull.py Documents/$f logs/$f >/dev/null 2>&1; done
   cat logs/shell.log
 }
+install() { CARGO_TARGET_DIR=$PWD/build/install cargo run -q --release --manifest-path tools/install/Cargo.toml -- "$@"; }
 case $1 in
+  login) install login ;;
+  install)
+    [ -n "$2" ] || bash build.sh || exit 1
+    team=$(install "${2:-build/DroidDeck.ipa}") || exit 1
+    echo "com.droiddeck.ios.$team" | tee .phone-app ;;
   run) start "$2" ;;
   windows)
     M=${MADEIRA_SRC:-D:/dd-ios-wine/Madeira}/app/Madeira OUT=$PWD/wine/out

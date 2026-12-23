@@ -1,0 +1,15 @@
+[package]
+name = "install"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+idevice = { version = "0.1.68", features = ["usbmuxd"] }
+isideload = "0.6.3"
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
+rootcause = "0.13.0"
+rpassword = "7"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+tracing-subscriber = "0.3.23"

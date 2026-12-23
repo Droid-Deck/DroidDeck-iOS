@@ -1,0 +1,102 @@
+//! install login            signs in with an Apple ID; the password is typed here and kept in the system's credential store
+//! install logout           forgets the login; the signing key stays, so that signing in again does not need another certificate
+//! install <app.ipa>        signs the app and installs it on the iPhone connected over USB; prints the id it has there
+//!
+//! A free Apple ID will do. An existing certificate is never revoked: when Apple allows no more, this stops and says so.
+
+use std::io::{Write, stdin, stdout};
+
+use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection};
+use isideload::{
+    anisette::remote_v3::RemoteV3AnisetteProvider,
+    auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
+    dev::developer_session::DeveloperSession,
+    sideload::{
+        SideloaderBuilder,
+        builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior},
+        sideloader::Sideloader,
+    },
+    util::{
+        callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox},
+        keyring_storage::KeyringStorage,
+    },
+};
+use keyring::Entry;
+use rootcause::prelude::*;
+
+const SERVICE: &str = "droiddeck-install";
+const ANISETTE: &str = "https://mac-ani.jkcoxson.com";
+
+type Signer = Sideloader<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>;
+
+fn ask(what: &str) -> Result<String, Report> {
+    print!("{what}: ");
+    stdout().flush()?;
+    let mut line = String::new();
+    stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+async fn code(asked: TwoFactorCallbackParams) -> Result<TwoFactorCallbackResponse, Report> {
+    if let Some(e) = asked.last_error {
+        println!("{e}");
+    }
+    let code = ask("Code from Apple")?;
+    Ok(if code.is_empty() { TwoFactorCallbackResponse::Abort } else { TwoFactorCallbackResponse::SubmitCode(code) })
+}
+
+async fn sign_in(email: &str, password: &str) -> Result<Signer, Report> {
+    let storage = || Box::new(KeyringStorage::new(SERVICE.into()));
+    let anisette = std::env::var("ANISETTE").unwrap_or(ANISETTE.into());
+    let mut account = AppleAccount::builder(email)
+        .anisette_provider(
+            RemoteV3AnisetteProvider::default_provider()?.set_serial_number("0".into()).set_storage(storage()).set_url(&anisette),
+        )
+        .login(password, Box::new(|asked| Box::pin(code(asked))))
+        .await?;
+    let session = DeveloperSession::from_account(&mut account).await?;
+    Ok(SideloaderBuilder::new(session, email.into())
+        .machine_name("DroidDeck".into())
+        .storage(storage())
+        .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ExtensionsBehavior::ReuseMain))
+        .max_certs_behavior(MaxCertsBehavior::Error)
+        .build())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Report> {
+    tracing_subscriber::fmt().with_writer(std::io::stderr).with_target(false).without_time().init();
+    let entry = |name: &str| Entry::new(SERVICE, name);
+    match std::env::args().nth(1).as_deref() {
+        Some("login") => {
+            let email = ask("Apple ID")?.to_lowercase();
+            let password = rpassword::prompt_password("Password (not shown): ")?;
+            sign_in(&email, &password).await?;
+            entry("apple-id")?.set_password(&email)?;
+            entry("password")?.set_password(&password)?;
+            println!("Signed in. The login is in the system's credential store as {SERVICE}; `install logout` removes it.");
+        }
+        Some("logout") => {
+            for name in ["apple-id", "password"] {
+                let _ = entry(name)?.delete_credential();
+            }
+            println!("Forgotten.");
+        }
+        Some(app) if !app.starts_with('-') => {
+            let (Ok(email), Ok(password)) = (entry("apple-id")?.get_password(), entry("password")?.get_password()) else {
+                bail!("Not signed in: run `install login` first");
+            };
+            let mut usb = UsbmuxdConnection::default().await?;
+            let phones = usb.get_devices().await?;
+            let Some(phone) = phones.iter().find(|p| matches!(p.connection_type, Connection::Usb)) else {
+                bail!("No iPhone is connected over USB");
+            };
+            let mut signer = sign_in(&email, &password).await?;
+            let phone = phone.to_provider(UsbmuxdAddr::from_env_var()?, SERVICE);
+            signer.install_app(&phone, app.into(), true, None::<fn(f32) -> std::future::Ready<()>>, None).await?;
+            println!("{}", signer.get_team().await?.team_id);
+        }
+        _ => bail!("install login | logout | <app.ipa>"),
+    }
+    Ok(())
+}
