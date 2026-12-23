@@ -52,6 +52,8 @@ here = Path(__file__).resolve().parent.parent
 pack, proton = here / "wine/out/pack", Path(sys.argv[1])
 without = set((pack / "without.txt").read_text().split())
 for ours, theirs in (("arm64ec-windows", "aarch64-windows"), ("aarch64-windows", "aarch64-windows"), ("i386-windows", "i386-windows")):
+    if not (proton / theirs).exists():
+        continue
     have = {p.name: Pe(p).exports() for p in (pack / ours).iterdir()}
     gaps = {}
     for p in sorted((proton / theirs).iterdir()):

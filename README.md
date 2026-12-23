@@ -9,7 +9,7 @@ An early version: expect rough edges.
 
 At its first start the app downloads **Steam from Valve's servers**, checks it against Valve's hashes, and never changes it. Steam runs in
 its SteamOS mode. Windows games run on the files of the Proton that Steam downloads, with Wine's lower half, FEX and DXMT built for the iPhone and its
-GPU. Nothing of Valve's is in this repository or in the app.
+GPU. Both 64-bit and 32-bit games work. Nothing of Valve's is in this repository or in the app.
 
 ## Installing
 
@@ -58,7 +58,7 @@ gets it from, and `app/windows-pack.json`, which says where it is, into a commit
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources
-bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt steam link
+bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt steam wow link
 python wine/pack.py
 ```
 
@@ -79,12 +79,13 @@ bash dev.sh clean      # back to what the app came with
 | Tool | |
 |---|---|
 | `tools/install` | signs an IPA and installs it, for `dev.sh install` |
-| `tools/soak.sh <times>` | plays and quits a game that many times, with memory use and crashes. Take Steam offline first (`tools/offline.js`) |
+| `tools/soak.sh <times> [app ids]` | plays and quits games that many times, with memory use and crashes. Take Steam offline first (`tools/offline.js`) |
 | `tools/touch.py <steps>` | touches the on-screen controls and takes screenshots, but only while the app is in front |
 | `tools/win.sh <seconds> <program>` | runs one Windows program without Steam |
 | `tools/cdp.py <page> <file>` | runs JavaScript in one of Steam's pages |
 | `tools/slog.sh`, `tools/crash.sh` | Steam's logs, newest crash report |
 | `tools/stacks.py`, `tools/whereis.py` | where every thread is; which function an address belongs to |
+| `tools/gaps.py <Proton's files>` | functions that Proton's Windows files want from ours and that ours lack |
 | `tools/scfind.py`, `tools/objcfn.py`, `tools/findref.py`, `tools/arm.py` | read libraries |
 
 ## License

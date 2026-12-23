@@ -152,6 +152,13 @@ static void ended(int code) {
     probe_log("game: %d connections to Steam closed", closed);
     if (game_over) game_over(code);
 }
+static bool is_32bit(NSString *program) {
+    NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath:program];
+    NSData *d = [h readDataOfLength:4096];
+    [h closeFile];
+    uint32_t at = d.length > 64 ? *(uint32_t *)((char *)d.bytes + 60) : 0;
+    return at && at + 6ul <= d.length && *(uint16_t *)((char *)d.bytes + at + 4) == 0x14c;
+}
 static bool run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     int n = 0;
     while (argv[n]) n++;
@@ -187,6 +194,8 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     pid_t (*number)(void) = dlsym(RTLD_DEFAULT, "running_game");
     set_numbers((uint32_t)strtoul(id, NULL, 10), number ? number() : getpid());
     setenv("MADEIRA_STEAM_APPID", id, 1);
+    // A 32-bit program needs 4 GB of addresses in one place, which has to be taken before anything else of the game is there
+    if (is_32bit(program)) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);
 }
@@ -204,6 +213,11 @@ static void ask_to_close(void) {
     [window.rootViewController presentViewController:a animated:YES completion:nil];
 }
 // Steam's threads have no autorelease pool.
+// How many pictures games have drawn so far, for the log
+uint64_t game_pictures(void) {
+    uint64_t (*count)(void) = lib ? dlsym(lib, "windows_pictures") : NULL;
+    return count ? count() : 0;
+}
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
         bool good = run(argv, env, folder, over);

@@ -395,6 +395,8 @@ static int files_before;
 static int standard[3];
 static void put_back_standard(void) { for (int i = 0; i < 3; i++) if (standard[i] >= 0) { REAL(dup2)(standard[i], i); REAL(close)(standard[i]); } }
 __attribute__((visibility("default"))) bool windows_can_start(void) { return !unclean; }
+extern uint64_t madeira_get_present_count(void);
+__attribute__((visibility("default"))) uint64_t windows_pictures(void) { return madeira_get_present_count(); }
 bool session_begin(NSString *folder) {
     if (!started) {
         pthread_key_create(&living, leaving);

@@ -19,6 +19,7 @@ extern void *valve_load(const char *name);
 extern int (*valve_program(const char *name))(int, char **);
 extern NSString *own_folder(void);
 extern void *shell_view(const char *path, size_t *size, bool *known);
+extern uint64_t game_pictures(void);
 
 EX void probe_log(const char *fmt, ...) {
     char line[2048]; struct timeval t; gettimeofday(&t, NULL);
@@ -145,6 +146,10 @@ static void tell_memory(void) {
         vm_deallocate(mach_task_self(), (vm_address_t)all, count * sizeof *all);
     }
     probe_log("busy:%s", busy);
+    static uint64_t drawn, when;
+    uint64_t pictures = game_pictures(), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (pictures != drawn) probe_log("game: %.1f pictures a second", (pictures - drawn) * 1e9 / (now - when));
+    drawn = pictures; when = now;
     probe_log("memory: %llu MB in use, graphics %lu MB, by label%s", v.phys_footprint >> 20, (unsigned long)[MTLCreateSystemDefaultDevice() currentAllocatedSize] >> 20, line);
 }
 extern void leaks_start(void), sample_threads(void);
