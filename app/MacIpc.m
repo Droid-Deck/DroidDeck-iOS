@@ -373,15 +373,18 @@ EX int Zladdr(const void *at, Dl_info *i) {
     }
     return r;
 }
-// Address space. An app gets 63 GB of it; Chromium reserves two pools of 16 GB, and each of its script engines three tables of 512 MB, of which
-// only the start is ever used. When nothing else is free, tables go to the end of a pool: the pool would need 4 GB of real memory, more than an
-// app may use, to get there. What is given back there stays reserved, so that nothing else lands inside a pool.
+// Address space. An app gets 63 GB of it; Chromium reserves two pools of 16 GB, and each of its script engines three tables of 512 MB. It fills those from
+// the start and uses less than 1 MB of each, so they get 64 MB (8 million entries), and what would be the rest of a table is there for all: Steam starts
+// another engine for a page now and then, and programs for Windows need whole pieces of 4 GB. When nothing else is free, tables go to the end of a pool:
+// the pool would need 4 GB of real memory, more than an app may use, to get there. What is given back there stays reserved, so that nothing else lands
+// inside a pool.
 #define GB ((size_t)1 << 30)
-enum { TABLE = 513 << 20, TABLES = 23 };
+enum { TABLE = 64 << 20, TABLES = 192 };
 static struct { uintptr_t from; int count; bool lent[TABLES]; } pools[2];
 static int pool_count;
 static struct { uintptr_t at; size_t size; } oversize;  // a reservation larger than a pool, of which the aligned part is kept
 static pthread_mutex_t lending = PTHREAD_MUTEX_INITIALIZER;
+static struct { uintptr_t at; size_t more; } tables[256];  // more: what was asked for beyond 512 MB, to cut an aligned piece from, and is given back at once
 
 // The end of the second pool, which is no whole 4 GB (lend_window), is for the browser itself.
 static int own_end(void) { return pool_count > 1 ? (int)(((pools[1].from + (size_t)pools[1].count * TABLE) / (4 * GB) * (4 * GB) - pools[1].from + TABLE - 1) / TABLE) : TABLES; }
@@ -391,23 +394,51 @@ static void *lend(void) {
     for (int i = own_end(); pool_count > 1 && i < pools[1].count && p == MAP_FAILED; i++)
         if (!pools[1].lent[i]) { pools[1].lent[i] = true; p = (void *)(pools[1].from + (size_t)i * TABLE); }
     for (int k = 0; k < pool_count; k++) for (int i = 0; i < pools[k].count && p == MAP_FAILED; i++)
-        if (!pools[k].lent[i]) { pools[k].lent[i] = true; p = (void *)(pools[k].from + (size_t)i * TABLE); }
+        if (!pools[k].lent[pools[k].count - 1 - i]) { pools[k].lent[pools[k].count - 1 - i] = true; p = (void *)(pools[k].from + (size_t)(pools[k].count - 1 - i) * TABLE); }
     pthread_mutex_unlock(&lending);
     return p;
 }
-// A game gets the end of the first pool as long as it runs (wine/Session.m). It stays reserved, so that nothing of the system's comes to lie in it.
+static void *new_table(size_t size) {
+    void *p = mmap(NULL, 2 * TABLE, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, VM_MAKE_TAG(255), 0);  // Chromium's own label
+    if (p != MAP_FAILED) {
+        uintptr_t from = (uintptr_t)p, at = (from + TABLE - 1) / TABLE * TABLE;
+        if (at > from) munmap(p, at - from);
+        if (from + 2 * TABLE > at + TABLE) munmap((void *)(at + TABLE), from + TABLE - at);
+        p = (void *)at;
+    } else p = lend();
+    if (p == MAP_FAILED) return p;
+    pthread_mutex_lock(&lending);
+    int i = 0;
+    while (i < 256 && tables[i].at) i++;
+    if (i < 256) { tables[i].at = (uintptr_t)p; tables[i].more = size - GB / 2; }
+    pthread_mutex_unlock(&lending);
+    return i < 256 ? p : MAP_FAILED;
+}
+// Whether this belongs to a table; then *size becomes what is really there of it.
+static bool table_goes(uintptr_t at, size_t *size) {
+    bool is = false;
+    pthread_mutex_lock(&lending);
+    for (int i = 0; i < 256 && !is; i++) {
+        if (!tables[i].at) continue;
+        if (tables[i].more && at == tables[i].at + GB / 2 && *size == tables[i].more) { tables[i].more = 0; *size = 0; is = true; }
+        else if (at == tables[i].at && *size >= GB / 2) { tables[i].at = 0; *size = TABLE; is = true; }
+    }
+    pthread_mutex_unlock(&lending);
+    return is;
+}
+// A game gets the start of what is not used of the first pool as long as it runs (wine/Session.m). It stays reserved, so that nothing of the system's comes to lie in it.
 static int game_first = -1, game_last;
 EX void *lend_to_game(size_t *size) {
-    int for_browser = 6;  // it may start another script engine meanwhile
+    int for_browser = 12;  // it may start other script engines meanwhile
     void *p = NULL;
     pthread_mutex_lock(&lending);
     for (int i = own_end(); pool_count > 1 && i < pools[1].count; i++) for_browser -= !pools[1].lent[i];
     if (pool_count && game_first < 0) {
-        int i = game_last = pools[0].count;
-        while (i > MAX(for_browser, 0) && !pools[0].lent[i - 1]) i--;
-        if (i < game_last) {
-            game_first = i;
-            for (int j = i; j < game_last; j++) pools[0].lent[j] = true;
+        int n = 0;
+        while (n < pools[0].count - MAX(for_browser, 0) && !pools[0].lent[n]) n++;
+        if (n) {
+            game_first = 0; game_last = n;
+            for (int j = 0; j < n; j++) pools[0].lent[j] = true;
         }
     }
     if (game_first >= 0) { p = (void *)(pools[0].from + (size_t)game_first * TABLE); *size = (size_t)(game_last - game_first) * TABLE; }
@@ -455,10 +486,12 @@ EX int Zunmap(void *at, size_t size) {
         pool_there(start, end);
         oversize.at = 0;
     }
+    bool table = table_goes(p, &size);
+    if (table && !size) return 0;
     for (int k = 0; k < pool_count; k++) {
         if (p < pools[k].from || p >= pools[k].from + (size_t)pools[k].count * TABLE) continue;
         if (mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED) return -1;
-        if (size >= GB / 2) { pthread_mutex_lock(&lending); pools[k].lent[(p - pools[k].from) / TABLE] = false; pthread_mutex_unlock(&lending); }
+        if (table) { pthread_mutex_lock(&lending); pools[k].lent[(p - pools[k].from) / TABLE] = false; pthread_mutex_unlock(&lending); }
         return 0;
     }
     return munmap(at, size);
@@ -472,10 +505,9 @@ EX void *Zmap(void *at, size_t size, int prot, int flags, int fd, off_t offset) 
         if (p == (void *)place) { oversize.at = place; oversize.size = top - place; return p; }
         if (p != MAP_FAILED) munmap(p, top - place);
     }
-    void *p = mmap(at, size, prot, flags, fd, offset);
+    void *p = reserve && size >= GB / 2 && size <= GB / 2 + (1 << 20) ? new_table(size) : mmap(at, size, prot, flags, fd, offset);
     if (p != MAP_FAILED && reserve && size > 16 * GB) { oversize.at = (uintptr_t)p; oversize.size = size; }
     if (p != MAP_FAILED && reserve && size == 16 * GB && !((uintptr_t)p % size)) pool_there((uintptr_t)p, (uintptr_t)p + size);  // it lay right at once
-    if (p == MAP_FAILED && reserve && size >= GB / 2 && size <= TABLE) p = lend();
     if (p == MAP_FAILED && probe_log) { int e = errno; probe_log("memory: %zu MB refused (protection %x, flags %x): %d", size >> 20, prot, flags, e); errno = e; }
     return p;
 }
