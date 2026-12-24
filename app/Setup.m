@@ -513,7 +513,12 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 }
 - (void)shareLog {
     NSURL *log = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask][0];
-    UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[[log URLByAppendingPathComponent:@"shell.log"]] applicationActivities:nil];
+    NSMutableArray *files = [NSMutableArray new];
+    for (NSString *name in @[@"shell-before.log", @"shell.log"]) {
+        NSURL *file = [log URLByAppendingPathComponent:name];
+        if ([file checkResourceIsReachableAndReturnError:nil]) [files addObject:file];
+    }
+    UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
     a.popoverPresentationController.sourceView = self.view;
     [self presentViewController:a animated:YES completion:nil];
 }

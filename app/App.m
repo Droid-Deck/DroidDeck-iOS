@@ -6,12 +6,14 @@
 #include <mach/mach.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <os/proc.h>
 #include <signal.h>
 #include <sys/time.h>
 
 #define EX __attribute__((visibility("default")))
-static int log_fd = -1;
+static int log_fd = -1, notes_fd = -1;
 static UILabel *title;
+static UIView *title_in;
 static NSString *documents, *steam_dir;
 NSString *valve_folder;  // Valve's packages as downloaded and unpacked
 extern bool valve_open(NSString *folder, NSString *links);
@@ -20,6 +22,7 @@ extern int (*valve_program(const char *name))(int, char **);
 extern NSString *own_folder(void);
 extern void *shell_view(const char *path, size_t *size, bool *known);
 extern uint64_t game_pictures(void);
+extern bool cef_host_loaded(void);
 
 EX void probe_log(const char *fmt, ...) {
     char line[2048]; struct timeval t; gettimeofday(&t, NULL);
@@ -33,16 +36,48 @@ static void crashed(int sig, siginfo_t *si, void *ctx) {
     ucontext_t *u = ctx;
     char b[192]; int n = snprintf(b, sizeof b, "CRASH signal %d at %p, pc %p, lr %p\n", sig, si->si_addr,
                                   (void *)u->uc_mcontext->__ss.__pc, (void *)u->uc_mcontext->__ss.__lr);
-    write(log_fd, b, n);
-    void *f[60]; backtrace_symbols_fd(f, backtrace(f, 60), log_fd);
+    void *f[60]; int deep = backtrace(f, 60);
+    write(log_fd, b, n); backtrace_symbols_fd(f, deep, log_fd);
+    write(notes_fd, b, n); backtrace_symbols_fd(f, deep, notes_fd);
     signal(sig, SIG_DFL); raise(sig);
+}
+// The short log that the player can share (Setup.m). Nothing that Steam or a game writes goes there.
+static void tell(const char *fmt, ...) {
+    char line[300];
+    va_list a; va_start(a, fmt); vsnprintf(line, sizeof line, fmt, a); va_end(a);
+    probe_log("%s", line);
+    dprintf(notes_fd, "%s\n", line);
 }
 static void catch_crashes(void) {
     struct sigaction s = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO};
     int sigs[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE, SIGSYS};
     for (int i = 0; i < 7; i++) sigaction(sigs[i], &s, NULL);
 }
-static void say(NSString *s) { dispatch_async(dispatch_get_main_queue(), ^{ title.text = s; }); }
+static void say(NSString *s) { tell("%s", s.UTF8String); dispatch_async(dispatch_get_main_queue(), ^{ title.text = s; [title_in addSubview:title]; }); }
+// The title stays in front of Steam's screen until there is something on it.
+static void watch_start(void) {
+    __block bool warned = false;
+    uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    [NSTimer scheduledTimerWithTimeInterval:.1 repeats:YES block:^(NSTimer *t) {
+        double after = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / 1e9;
+        size_t left = os_proc_available_memory() >> 20;
+        if (cef_host_loaded()) {
+            tell("Steam's first picture was there after %.1f s, with %zu MB of memory left", after, left);
+            [title removeFromSuperview];
+            [t invalidate];
+        } else if (!warned && after > 90) {
+            warned = true;
+            say(@"Steam shows no picture yet.\nIf it stays like this, close the app and open it again.\nThe log under Help tells what happened.");
+            tell("%zu MB of memory left", left);
+        }
+    }];
+}
+static void watch_memory(void) {
+    static bool low;
+    if (low || os_proc_available_memory() >> 20 >= 300) return;
+    low = true;
+    tell("less than 300 MB of memory left");
+}
 
 // What the macOS startup program exports for steamui.
 EX int SteamBootstrapper_GetEUniverse(void) { return 1; }
@@ -162,7 +197,7 @@ extern bool game_test(void), game_prepare(void);
 extern void controls_start(UIWindow *over);
 // Everything that brings code is loaded in the first seconds, so the debugger is only needed until then. Without it the app is faster, and
 // StikDebug can go to sleep. Chromium comes last. Development only: with Documents/debugger.txt it stays, to show crashes on the PC.
-extern bool cef_host_loaded(void);
+
 extern void valve_load_rest(void);
 extern void shell_leave_debugger(void);
 static void leave_when_loaded(void) {
@@ -222,19 +257,22 @@ EX void app_start(UIWindow *window, NSString *valve) {
     NSString *log = [documents stringByAppendingPathComponent:@"probe.log"];
     rename(log.fileSystemRepresentation, [documents stringByAppendingPathComponent:@"probe-before.log"].fileSystemRepresentation);
     log_fd = open(log.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    notes_fd = open([documents stringByAppendingPathComponent:@"shell.log"].UTF8String, O_WRONLY | O_CREAT | O_APPEND, 0644);
     dup2(log_fd, 1); dup2(log_fd, 2);
     lay_out();
     UIView *v = window.rootViewController.view;
     title = [[UILabel alloc] initWithFrame:v.bounds];
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    title.textColor = UIColor.whiteColor; title.font = [UIFont boldSystemFontOfSize:20];
+    title.textColor = UIColor.whiteColor; title.font = [UIFont boldSystemFontOfSize:20]; title.numberOfLines = 0;
     title.textAlignment = NSTextAlignmentCenter; title.text = @"Loading Steam";
-    [v addSubview:title];
+    title_in = v;
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     cef_host_show(v, steam_dir);
+    [v addSubview:title];
+    watch_start();
     controls_start(window);
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *x) { cef_host_fit(); }];
-    [NSTimer scheduledTimerWithTimeInterval:10 repeats:YES block:^(NSTimer *x) { dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    [NSTimer scheduledTimerWithTimeInterval:10 repeats:YES block:^(NSTimer *x) { watch_memory(); dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         tell_memory();
         if (!unlink([documents stringByAppendingPathComponent:@"sample.txt"].fileSystemRepresentation)) sample_threads();
     }); }];

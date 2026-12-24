@@ -197,7 +197,10 @@ NSString *shell_device(void) {
     return [NSString stringWithFormat:@"%s, iOS %@ (%s)", model, UIDevice.currentDevice.systemVersion, build];
 }
 void shell_notes(void) {
-    notes = fopen([NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"shell.log"].fileSystemRepresentation, "w");
+    // The log of the start before stays, for a player who comes back after one that went wrong. app.dylib adds to this file as well.
+    NSString *log = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"shell.log"];
+    rename(log.fileSystemRepresentation, [log.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"shell-before.log"].fileSystemRepresentation);
+    notes = fopen(log.fileSystemRepresentation, "a");
     uint32_t flags = 0;
     csops(getpid(), 0, &flags, sizeof flags);
     NSDictionary *app = NSBundle.mainBundle.infoDictionary;
