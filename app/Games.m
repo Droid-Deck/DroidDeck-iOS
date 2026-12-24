@@ -132,20 +132,56 @@ static char *const *with_settings(NSString *script, char *const env[], NSMutable
     for (size_t i = 0; i < given; i++) all[n++] = strdup(env[i]);
     return all;
 }
-static void prepare_windows(void) {
+static bool prepare_windows(void) {
     bool (*prepare)(void (*)(const char *, ...)) = load() ? dlsym(lib, "windows_prepare") : NULL;
-    if (prepare) prepare(probe_log);
+    if (!prepare) { probe_log("windows: preparation unavailable"); return false; }
+    if (!prepare(probe_log)) { probe_log("windows: preparation rejected"); return false; }
+    return true;
 }
 static bool is_32bit(NSString *program);
+static bool enough_addresses(uint64_t ceiling) {
+    return ceiling >= 0x7400000000ULL;
+}
+static bool test_space(void) {
+    task_vm_info_data_t vm = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) ||
+        count < TASK_VM_INFO_REV2_COUNT) {
+        probe_log("windows: test address range unavailable");
+        return false;
+    }
+    if (enough_addresses(vm.max_address)) return true;
+    probe_log("windows: insufficient address range for test");
+    return false;
+}
+static void finish_test_setup(NSString *documents) {
+    extern void shell_leave_debugger(void);
+    if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
+}
+// The engine also reports asynchronous startup errors through this callback.
+static void test_ended(int code) {
+    probe_log("windows: test engine result %d", code);
+}
 // Development only: Documents/windows.txt runs one program without Steam. Its lines are the program, its arguments, the folder to start in and variables.
 bool game_test(void) {
     NSString *documents = windows_folder().stringByDeletingLastPathComponent;
-    NSString *text = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"windows.txt"] encoding:NSUTF8StringEncoding error:nil];
-    if (!text.length) return false;
+    NSError *error = nil;
+    NSString *text = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"windows.txt"] encoding:NSUTF8StringEncoding error:&error];
+    if (!text && [error.domain isEqual:NSCocoaErrorDomain] && error.code == NSFileReadNoSuchFileError) return false;
+    if (!text) {
+        probe_log("windows: unreadable test request");
+        finish_test_setup(documents);
+        return true;
+    }
     NSMutableArray<NSString *> *line = [NSMutableArray new];
     for (NSString *s in [text componentsSeparatedByString:@"\n"]) [line addObject:[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
     while (line.count < 3) [line addObject:@""];
-    probe_log("windows: test of %s", line[0].UTF8String);
+    // A handled test must never fall through to a personal Steam session.
+    if (!line[0].length || !test_space()) {
+        if (!line[0].length) probe_log("windows: missing test program");
+        finish_test_setup(documents);
+        return true;
+    }
     NSString *proton = nil, *prefix = [documents stringByAppendingPathComponent:@"windows-test"];
     NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
     for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:common error:nil])
@@ -158,10 +194,14 @@ bool game_test(void) {
     if (proton) make_prefix(proton, prefix);
     if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1);
     // As when Steam runs: with a debugger every exception and signal stops the whole app.
-    extern void shell_leave_debugger(void);
-    prepare_windows();
-    if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
-    game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments) : given, NULL, NULL);
+    bool prepared = prepare_windows();
+    finish_test_setup(documents);
+    if (!prepared) {
+        for (int i = 0; i < n; ++i) free(given[i]);
+        return true;
+    }
+    if (!game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments) : given, NULL, test_ended))
+        probe_log("windows: test launch request rejected");
     return true;
 }
 // What Steam asks for when it starts a game with our compatibility tool: run waitforexitandrun <program> <arguments>. As with Proton, the game's Windows
@@ -380,7 +420,7 @@ static bool has_room(void) {
     bool right = has_right(@"com.apple.developer.kernel.increased-memory-limit");
     probe_log("game: %s, iOS %s, %zu MB left, addresses up to %llx, memory right %d", phone.machine, UIDevice.currentDevice.systemVersion.UTF8String,
               os_proc_available_memory() >> 20, i.max_address, right);
-    if (i.max_address >= 0x7400000000) return true;
+    if (enough_addresses(i.max_address)) return true;
     if (right) tell(@"Games can't run on this device", @"iOS gives apps fewer addresses here than Windows games need. Steam works, games don't.", nil, nil);
     else tell(@"Games can't run in this install", @"DroidDeck was installed without Apple's \u201cIncreased Memory Limit\u201d right. Steam works without it, games don't.\n\n"
               "Install the app again with a tool that gives it this right, such as iloader.", nil, nil);
