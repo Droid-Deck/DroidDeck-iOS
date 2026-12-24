@@ -573,6 +573,15 @@ static void update_codepage( UINT screen_dpi )
 swap("build/wineserver/fd_ios.c", [
     ("    if (g_madeira_srv_fgetpath == 1 && unix_fd != -1)\n    {\n", "    struct stat about;\n    if (!fstat( unix_fd, &about ) && (S_ISDIR( about.st_mode ) || about.st_nlink == 1))\n    {\n"),
 ])
+# Sleep(0) gives the processor away and comes back at once, as in Valve's Wine. Madeira let every call after the 256th sleep for 100 us; wined3d waits with it for its
+# graphics thread, and iOS slows down a program that sleeps so much: Peggle had 20 pictures a second instead of 58. Only one wait of more than 2 ms has naps, of 20 us.
+swap("wine/dlls/ntdll/unix/sync.c", [
+    ("        if (now - ios_last_yield_ns < 2000000ull) ios_yield_streak++; else ios_yield_streak = 0;\n        ios_last_yield_ns = now;\n",
+     "        static __thread unsigned long long began;\n        if (now - ios_last_yield_ns > 50000) began = now;\n        ios_yield_streak = now - began > 2000000 ? ios_ystreak + 1 : 0;\n        ios_last_yield_ns = now;\n"),
+    ('ios_ysleep = madeira_cfg_int( "yield-sleep-us", 100 );', 'ios_ysleep = madeira_cfg_int( "yield-sleep-us", 20 );'),
+    ("            usleep( (useconds_t)ios_ysleep );\n            return STATUS_SUCCESS;\n",
+     "            usleep( (useconds_t)ios_ysleep );\n            clock_gettime( CLOCK_MONOTONIC, &ts );\n            ios_last_yield_ns = (unsigned long long)ts.tv_sec * 1000000000ull + ts.tv_nsec;\n            return STATUS_SUCCESS;\n"),
+])
 # Above 0x7c00000000 every fault was answered with a writable page, as only FEX's own memory was there. Windows programs are there too by now: what they have
 # protected stays so, or FEX never hears that a program changed its own code.
 swap("build/ntdll-unix/signal_arm64_ios.c", [
