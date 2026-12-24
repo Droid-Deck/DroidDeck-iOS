@@ -2,7 +2,7 @@
 # Builds the iPhone half of Wine in a container and copies the libraries to wine/out.
 #   make.sh sync          fetch Madeira's pinned sources (GPL-3) and put them, our patches and the iPhone SDK in a Docker volume
 #   make.sh sync valve    just Valve's Wine (Proton's)
-#   make.sh <steps...>    run steps of inside.sh there: setup headers libs server ntdll win32u dlls llvm dxmt mesa steam wow fex link
+#   make.sh <steps...>    run steps of inside.sh there: setup headers libs server ntdll win32u dlls llvm dxmt mesa steam x64 wow fex link
 set -e
 cd "$(dirname "$0")"
 export MSYS_NO_PATHCONV=1
@@ -36,5 +36,7 @@ if [ "$1" = sync ]; then
   exit
 fi
 mkdir -p out
+BCDEC=80859ed3b7afb1c527a2a99d70c61457bea72d0c BCDEC_SHA=134520764d96f70a27db814173616c89ad85db95fbd3328417c7a8c77e7ca189
+echo "$BCDEC_SHA *out/bcdec.h" | sha256sum -c --status 2>/dev/null || { curl -sfL -o out/bcdec.h https://raw.githubusercontent.com/iOrange/bcdec/$BCDEC/bcdec.h && echo "$BCDEC_SHA *out/bcdec.h" | sha256sum -c --status; }  # decodes BC6H (bc6h.h)
 [ -s out/cacert.pem ] || curl -sfL -o out/cacert.pem https://curl.se/ca/cacert.pem  # Mozilla's list of whom to trust: an iPhone shows its own to no app
 docker run --rm -v $VOLUME:/work -v "$HERE:/ours" $IMAGE bash -c 'bash /ours/inside.sh "$@"; r=$?; cp -u /work/Madeira/app/Madeira/lib*.a /ours/out/ 2>/dev/null; exit $r' - "$@"

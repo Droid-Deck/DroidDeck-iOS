@@ -374,3 +374,5 @@ swap("app/Madeira/Winios/WiniosGL.m", [("    double minimum = gl_cap_frame_time(
 
 import xbox_pad
 xbox_pad.apply(swap)
+import bc6h
+bc6h.apply(swap)
