@@ -785,3 +785,77 @@ static void forget_wow64_strings(void)
 # As with Proton, only the games that its script names get a short list of extensions (MESA_EXTENSION_MAX_YEAR). Cut for all, it hid from wined3d what is newer than
 # 2009: every small write to a buffer copied half a megabyte there and back.
 swap("wine/dlls/opengl32/unix_wgl.c", [("return ctx->buffers ? 3072 : 0;", "return 0;")])
+
+# DXMT's own Windows part for screens and windows, as the 32-bit build has. Madeira's stand-in for it names a screen that no window is on, has three sizes,
+# and says yes to full screen without doing it: Unity found no sizes at all, and Prodeus stopped there.
+swap("dxmt/src/util/meson.build", [("elif host_machine.cpu_family() == 'aarch64' and host_machine.system() == 'windows'\n", "elif false\n")])
+
+# The screen has the sizes and depths that Proton shows (get_virtual_modes, Valve's), the depth that a program sets is the depth, and the saved size is the session's.
+swap("build/win32u-unix/sysparams_ios.c", [
+    ("static int ios_screen_def_w, ios_screen_def_h;\n", "static int ios_screen_def_w, ios_screen_def_h, ios_screen_depth = 32;\n"),
+    ("static const struct { short w, h; } ios_standard_modes[] =\n", """static const DEVMODEW *ios_modes( UINT *count )
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static DEVMODEW *modes;
+    static UINT32 n;
+
+    pthread_mutex_lock( &lock );
+    if (!modes)
+    {
+        DEVMODEW own = {.dmSize = sizeof(own), .dmBitsPerPel = 32, .dmDisplayFrequency = 60,
+                        .dmFields = DM_DISPLAYORIENTATION | DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY};
+        int w, h;
+
+        ios_screen_size( &w, &h );
+        own.dmPelsWidth = ios_screen_def_w;
+        own.dmPelsHeight = ios_screen_def_h;
+        if ((modes = get_virtual_modes( &own, &own, &own, 1, &n )))
+        {
+            memset( modes + n, 0, sizeof(*modes) );
+            qsort( modes, n, sizeof(*modes), mode_compare );
+        }
+    }
+    pthread_mutex_unlock( &lock );
+    if (count) *count = modes ? n : 0;
+    return modes;
+}
+
+#if 0
+static const struct { short w, h; } ios_standard_modes[] =
+"""),
+    ("static BOOL ios_virtual_enum_display_settings( DWORD index, DEVMODEW *devmode, DWORD flags )\n{\n", "#endif\nstatic BOOL ios_virtual_enum_display_settings( DWORD index, DEVMODEW *devmode, DWORD flags )\n{\n"),
+    ("        devmode->dmPelsWidth = sw;\n        devmode->dmPelsHeight = sh;\n",
+     "        devmode->dmPelsWidth = index == ENUM_CURRENT_SETTINGS ? sw : ios_screen_def_w;\n        devmode->dmPelsHeight = index == ENUM_CURRENT_SETTINGS ? sh : ios_screen_def_h;\n        if (index == ENUM_CURRENT_SETTINGS) devmode->dmBitsPerPel = ios_screen_depth;\n"),
+    ("""        int mw, mh;
+
+        if (!ios_mode_at_index( index, &mw, &mh ))
+""", """        UINT count;
+        const DEVMODEW *modes = ios_modes( &count );
+
+        if (index >= count)
+"""),
+    ("        devmode->dmPelsWidth = mw;\n        devmode->dmPelsHeight = mh;\n", "        memcpy( &devmode->dmFields, &modes[index].dmFields, offsetof(DEVMODEW, dmICMMethod) - FIELD_OFFSET(DEVMODEW, dmFields) );\n"),
+    ("static LONG ios_virtual_change_display_settings( UNICODE_STRING *devname, const DEVMODEW *devmode,\n                                                 DWORD flags )\n{\n",
+     "static const DEVMODEW *find_display_mode( const DEVMODEW *modes, DEVMODEW *devmode );\n\nstatic LONG ios_virtual_change_display_settings( UNICODE_STRING *devname, const DEVMODEW *devmode,\n                                                 DWORD flags )\n{\n    int depth = 32;\n"),
+    ("        BOOL found = FALSE;\n        int mw, mh;\n        UINT i;\n\n", "        DEVMODEW want = {0};\n        const DEVMODEW *mode;\n        BOOL found = FALSE;\n\n"),
+    ("""        for (i = 0; !found && i < ARRAY_SIZE(ios_standard_modes); i++)
+        {
+            mw = ios_standard_modes[i].w;
+            mh = ios_standard_modes[i].h;
+            if ((INT64)mw * mh <= 4 * (INT64)ios_screen_def_w * ios_screen_def_h)
+                found = (mw == want_w && mh == want_h);
+        }
+""", """        memcpy( &want, devmode, min( devmode->dmSize, sizeof(want) ) );
+        if (want_w && want_h && (mode = find_display_mode( ios_modes( NULL ), &want ))) found = TRUE, depth = mode->dmBitsPerPel;
+"""),
+    ("        /* the session default is always acceptable */\n        if (want_w == ios_screen_def_w && want_h == ios_screen_def_h) found = TRUE;\n", "        /* found as Wine finds it: */\n"),
+    ("    if (apply && (want_w != sw || want_h != sh))\n    {\n", "    if (apply && (want_w != sw || want_h != sh || depth != ios_screen_depth))\n    {\n"),
+    ("            ios_screen_cur_w = want_w;\n            ios_screen_cur_h = want_h;\n", "            ios_screen_depth = depth;\n            ios_screen_cur_w = want_w;\n            ios_screen_cur_h = want_h;\n"),
+    ("WM_DISPLAYCHANGE, 32, MAKELPARAM", "WM_DISPLAYCHANGE, ios_screen_depth, MAKELPARAM"),
+    ("        unlock_display_devices();\n        return 32;\n", "        unlock_display_devices();\n        return ios_screen_depth;\n"),
+    ("""        on = e && (!strcmp( e, "1" ) || !strcasecmp( e, "on" ) || !strcasecmp( e, "true" ) || !strcasecmp( e, "yes" ));
+        if (on)
+            dprintf( 2, "[vdcfg]""", """        on = !e || strcmp( e, "0" );  /* names the screen in both answers */
+        if (on)
+            dprintf( 2, "[vdcfg]"""),
+])
