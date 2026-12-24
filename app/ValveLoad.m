@@ -30,6 +30,13 @@ static const char owned[] = " semget semctl semop sem_open sem_close sem_unlink 
 static const char owned_by_game[] = " getpid getenv ";  // a game's own instance also has its own process number and environment
 static bool for_game;
 static const char owned_by_browser[] = " free realloc malloc_size ";
+// These take names of files (MacFiles.m). Theirs start with Y.
+static const char files_by_name[] = " open openat fopen opendir scandir stat lstat statfs access chdir chmod mkdir rmdir remove unlink utime readlink link symlink copyfile getxattr removexattr"
+    " realpath$DARWIN_EXTSN rename ";
+static bool takes_name(const char *file, const char *name) {
+    char want[128];
+    return snprintf(want, sizeof want, " %s ", name + 1) < (int)sizeof want && strstr(files_by_name, want) && !strstr(file, "Chromium");
+}
 static bool is_owned(const char *file, const char *name) {
     char want[128];
     return snprintf(want, sizeof want, " %s ", name + 1) < (int)sizeof want &&
@@ -45,6 +52,7 @@ typedef struct { Library list[128]; int count, moved, missing; const char *file;
 // Where an import is to be looked up: its own library if that has it, otherwise any loaded one. NULL name: keep the given one.
 static int choose(Imports *im, const char *name, int ordinal, bool weak, char *renamed) {
     if (is_owned(im->file, name)) { snprintf(renamed, 256, "_Z%s", name + 2); im->moved++; return FLAT; }
+    if (takes_name(im->file, name)) { snprintf(renamed, 256, "_Y%s", name + 2); im->moved++; return FLAT; }
     if (ordinal < 1 || ordinal > im->count) return ordinal;
     Library *l = &im->list[ordinal - 1];
     if (l->ours || (l->handle && dlsym(l->handle, name + 1))) return ordinal;
