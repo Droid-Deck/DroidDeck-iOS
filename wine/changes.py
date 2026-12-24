@@ -660,3 +660,62 @@ import xbox_pad
 xbox_pad.apply(swap)
 import textures
 textures.apply(swap)
+
+# Valve's: a key made from a shared secret with something put before it. Madeira's bcrypt has the secret at another place.
+swap("wine/dlls/bcrypt/bcrypt_main.c", [
+    ("""    ULONG hash_len;
+    UCHAR hash_buf[MAX_HASH_OUTPUT_BYTES];
+    struct algorithm *alg = NULL;
+    NTSTATUS status;
+    ULONG i;
+
+    for (i = 0; i < (desc ? desc->cBuffers : 0); i++)
+""", """    ULONG hash_len, before = 0, len = secret->derived_key_len;
+    UCHAR hash_buf[MAX_HASH_OUTPUT_BYTES], *key = secret->derived_key;
+    struct algorithm *alg = NULL;
+    NTSTATUS status;
+    ULONG i;
+
+    for (i = 0; i < (desc ? desc->cBuffers : 0); i++) if (desc->pBuffers[i].BufferType == KDF_SECRET_PREPEND) before += desc->pBuffers[i].cbBuffer;
+    if (before)
+    {
+        if (!(key = malloc( before + len ))) return STATUS_NO_MEMORY;
+        for (i = before = 0; i < desc->cBuffers; i++)
+        {
+            if (desc->pBuffers[i].BufferType != KDF_SECRET_PREPEND) continue;
+            memcpy( key + before, desc->pBuffers[i].pvBuffer, desc->pBuffers[i].cbBuffer );
+            before += desc->pBuffers[i].cbBuffer;
+        }
+        memcpy( key + before, secret->derived_key, len );
+        len += before;
+    }
+
+    for (i = 0; i < (desc ? desc->cBuffers : 0); i++)
+"""),
+    ("""            if (!alg) return STATUS_NOT_SUPPORTED;
+        }
+        else FIXME( "buffer type %lu not supported\\n", desc->pBuffers[i].BufferType );
+    }
+    if (!alg) alg = get_alg_object( BCRYPT_SHA1_ALG_HANDLE );
+""", """            if (!alg)
+            {
+                if (key != secret->derived_key) free( key );
+                return STATUS_NOT_SUPPORTED;
+            }
+        }
+        else if (desc->pBuffers[i].BufferType != KDF_SECRET_PREPEND) FIXME( "buffer type %lu not supported\\n", desc->pBuffers[i].BufferType );
+    }
+    if (!alg) alg = get_alg_object( BCRYPT_SHA1_ALG_HANDLE );
+"""),
+    ("hash_single( alg, NULL, 0, secret->derived_key, secret->derived_key_len, hash_buf, hash_len )))", "hash_single( alg, NULL, 0, key, len, hash_buf, hash_len )))"),
+    ("""            memcpy( output, hash_buf, *ret_len );
+        }
+    }
+    return status;
+""", """            memcpy( output, hash_buf, *ret_len );
+        }
+    }
+    if (key != secret->derived_key) free( key );
+    return status;
+"""),
+])
