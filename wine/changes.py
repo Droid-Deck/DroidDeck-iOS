@@ -568,6 +568,17 @@ static void update_codepage( UINT screen_dpi )
      "            (copy = malloc( mapped.RegionSize )))\n        {\n            memcpy( copy, addr, mapped.RegionSize );\n            NtUnmapViewOfSection( GetCurrentProcess(), addr );\n            addr = copy;\n        }\n"
      "        if (InterlockedCompareExchangePointer( (void **)&header, addr, NULL ))"),
 ])
+# As in Valve's Wine: the old protection is written once FEX's lock is free. Packed programs have it written to a page of code, which FEX watches (Peggle's bass.dll).
+swap("wine/dlls/wow64/virtual.c", [
+    ("    ULONG *old_prot = get_ptr( &args );\n\n    ULONG_PTR base = wow_guest_base_for_process( process );\n",
+     "    ULONG *old_prot_ptr = get_ptr( &args );\n\n    ULONG_PTR base = wow_guest_base_for_process( process );\n    ULONG old_prot = *old_prot_ptr;\n"),
+    ("    status = NtProtectVirtualMemory( process, &addr, &size, new_prot, old_prot );\n\n    if (!is_current) send_cross_process_notification( process, CrossProcessPostVirtualProtect,\n"
+     "                                                      addr, size, 2, new_prot, status );\n    else if (pBTCpuNotifyMemoryProtect) pBTCpuNotifyMemoryProtect( addr, size, new_prot, TRUE, status );\n\n"
+     "    if (!status)\n    {\n        put_addr_in( base, addr32, addr );\n        put_size( size32, size );\n",
+     "    status = NtProtectVirtualMemory( process, &addr, &size, new_prot, &old_prot );\n\n    if (!is_current) send_cross_process_notification( process, CrossProcessPostVirtualProtect,\n"
+     "                                                      addr, size, 2, new_prot, status );\n    else if (pBTCpuNotifyMemoryProtect) pBTCpuNotifyMemoryProtect( addr, size, new_prot, TRUE, status );\n\n"
+     "    if (!status)\n    {\n        put_addr_in( base, addr32, addr );\n        put_size( size32, size );\n        *old_prot_ptr = old_prot;\n"),
+])
 # A 32-bit program that needs the service manager starts it as Windows has it, a 64-bit program. The 32-bit one would need 4 GB of its own.
 swap("wine/dlls/sechost/service.c", [
     ("    lstrcpyW( path, dir );\n    lstrcatW( path, L\"\\\\services.exe\" );\n    if (!CreateProcessW( path,",

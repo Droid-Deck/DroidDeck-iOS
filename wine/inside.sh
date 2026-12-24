@@ -120,6 +120,8 @@ wow() {
   direct3d i386 i686 x86 $D $B || return 1
   mkdir -p $TO
   cp app/Madeira/i386-windows/*.* $TO/
+  make -C $W/build-tools -j$J dlls/wow64/aarch64-windows/wow64.dll > wow64.log 2>&1 || { tail -20 wow64.log; return 1; }  # what is between them and Wine
+  mkdir -p /ours/out/aarch64-windows; $T/llvm-strip --strip-debug -o /ours/out/aarch64-windows/wow64.dll $W/build-tools/dlls/wow64/aarch64-windows/wow64.dll
   ls $TO | wc -l
 }
 # FEX, which translates the programs: one for 64-bit ones, one for 32-bit ones
