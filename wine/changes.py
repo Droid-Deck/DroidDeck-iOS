@@ -463,6 +463,10 @@ swap("app/Madeira/Winios/WiniosGL.m", [("    double minimum = gl_cap_frame_time(
     if (!drawable) { [cb commit]; s->last = cb; return NO; }
     double minimum = gl_cap_frame_time();
 """)])
+# As for Direct3D and Vulkan: what a program painted into its window before is under OpenGL's picture, not over it (Godot 4 paints it grey).
+swap("app/Madeira/Winios/WiniosGL.m", [("    if (++p->frames == 1 ||", """    extern void winios_note_game_metal_hwnd(void *hwnd);
+    if (!p->frames && hwnd) winios_note_game_metal_hwnd(hwnd);
+    if (++p->frames == 1 ||""")])
 
 # A game's Windows folder has links to Proton's libraries. An installer that writes another one there (DirectX, Visual C++) gets a file of its own, instead of
 # writing through a link into what all games share. Madeira does this for files that can only be read.
@@ -1372,5 +1376,10 @@ swap("build/ntdll-unix/server_ios.c", [("    count = hwreg_cpu_count( peb->Numbe
 # Programs give OpenGL's pinned memory (LOVE does for its vertices) pages of 4 KB, as a PC has them. Apple's chips take 16 KB ones only: not to be had, then.
 swap("/work/mesa/src/gallium/drivers/zink/zink_screen.c", [("caps->resource_from_user_memory = screen->info.have_EXT_external_memory_host;",
     "caps->resource_from_user_memory = screen->info.have_EXT_external_memory_host && screen->info.ext_host_mem_props.minImportedHostPointerAlignment <= 4096;")])
+# A cube map has six layers, which Mesa has counted before this counts them again: 36, and six times the memory. Newer Mesa does without.
+swap("/work/mesa/src/gallium/drivers/zink/zink_resource.c", [("""
+   if (templ->target == PIPE_TEXTURE_CUBE)
+      ici->arrayLayers *= 6;
+}""", "\n   /* six layers already */\n}")])
 # Vulkan is always there, as in Proton (Vulkan.m). Its files are with all others (ours.txt), and need no folder of their own.
 swap("app/Madeira/WineProcessBridge.m", [("            madeira_setup_vulkan(fm, prefix, bundlePath, use_arm64ec);", "            (void)madeira_setup_vulkan;")])
