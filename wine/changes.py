@@ -1254,3 +1254,73 @@ swap("build/win32u-unix/message_ios.c", [
     if (info->params && info->dest_tid == GetCurrentThreadId() &&
 """),
 ])
+# Full screen as in DXVK (EnterFullscreenMode, D3D9Ex::CreateDeviceEx): a device made full screen brings its window to the front once; every switch hooks the
+# device's window first and changes it with the filter on, and a windowed device has no hook. The other way round the game saw the WM_SIZE of the switch, and
+# Unity 4 answers that with a Reset of its own, inside the first one, and then finds no screen size that works (The Expendabros, from its second start on).
+swap("dxmt/src/d3d9/d3d9_device.cpp", [
+    ("""  SetWindowPos(focus, nullptr, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+""", ""),
+    ("""  HWND focus = m_creationParams.hFocusWindow;
+  if (!focus)
+    focus = fallbackWindow;
+#ifdef DXMT_MADEIRA""", """  HWND focus = fallbackWindow;
+  if (!focus)
+    focus = m_creationParams.hFocusWindow;
+#ifdef DXMT_MADEIRA"""),
+    ("""    enterFullscreenWindow(effectiveWindow, validatedParams.BackBufferWidth, validatedParams.BackBufferHeight);
+    hookFocusWindowProc(effectiveWindow);""", """#ifndef DXMT_MADEIRA
+    if (HWND front = focusWindow ? focusWindow : effectiveWindow; front && IsWindow(front))
+      SetWindowPos(front, nullptr, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+#endif
+    hookFocusWindowProc(effectiveWindow);
+    enterFullscreenWindow(effectiveWindow, validatedParams.BackBufferWidth, validatedParams.BackBufferHeight);"""),
+    ("""      enterFullscreenWindow(effectiveWindow, m_presentParams.BackBufferWidth, m_presentParams.BackBufferHeight);
+      hookFocusWindowProc(effectiveWindow);""", """      if (m_focusWindow != effectiveWindow)
+        unhookFocusWindowProc();
+      hookFocusWindowProc(effectiveWindow);
+      enterFullscreenWindow(effectiveWindow, m_presentParams.BackBufferWidth, m_presentParams.BackBufferHeight);"""),
+    ("""      leaveFullscreenWindow();
+      unhookFocusWindowProc();""", """      unhookFocusWindowProc();
+      leaveFullscreenWindow();"""),
+])
+swap("dxmt/src/d3d9shim/d3d9shim_object.h", [("    HWND           focus_window;", "    HWND           hooked_window;" + chr(10) + "    HWND           focus_window;")])
+swap("dxmt/src/d3d9shim/d3d9shim_window.c", [
+    ("""    focus = extra->focus_window;
+    if (!focus)
+        focus = fallback;
+""", """    focus = fallback;
+    if (!focus)
+        focus = extra->focus_window;
+"""),
+    ("""    SetWindowPos(focus, NULL, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+""", ""),
+    ("    extra->focus_window = focus;", "    extra->hooked_window = focus;"),
+    ("""    focus = extra->focus_window;
+    extra->focus_hooked = 0;""", """    focus = extra->hooked_window;
+    extra->focus_hooked = 0;"""),
+    ("""        d3d9shim_window_enter_fullscreen(dev, window, params->BackBufferWidth,
+                                         params->BackBufferHeight);
+        d3d9shim_window_hook_focus(dev, window);""", """        if (extra->hooked_window != window)
+            d3d9shim_window_unhook_focus(dev);
+        d3d9shim_window_hook_focus(dev, window);
+        d3d9shim_window_enter_fullscreen(dev, window, params->BackBufferWidth,
+                                         params->BackBufferHeight);"""),
+    ("""    } else {
+        d3d9shim_window_leave_fullscreen(dev);""", """    } else {
+        d3d9shim_window_unhook_focus(dev);
+        d3d9shim_window_leave_fullscreen(dev);"""),
+])
+swap("dxmt/src/d3d9shim/d3d9shim_custom.c", [("""    d3d9shim_window_hook_focus(dev, device_window);
+    if (!parameters->Windowed)
+        d3d9shim_window_enter_fullscreen(dev, device_window,
+                                         parameters->BackBufferWidth,
+                                         parameters->BackBufferHeight);
+    else""", """    if (!parameters->Windowed) {
+        SetWindowPos(focus_window ? focus_window : device_window, NULL, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+        d3d9shim_window_hook_focus(dev, device_window);
+        d3d9shim_window_enter_fullscreen(dev, device_window,
+                                         parameters->BackBufferWidth,
+                                         parameters->BackBufferHeight);
+    } else""")])
+# setup has put Madeira's own patch in, and what is above builds on it: the patch cannot be recognised any more.
+swap("build/dxmt-ios/build.sh", [('bash "$REPO_ROOT/build/dxmt-patches/apply.sh"', ': # patched in setup')])
