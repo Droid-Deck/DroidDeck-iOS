@@ -190,7 +190,8 @@ static void tell_memory(void) {
     uint64_t pictures = game_pictures(), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (pictures != drawn) probe_log("game: %.1f pictures a second", (pictures - drawn) * 1e9 / (now - when));
     drawn = pictures; when = now;
-    probe_log("memory: %llu MB in use, graphics %lu MB, by label%s", v.phys_footprint >> 20, (unsigned long)[MTLCreateSystemDefaultDevice() currentAllocatedSize] >> 20, line);
+    probe_log("memory: %llu MB in use, graphics %lu MB, by label%s, by the system's count graphics %lld media %lld network %lld own %llu compressed %llu", v.phys_footprint >> 20, (unsigned long)[MTLCreateSystemDefaultDevice() currentAllocatedSize] >> 20, line,
+        v.ledger_tag_graphics_footprint >> 20, v.ledger_tag_media_footprint >> 20, v.ledger_tag_network_nonvolatile >> 20, v.internal >> 20, v.compressed >> 20);
 }
 extern void leaks_start(void), sample_threads(void);
 extern bool game_test(void), game_prepare(void);
