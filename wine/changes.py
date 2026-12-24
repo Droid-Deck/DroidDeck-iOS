@@ -1336,3 +1336,24 @@ swap("build/wineserver/luajit_compat.c", [
     if (strrchr( bundle, '/' )) *strrchr( bundle, '/' ) = 0;
     if (!*bundle || snprintf("""),
 ])
+
+# What wineboot also does at each start, which has no process here: it gives the computer its name. Without one GetComputerName fails, and with it all that
+# asks who the user is or where the user's folder lies. The name is the one that SteamOS gives a Deck; the prefix came with that of the machine that made it.
+swap("build/ntdll-unix/server_ios.c", [("    count = hwreg_cpu_count( peb->NumberOfProcessors );", r"""    {
+        static const char user[] = "\\Registry\\User\\S-1-5-21-0-0-0-1000";
+        const struct { const char *base, *key, *name, *value; } names[] =
+        {
+            { machine, "System\\CurrentControlSet\\Control\\ComputerName\\ComputerName", "ComputerName", "STEAMDECK" },
+            { machine, "System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName", "ComputerName", "STEAMDECK" },
+            { machine, "System\\CurrentControlSet\\Services\\Tcpip\\Parameters", "Hostname", "steamdeck" },
+            { user, "Volatile Environment", "USERDOMAIN", "STEAMDECK" },
+            { user, "Volatile Environment", "LOGONSERVER", "\\\\STEAMDECK" },
+        };
+        for (i = 0; i < ARRAY_SIZE(names); i++)
+        {
+            if (!(key = ios_hw_key( names[i].base, names[i].key ))) continue;
+            ios_hw_env_value( key, names[i].name, names[i].value );
+            NtClose( key );
+        }
+    }
+    count = hwreg_cpu_count( peb->NumberOfProcessors );""")])
