@@ -51,10 +51,19 @@ static void tell(const char *fmt, ...) {
     probe_log("%s", line);
     dprintf(notes_fd, "%s\n", line);
 }
-static void catch_crashes(void) {
-    struct sigaction s = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO};
+static void thrown(NSException *e) { tell("EXCEPTION %.60s: %.200s", e.name.UTF8String, e.reason.UTF8String ?: ""); }
+// Once more after Chromium's start, which puts all of them back to nothing. What somebody else catches stays theirs.
+void catch_crashes(void) {
+    // The main thread's own stack may be what ran out.
+    static char stack[1 << 16];
+    sigaltstack(&(stack_t){.ss_sp = stack, .ss_size = sizeof stack}, NULL);
+    NSSetUncaughtExceptionHandler(thrown);
+    struct sigaction s = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO | SA_ONSTACK};
     int sigs[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE, SIGSYS};
-    for (int i = 0; i < 7; i++) sigaction(sigs[i], &s, NULL);
+    for (int i = 0; i < 7; i++) {
+        struct sigaction now;
+        if (!sigaction(sigs[i], NULL, &now) && now.sa_handler == SIG_DFL) sigaction(sigs[i], &s, NULL);
+    }
 }
 static void say(NSString *s) { tell("%s", s.UTF8String); dispatch_async(dispatch_get_main_queue(), ^{ title.text = s; [title_in addSubview:title]; }); }
 // The title stays in front of Steam's screen until there is something on it.

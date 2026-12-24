@@ -484,6 +484,8 @@ static int my_initialize(const cef_main_args_t *args, const cef_settings_t *sett
     if (s->size == sizeof *s) { s->windowless_rendering_enabled = 1; s->no_sandbox = 1; s->log_severity = LOGSEVERITY_INFO; }
     int ok = their_initialize(args, settings, app, sandbox);
     probe_log("cef: initialized %d, memory left %zu MB", ok, os_proc_available_memory() >> 20);
+    extern void catch_crashes(void);
+    dispatch_async(dispatch_get_main_queue(), ^{ catch_crashes(); });
     return ok;
 }
 static void *replaced(const char *name, void *found) {
