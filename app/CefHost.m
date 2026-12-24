@@ -9,6 +9,8 @@
 #include "include/capi/cef_client_capi.h"
 #include <os/lock.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #import <objc/runtime.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
@@ -29,9 +31,10 @@ void metal_fix(NSString *angle_shaders);
 extern NSString *own_folder(void), *valve_folder;
 extern int (*valve_program(const char *name))(int, char **);
 extern void *valve_load(const char *name);
+extern const char *valve_ready(const char *name);
 extern void valve_works(void);
 static volatile bool drawn;
-bool cef_host_loaded(void) { return drawn; }
+bool cef_host_drawn(void) { return drawn; }
 static Window **last_window;
 
 // What the helper takes for a page's native view. Pages without a window of their own (menus, notifications) are placed, sized, and brought to
@@ -509,22 +512,57 @@ static NSString *lay_out(void) {  // the folders Chromium expects around its pro
     return app;
 }
 // Steam's library keeps a list of the connections to it. Every new one can move the list in memory, while Steam's main thread reads it without a lock. On a
-// Mac the helper is a process with a list of its own; here it shares Steam's. So the list gets its size now: the main thread only reads once the helper runs.
+// Mac the helper is a process with a list of its own; here it shares Steam's. So the list gets its size now, while Steam's main thread waits in
+// steam_rests, which it comes through whenever it sleeps.
+static pthread_t steam_thread;
+static dispatch_semaphore_t waits, goes_on;
+static atomic_bool must_wait;
+static void steam_rests(void) {
+    if (!must_wait || pthread_self() != steam_thread || !atomic_exchange(&must_wait, false)) return;
+    dispatch_semaphore_signal(waits);
+    dispatch_semaphore_wait(goes_on, DISPATCH_TIME_FOREVER);
+}
 static void size_connection_list(void) {
     enum { MANY = 32 };
     void *lib = valve_load("steamclient.dylib");
     int (*open)(void) = dlsym(lib, "Steam_CreateSteamPipe"), all[MANY], n = 0;
     bool (*close)(int) = dlsym(lib, "Steam_BReleaseSteamPipe");
-    while (open && close && n < MANY && (all[n] = open())) n++;
+    for (int i = 0; open && close && !n && i < 500; i++) {
+        if (i) usleep(20000);  // Steam did not listen yet
+        must_wait = true;
+        dispatch_semaphore_wait(waits, DISPATCH_TIME_FOREVER);
+        while (n < MANY && (all[n] = open())) n++;
+        for (int k = n; k;) close(all[--k]);
+        dispatch_semaphore_signal(goes_on);
+    }
     probe_log("helper: room for %d connections", n);
-    while (n) close(all[--n]);
+}
+// Everything of Chromium's that brings code, before Steam starts: by the time Steam asks for its helper, what unlocked the app may be gone.
+static NSString *helper_app;
+static int (*helper_main)(int, char **);
+bool cef_host_load(void) {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0], *app = helper_app = lay_out();
+    on_chip = access([documents stringByAppendingPathComponent:@"cefsoft.txt"].fileSystemRepresentation, F_OK) != 0;
+    if (on_chip) metal_fix([own_folder() stringByAppendingPathComponent:@"angle.metal"]);
+    void *shim = dlopen([own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"].fileSystemRepresentation, RTLD_NOW);
+    *(const char **)dlsym(shim, "helper_path") = strdup([app stringByAppendingPathComponent:@"Contents/MacOS/Steam Helper"].fileSystemRepresentation);
+    *(void *(**)(const char *, void *))dlsym(shim, "helper_symbol") = replaced;
+    *(void (**)(Window *, int))dlsym(shim, "sdl_window_changed") = window_changed;
+    last_window = dlsym(shim, "sdl_last_window");
+    *(void (**)(void))dlsym(shim, "before_sleep") = steam_rests;
+    helper_main = valve_program("Steam Helper");
+    for (int i = 0; helper_main && i < 3; i++) {
+        const char *path = valve_ready((const char *[]){"Chromium Embedded Framework", "libEGL.dylib", "libGLESv2.dylib"}[i]);
+        if (!path || !dlopen(path, RTLD_NOW | RTLD_LOCAL)) { probe_log("helper: %s", path ? dlerror() : "no Chromium"); return false; }
+    }
+    return helper_main;
 }
 static void start_helper(char *const argv[]) {
     static int started;
     if (started++) { probe_log("helper: asked to start again"); return; }
     NSMutableArray<NSString *> *args = [NSMutableArray new];
     for (int i = 0; argv[i]; i++) { [args addObject:@(argv[i])]; probe_log("helper argument: %s", argv[i]); }
-    NSString *app = lay_out(), *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    NSString *app = helper_app, *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     [args addObjectsFromArray:@[
         @"--single-process", @"--no-sandbox",  // iOS apps cannot start processes
         @"--js-flags=--jitless",               // nor create new code
@@ -532,8 +570,6 @@ static void start_helper(char *const argv[]) {
         [@"--main-bundle-path=" stringByAppendingString:app],
         [@"--framework-dir-path=" stringByAppendingString:[app stringByAppendingPathComponent:@"Contents/Frameworks/Chromium Embedded Framework.framework"]],
         [@"--log-file=" stringByAppendingString:[documents stringByAppendingPathComponent:@"cef.log"]]]];
-    on_chip = access([documents stringByAppendingPathComponent:@"cefsoft.txt"].fileSystemRepresentation, F_OK) != 0;
-    if (on_chip) metal_fix([own_folder() stringByAppendingPathComponent:@"angle.metal"]);
     [args addObjectsFromArray:on_chip ? @[@"--use-angle=metal", @"--ignore-gpu-blocklist"]
                                       : @[@"--disable-gpu", @"--disable-gpu-compositing", @"--disable-software-rasterizer"]];
     // Development only: more arguments, one per line; a line starting with "!" removes the argument that follows it.
@@ -542,21 +578,14 @@ static void start_helper(char *const argv[]) {
         if ([s hasPrefix:@"!"]) [args removeObject:[s substringFromIndex:1]];
         else if (s.length) [args addObject:s];
     }
-    void *shim = dlopen([own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"].fileSystemRepresentation, RTLD_NOW);
-    *(const char **)dlsym(shim, "helper_path") = strdup([app stringByAppendingPathComponent:@"Contents/MacOS/Steam Helper"].fileSystemRepresentation);
-    *(void *(**)(const char *, void *))dlsym(shim, "helper_symbol") = replaced;
-    *(void (**)(Window *, int))dlsym(shim, "sdl_window_changed") = window_changed;
-    last_window = dlsym(shim, "sdl_last_window");
-
+    steam_thread = pthread_self();
+    waits = dispatch_semaphore_create(0); goes_on = dispatch_semaphore_create(0);
     char **list = calloc(args.count + 1, sizeof *list);
     for (NSUInteger i = 0; i < args.count; i++) list[i] = strdup(args[i].UTF8String);
     int n = (int)args.count;
     NSThread *t = [[NSThread alloc] initWithBlock:^{
-        int (*start)(int, char **) = valve_program("Steam Helper");
-        if (!start) return;
         size_connection_list();
-        probe_log("helper: starting at %p", start);
-        int r = start(n, list);
+        int r = helper_main(n, list);
         probe_log("helper: ended with %d", r);
     }];
     t.name = @"Web helper"; t.stackSize = 8 << 20; [t start];

@@ -9,10 +9,12 @@
 #include <mach-o/dyld_images.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/ucontext.h>
 #include <unistd.h>
 
 #define EX __attribute__((visibility("default")))
@@ -35,6 +37,17 @@ __attribute__((naked, noinline)) static void *ask(void *at, size_t n, const void
     __asm__("ret");
 }
 enum { LEAVE, APPROVE, SCRIPT, CHANGE };
+// A debugger that is gone, or goes while it is asked, answers nothing: the request reaches the app itself as a signal. That counts as a refusal.
+EX bool shell_refused(void *context) {
+    ucontext_t *u = context;
+    if (*(uint32_t *)u->uc_mcontext->__ss.__pc != 0xD43E01A0) return false;  // brk #0xf00d
+    u->uc_mcontext->__ss.__x[0] = 0;
+    u->uc_mcontext->__ss.__pc += 4;
+    return true;
+}
+static void unanswered(int sig, siginfo_t *info, void *context) {
+    if (!shell_refused(context)) signal(sig, SIG_DFL);
+}
 static bool has_debugger(void) {
     struct kinfo_proc p = {0};
     size_t n = sizeof p;
@@ -206,12 +219,13 @@ void shell_notes(void) {
     NSDictionary *app = NSBundle.mainBundle.infoDictionary;
     note("DroidDeck %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
 }
-bool shell_unlocked(void) { return has_debugger(); }
+EX bool shell_unlocked(void) { return has_debugger(); }
 // With the debugger attached: starts Steam in the window. Returns what is wrong, or nil.
 NSString *shell_start(UIWindow *window, NSString *valve) {
     // StikDebug's own script for all apps does not know CHANGE, but takes additions to itself.
     static const char addition[4096] = "commands[3]=r=>{const f=littleEndianHexStringToNumber(/;02:([0-9a-f]{16});/.exec(r)[1]),n=x1.toString(16);"
         "send_command('M'+x0.toString(16)+','+n+':'+send_command('m'+f.toString(16)+','+n))}";
+    sigaction(SIGTRAP, &(struct sigaction){.sa_sigaction = unanswered, .sa_flags = SA_SIGINFO}, NULL);
     ask((void *)addition, strlen(addition), NULL, SCRIPT);
     if (!gather()) return @"A part of the app is missing. Install it again.";
     NSString *problem = reach_dyld();

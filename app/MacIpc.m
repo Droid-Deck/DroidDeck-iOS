@@ -632,6 +632,10 @@ EX int Zaitid(idtype_t kind, id_t id, siginfo_t *info, int options) {
     if (!(options & WNOWAIT)) game.collected = true;
     return 0;
 }
+// Steam's threads sleep through these.
+EX void (*before_sleep)(void);  // CefHost.m
+EX int Zsleep(useconds_t us) { if (before_sleep) before_sleep(); return usleep(us); }
+EX int Zanosleep(const struct timespec *t, struct timespec *left) { if (before_sleep) before_sleep(); return nanosleep(t, left); }
 EX int Zysctl(int *name, u_int count, void *out, size_t *size, void *in, size_t in_size) {
     if (count != 4 || name[0] != CTL_KERN || name[1] != KERN_PROC || name[2] != KERN_PROC_PID || !is_game(name[3])) return sysctl(name, count, out, size, in, in_size);
     if (!game.running) { if (size) *size = 0; return 0; }

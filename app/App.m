@@ -14,6 +14,7 @@
 static int log_fd = -1, notes_fd = -1;
 static UILabel *title;
 static UIView *title_in;
+static volatile bool given_up;  // the title says why
 static NSString *documents, *steam_dir;
 NSString *valve_folder;  // Valve's packages as downloaded and unpacked
 extern bool valve_open(NSString *folder, NSString *links);
@@ -22,7 +23,7 @@ extern int (*valve_program(const char *name))(int, char **);
 extern NSString *own_folder(void);
 extern void *shell_view(const char *path, size_t *size, bool *known);
 extern uint64_t game_pictures(void);
-extern bool cef_host_loaded(void);
+extern bool cef_host_drawn(void);
 
 EX void probe_log(const char *fmt, ...) {
     char line[2048]; struct timeval t; gettimeofday(&t, NULL);
@@ -32,7 +33,9 @@ EX void probe_log(const char *fmt, ...) {
     line[n++] = '\n';
     write(log_fd, line, n);
 }
+extern bool shell_refused(void *context);
 static void crashed(int sig, siginfo_t *si, void *ctx) {
+    if (sig == SIGTRAP && shell_refused(ctx)) return;
     ucontext_t *u = ctx;
     char b[192]; int n = snprintf(b, sizeof b, "CRASH signal %d at %p, pc %p, lr %p\n", sig, si->si_addr,
                                   (void *)u->uc_mcontext->__ss.__pc, (void *)u->uc_mcontext->__ss.__lr);
@@ -61,11 +64,11 @@ static void watch_start(void) {
     [NSTimer scheduledTimerWithTimeInterval:.1 repeats:YES block:^(NSTimer *t) {
         double after = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / 1e9;
         size_t left = os_proc_available_memory() >> 20;
-        if (cef_host_loaded()) {
+        if (cef_host_drawn()) {
             tell("Steam's first picture was there after %.1f s, with %zu MB of memory left", after, left);
             [title removeFromSuperview];
             [t invalidate];
-        } else if (!warned && after > 90) {
+        } else if (!warned && !given_up && after > 90) {
             warned = true;
             say(@"Steam shows no picture yet.\nIf it stays like this, close the app and open it again.\nThe log under Help tells what happened.");
             tell("%zu MB of memory left", left);
@@ -196,19 +199,11 @@ static void tell_memory(void) {
 extern void leaks_start(void), sample_threads(void);
 extern bool game_test(void), game_prepare(void);
 extern void controls_start(UIWindow *over);
-// Everything that brings code is loaded in the first seconds, so the debugger is only needed until then. Without it the app is faster, and
-// StikDebug can go to sleep. Chromium comes last. Development only: with Documents/debugger.txt it stays, to show crashes on the PC.
-
-extern void valve_load_rest(void);
-extern void shell_leave_debugger(void);
-static void leave_when_loaded(void) {
-    if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) return;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        while (!cef_host_loaded()) usleep(50000);
-        valve_load_rest();
-        shell_leave_debugger();
-        probe_log("the debugger is no longer needed");
-    });
+extern void valve_load_rest(void), shell_leave_debugger(void);
+extern bool cef_host_load(void), shell_unlocked(void);
+static void not_loaded(NSString *what) {
+    given_up = true;
+    say([shell_unlocked() ? what : @"The app did not stay unlocked while Steam was loading." stringByAppendingString:@"\nClose the app and open it again."]);
 }
 extern void cef_host_show(UIView *in, NSString *steam), cef_host_fit(void), cef_host_start(void);
 static void run(void) {
@@ -221,12 +216,12 @@ static void run(void) {
     void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!lib) { probe_log("FAILED libMacShim %s", dlerror()); return; }
     ((void (*)(void))dlsym(lib, "shim_complete_hidden_classes"))();
-    if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { say(@"Steam's files are missing"); return; }
+    if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
     const char *libs[] = {"crashhandler", "libtier0_s", "libvstdlib_s", "libaudio", "filesystem_stdio", "steamclient", "libvideo", "vgui2_s", "chromehtml", "steamui"};
     for (int i = 0; i < 10; i++) {
         char name[64]; snprintf(name, sizeof name, "%s.dylib", libs[i]);
         lib = valve_load(name);
-        if (!lib) { say(@"A Steam library didn't load"); return; }
+        if (!lib) { not_loaded(@"A Steam library did not load."); return; }
     }
     probe_log("all of Steam's libraries loaded");
     int (*serve)(int, char **) = valve_program("ipcserver");
@@ -237,7 +232,11 @@ static void run(void) {
     catch_crashes();
     cef_host_start();
     game_prepare();
-    leave_when_loaded();
+    // Everything that brings code is loaded by now, so what unlocked the app can go. Without a debugger the app is faster, and StikDebug can go to sleep.
+    // Development only: with Documents/debugger.txt it stays, to show crashes on the PC.
+    if (!cef_host_load()) { not_loaded(@"Steam's web browser did not load."); return; }
+    valve_load_rest();
+    if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
     int (*start)(int, const char **, void *) = dlsym(lib, "SteamDllMainEx");
     NSMutableArray *args = [@[@"steam_osx", @"-noverifyfiles", @"-nobootstrapupdate", @"-skipinitialbootstrap", @"-gamepadui", @"-nocrashdialog"] mutableCopy];
     NSString *extra = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"args.txt"] encoding:NSUTF8StringEncoding error:nil];
