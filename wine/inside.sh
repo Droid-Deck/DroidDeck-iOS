@@ -8,6 +8,7 @@ ln -sfn /work/sdk /work/iPhoneOS.sdk; export IPHONE_SDK=/work/iPhoneOS.sdk  # CM
 cd $R
 
 setup() {
+  bash build/dxmt-patches/apply.sh  # Madeira's own, which changes.py builds on
   python3 /ours/valve.py; python3 /ours/changes.py
   mkdir -p toolchains
   ln -sfn /opt/llvm-mingw toolchains/llvm-mingw-20260421-ucrt-macos-universal
