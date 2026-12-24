@@ -498,7 +498,7 @@ static void name_threads(const char *what) {
 // After Wine's first thread has ended. signals: puts the app's signal handlers back.
 void session_end(void (*signals)(void)) {
     extern void stop_ending_threads(void), ios_end_exception_port(void), ios_pool_end_session(void);  // Killed.m, changes.py
-    extern int vulkan_end(void);  // vulkan_end.h
+    extern int vulkan_end(void);  // Vulkan.m
     double began = CFAbsoluteTimeGetCurrent();
     for (int i = 0; i < UNITS; i++) {
         AudioComponentInstance u = unit[i];

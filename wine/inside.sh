@@ -40,7 +40,7 @@ libs() {
 server() { [ -f build/wineserver/obj/libwineserver.a ] || bash build/wineserver/bootstrap-base.sh; bash build/wineserver/build.sh; }
 # The names in libgnutls.a are read with nm, and only the one for the iPhone can
 ntdll()  { PATH=/opt/iphone/bin:$PATH bash build/ntdll-unix/build.sh; grep -q gnutls_alert_get build/crypto-unix/gnutls_symtab_ios.c; }
-win32u() { bash build/win32u-unix/build.sh; }
+win32u() { MADEIRA_MOLTENVK=1 bash build/win32u-unix/build.sh; }  # with Vulkan, see Vulkan.m
 # Direct3D. LLVM 15 is part of its shader compiler and takes long the first time.
 llvm()   {  # build/llvm-ios/build.sh, with the iPhone's compiler for the second half only
   local T=$R/toolchains B=/opt/iphone/bin
@@ -57,7 +57,7 @@ llvm()   {  # build/llvm-ios/build.sh, with the iPhone's compiler for the second
 dxmt()   { python3 /ours/shaders.py && cp /ours/include/format build/dxmt-ios/shader-headers/ && MADEIRA_ALLOW_NO_D3D12=1 bash build/dxmt-ios/build.sh; }
 # Wine's Windows files that Valve's changes are in
 dlls() { bash build/wine-pe/build-ntdll.sh > dlls.log 2>&1 || { grep -E 'error|\*\*\*' dlls.log | head -20; tail -3 dlls.log; return 1; }; mkdir -p /ours/out/arm64ec-windows; cp -v app/Madeira/arm64ec-windows/ntdll.dll /ours/out/arm64ec-windows/
-  local f x="winegstreamer $(python3 -c "import re; print(*eval(re.search(r'LIBRARIES = (.*)', open('/ours/valve.py').read())[1]))")"
+  local f x="winegstreamer winevulkan vulkan-1 $(python3 -c "import re; print(*eval(re.search(r'LIBRARIES = (.*)', open('/ours/valve.py').read())[1]))")"
   make -k -C $W/build-arm64ec -j$J $(for f in $x; do echo dlls/$f/arm64ec-windows/$f.dll; done) > dlls.log 2>&1 || { grep -E 'error|[*][*][*]' dlls.log | head -20; return 1; }
   for f in $x; do $R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin/llvm-strip --strip-debug -o /ours/out/arm64ec-windows/$f.dll $W/build-arm64ec/dlls/$f/arm64ec-windows/$f.dll; done; }
 # Valve's own connection between a Windows game and Steam, from Proton: lsteamclient.dll with its other half for the phone, and steam.exe.

@@ -12,7 +12,7 @@ link() {
   mkdir -p $O; rm -f $O/bad $O/{Windows,GameWindow}.m.o
   for f in $A/{WineProcessBridge,WineServerBridge,IOSDisplayShim,PadOutput,PhonePointer}.m $A/{JITAllocator,PrefixExtractor,wine_stubs}.c \
            $A/Winios/*.m $A/Winios/*.c /ours/*.m; do
-    n=$(basename $f); x=(); case $f in /ours/*) x=(-UmainBundle) ;; *.c) x=(-fno-objc-arc) ;; esac
+    n=$(basename $f); x=(); case $f in /ours/*) x=(-UmainBundle -I/work/moltenvk/MoltenVK/include) ;; *.c) x=(-fno-objc-arc) ;; esac
     [ $O/$n.o -nt $f ] && continue
     { xcrun clang "${F[@]}" "${x[@]}" -c $f -o $O/$n.o 2> $O/$n.err || { rm -f $O/$n.o; echo "$n:"; grep -m6 error $O/$n.err; touch $O/bad; }; } &
     [ $(jobs -r | wc -l) -lt $J ] || wait -n || true

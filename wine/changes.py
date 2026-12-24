@@ -308,10 +308,10 @@ swap("/work/mesa/src/mesa/main/shaderapi.c", [
 swap("/work/mesa/src/gallium/drivers/zink/zink_screen.h", [
     ("      screen->device_lost = true;\n      mesa_loge(", "      screen->device_lost = true;\n      { extern int gpu_lost; gpu_lost = 1; }\n      mesa_loge("),
 ])
-# What such a program leaves behind at the GPU is freed when it has ended.
+# Mesa's Vulkan goes the way of all programs' (Vulkan.m), which frees what is left when the program has ended.
 swap("/work/mesa/src/gallium/drivers/zink/zink_screen.c", [
-    ("\nstatic void\ncheck_base_requirements(struct zink_screen *screen)", "\n#include \"/ours/vulkan_end.h\"\nstatic void\ncheck_base_requirements(struct zink_screen *screen)"),
-    ("   init_queue(screen);\n\n   zink_verify_device_extensions(screen);", "   end_watch(screen);\n   init_queue(screen);\n\n   zink_verify_device_extensions(screen);"),
+    ('screen->loader_lib, "vkGetInstanceProcAddr")', 'screen->loader_lib, "vulkan_of_instance")'),
+    ('screen->loader_lib, "vkGetDeviceProcAddr")', 'screen->loader_lib, "vulkan_of_device")'),
 ])
 swap("/work/mesa/src/gallium/drivers/zink/zink_batch.c", [
     ("      screen->device_lost = true;\n   } else if", "      screen->device_lost = true;\n      { extern int gpu_lost; gpu_lost = 1; }\n   } else if"),
@@ -1360,3 +1360,5 @@ swap("build/ntdll-unix/server_ios.c", [("    count = hwreg_cpu_count( peb->Numbe
 # Programs give OpenGL's pinned memory (LOVE does for its vertices) pages of 4 KB, as a PC has them. Apple's chips take 16 KB ones only: not to be had, then.
 swap("/work/mesa/src/gallium/drivers/zink/zink_screen.c", [("caps->resource_from_user_memory = screen->info.have_EXT_external_memory_host;",
     "caps->resource_from_user_memory = screen->info.have_EXT_external_memory_host && screen->info.ext_host_mem_props.minImportedHostPointerAlignment <= 4096;")])
+# Vulkan is always there, as in Proton (Vulkan.m). Its files are with all others (ours.txt), and need no folder of their own.
+swap("app/Madeira/WineProcessBridge.m", [("            madeira_setup_vulkan(fm, prefix, bundlePath, use_arm64ec);", "            (void)madeira_setup_vulkan;")])
