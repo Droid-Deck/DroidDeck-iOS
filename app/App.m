@@ -251,6 +251,16 @@ static void run(void) {
     say(@"Steam stopped");
 }
 
+// iOS does not empty this folder. Steam's shared memory alone is 57 MB for each start, and what an earlier run left is of no use to this one.
+static void clear_leftovers(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *tmp = NSTemporaryDirectory(), *old = [tmp stringByAppendingPathComponent:[NSString stringWithFormat:@".old-%d-%ld", getpid(), time(NULL)]];
+    NSArray *left = [fm contentsOfDirectoryAtPath:tmp error:nil];
+    if (!left.count || ![fm createDirectoryAtPath:old withIntermediateDirectories:YES attributes:nil error:nil]) return;
+    for (NSString *n in left) rename([tmp stringByAppendingPathComponent:n].fileSystemRepresentation, [old stringByAppendingPathComponent:n].fileSystemRepresentation);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [fm removeItemAtPath:old error:nil]; probe_log("%zu things of earlier runs removed", left.count); });
+}
+
 EX void app_start(UIWindow *window, NSString *valve) {
     documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     valve_folder = valve;
@@ -259,6 +269,7 @@ EX void app_start(UIWindow *window, NSString *valve) {
     log_fd = open(log.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     notes_fd = open([documents stringByAppendingPathComponent:@"shell.log"].UTF8String, O_WRONLY | O_CREAT | O_APPEND, 0644);
     dup2(log_fd, 1); dup2(log_fd, 2);
+    clear_leftovers();
     lay_out();
     UIView *v = window.rootViewController.view;
     title = [[UILabel alloc] initWithFrame:v.bounds];
