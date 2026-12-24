@@ -568,6 +568,13 @@ static void update_codepage( UINT screen_dpi )
      "            (copy = malloc( mapped.RegionSize )))\n        {\n            memcpy( copy, addr, mapped.RegionSize );\n            NtUnmapViewOfSection( GetCurrentProcess(), addr );\n            addr = copy;\n        }\n"
      "        if (InterlockedCompareExchangePointer( (void **)&header, addr, NULL ))"),
 ])
+# Above 0x7c00000000 every fault was answered with a writable page, as only FEX's own memory was there. Windows programs are there too by now: what they have
+# protected stays so, or FEX never hears that a program changed its own code.
+swap("build/ntdll-unix/signal_arm64_ios.c", [
+    ("                if (!handled && fa != (uint64_t)fault_pc &&\n                    fa >= 0x7C00000000ULL && fa < 0x8000000000ULL)\n",
+     "                extern unsigned char ios_reclaim_page_vprot( unsigned long long va );\n"
+     "                if (!handled && fa != (uint64_t)fault_pc && !(ios_reclaim_page_vprot( fa ) & 0x20 /* VPROT_COMMITTED */) &&\n                    fa >= 0x7C00000000ULL && fa < 0x8000000000ULL)\n"),
+])
 # Two things that Valve's libraries ask for: which processors belong together (all of them, here), and the settings Proton is started with.
 # Those come with the program's own environment, as all programs share this app's.
 swap("wine/dlls/ntdll/unix/system.c", [
