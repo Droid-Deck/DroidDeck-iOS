@@ -859,3 +859,153 @@ static const struct { short w, h; } ios_standard_modes[] =
         if (on)
             dprintf( 2, "[vdcfg]"""),
 ])
+
+# A suspended thread stands still and has its true registers, as in Proton (suspend.h). Madeira copied what the processor had at that moment, which in translated
+# code or in a system call is nothing of the program's, let the thread run on, and gave the same answer ever after. The garbage collectors of .NET and Unity
+# games stop all threads to look through their registers and stacks. 32-bit programs have Madeira's own way.
+swap("build/wineserver/mach_ios.c", [
+    ("#endif  /* WINE_IOS */\n\n/* read data from a process memory space */", "#include \"/ours/suspend.h\"\n#endif  /* WINE_IOS */\n\n/* read data from a process memory space */"),
+])
+swap("wine/server/thread.c", [
+    ("    int                     ios_dirty;    /* WoW64: a SetThreadContext waits for resume_thread() */\n",
+     "    int                     ios_dirty;    /* WoW64: a SetThreadContext waits for resume_thread() */\n    int                     cooperative;  /* waiting for the cooperative suspend */\n"),
+    ("static inline int is_thread_suspended( struct thread *thread )\n{\n",
+     "static inline int is_thread_suspended( struct thread *thread )\n{\n    if (thread->context && thread->context->cooperative) return 0;\n"),
+    ("    context->ios_dirty    = 0;\n#endif\n    memset( &context->regs", "    context->ios_dirty    = 0;\n    context->cooperative  = 0;\n#endif\n    memset( &context->regs"),
+    ("""/* stop a thread (at the Unix level) */
+void stop_thread( struct thread *thread )
+{
+#ifdef WINE_IOS
+    if (thread->context)
+""", """extern void ios_ec_ring( struct thread *thread );
+extern void ios_ec_unring( struct thread *thread );
+extern void ios_ec_told( struct thread *thread );
+extern int ios_ec_stop( struct thread *thread, struct context_data *regs, int lasting );
+static struct thread *ec_suspending;
+
+/* ios_snapshot: 1 for registers that were only asked for, 2 for those of a suspended thread */
+static void ec_stop_thread( struct thread *thread )
+{
+    struct context *context = thread->context;
+    int lasting = ec_suspending == thread || is_thread_suspended( thread );
+
+    if (context && (context->ios_snapshot != 1 || context->ios_dirty)) return;
+    if (context && context->status != STATUS_PENDING)
+    {
+        release_object( context );
+        context = thread->context = NULL;
+    }
+    if (!context && !(context = thread->context = create_thread_context( thread ))) return;
+    if (thread->ios_start_pending && thread != current) return;  /* it tells them when it starts */
+    context->ios_snapshot = 1;
+    if (!is_process_init_done( thread->process )) return;
+    switch (ios_ec_stop( thread, &context->regs[CTX_NATIVE], lasting ))
+    {
+    case 1:
+        context->ios_snapshot = 0;
+        context->cooperative = 1;
+        break;
+    case 2:
+        context->ios_snapshot = 1 + lasting;
+        context->status = STATUS_SUCCESS;
+        signal_sync( context->sync );
+        break;
+    }
+}
+
+static void ec_resume_thread( struct thread *thread )
+{
+    extern int ios_thread_mach_release( struct thread * );
+
+    if (ios_process_is_wow64( thread->process )) return;
+    if (thread->context && thread->context->ios_snapshot && !thread->context->ios_dirty)
+    {
+        ios_ec_unring( thread );
+        release_object( thread->context );
+        thread->context = NULL;
+    }
+    ios_thread_mach_release( thread );
+}
+
+/* stop a thread (at the Unix level) */
+void stop_thread( struct thread *thread )
+{
+#ifdef WINE_IOS
+    if (!ios_process_is_wow64( thread->process ))
+    {
+        ec_stop_thread( thread );
+        return;
+    }
+    if (thread->context)
+"""),
+    ("        if (!is_thread_suspended( thread )) stop_thread( thread );\n        thread->suspend++;\n",
+     "        ec_suspending = thread;\n        if (!is_thread_suspended( thread )) stop_thread( thread );\n        ec_suspending = NULL;\n        thread->suspend++;\n"),
+    ("        if (!is_thread_suspended( thread )) wake_thread( thread );\n    }\n    return old_count;\n",
+     "        if (!is_thread_suspended( thread ))\n        {\n            ec_resume_thread( thread );\n            wake_thread( thread );\n        }\n    }\n    return old_count;\n"),
+    ("        ctx->status = STATUS_SUCCESS;\n        current->suspend_cookie = req->cookie;\n",
+     "        ctx->status = STATUS_SUCCESS;\n        ios_ec_told( current );\n        current->suspend_cookie = req->cookie;\n"),
+    # ios_dirty has the registers that were set, which are not to be replaced by those that the thread tells
+    ("            if (ctx->status != STATUS_PENDING) goto invalid_param;\n",
+     """            if (ctx->ios_snapshot && !ios_process_is_wow64( current->process ))
+            {
+                ctx->regs[CTX_NATIVE].flags = ctx->ios_dirty;
+                ctx->ios_snapshot = ctx->ios_dirty = 0;
+                ctx->status = STATUS_PENDING;
+            }
+            ctx->cooperative = 0;
+            if (ctx->status != STATUS_PENDING) goto invalid_param;
+"""),
+    ("            if (ios_process_is_wow64( process ) && ios_ctx_switch( &ctx_start_wait, \"MADEIRA_CTX_START_WAIT\" ))\n",
+     "            if (ios_ctx_switch( &ctx_start_wait, \"MADEIRA_CTX_START_WAIT\" ))\n"),
+    ("                thread->context->ios_dirty = 1;\n#endif\n",
+     """                thread->context->ios_dirty = 1;
+            if (thread != current && !ios_process_is_wow64( thread->process ) && thread->context->ios_snapshot)
+            {
+                thread->context->ios_dirty |= native_flags;
+                ios_ec_ring( thread );
+            }
+#endif
+"""),
+])
+swap("wine/server/process.c", [
+    ("            if (!thread->bypass_proc_suspend && !thread->suspend) wake_thread( thread );\n",
+     "            if (!thread->bypass_proc_suspend && !thread->suspend) { extern void resume_stopped_thread( struct thread *thread ); resume_stopped_thread( thread ); }\n"),
+])
+swap("wine/server/thread.c", [
+    ("/* suspend a thread */\nint suspend_thread(", "void resume_stopped_thread( struct thread *thread )\n{\n    ec_resume_thread( thread );\n    wake_thread( thread );\n}\n\n/* suspend a thread */\nint suspend_thread("),
+])
+swap("build/ntdll-unix/signal_arm64_ios.c", [
+    ("    DWORD ml944_req_flags = context->ContextFlags;\n    NTSTATUS status = NtSetContextThread( GetCurrentThread(), context );\n",
+     """    DWORD ml944_req_flags = context->ContextFlags;
+    volatile int *suspend_pending = (volatile int *)&ntdll_get_thread_data()->cpu_data[0];
+    CHPE_V2_CPU_AREA_INFO *cpu_area = NtCurrentTeb()->ChpeV2CpuAreaInfo;
+    NTSTATUS status;
+
+    if (*suspend_pending && !cpu_area->InSyscallCallback && !cpu_area->InSimulation)
+    {
+        sigset_t old_set;
+        pthread_sigmask( SIG_BLOCK, &server_block_set, &old_set );
+        *cpu_area->SuspendDoorbell = 0;
+        *suspend_pending = 2;  /* suspend.h */
+        wait_suspend( context );
+        status = NtSetContextThread( GetCurrentThread(), context );
+        *suspend_pending = 0;
+        pthread_sigmask( SIG_SETMASK, &old_set, NULL );
+    }
+    else status = NtSetContextThread( GetCurrentThread(), context );
+"""),
+])
+swap("wine/dlls/ntdll/signal_arm64ec.c", [
+    ("    CHPE_V2_CPU_AREA_INFO *area = get_arm64ec_cpu_area();\n\n    if (area) area->InSyscallCallback = 0;\n",
+     """    CHPE_V2_CPU_AREA_INFO *area = get_arm64ec_cpu_area();
+    CONTEXT ctx;
+
+    if (!area) return;
+    area->InSyscallCallback = 0;
+    if (!area->InSimulation && area->SuspendDoorbell && *area->SuspendDoorbell)
+    {
+        RtlCaptureContext( &ctx );
+        if (*area->SuspendDoorbell) NtContinue( &ctx, FALSE );
+    }
+"""),
+])
