@@ -360,11 +360,13 @@ static cef_life_span_handler_t *CEF_CALLBACK my_life_span(cef_client_t *c) {
     h->on_before_popup = my_before_popup; h->on_after_created = my_after_created; h->on_before_close = my_before_close;
     return h;
 }
-// Steam's own page gets two scripts (steam-play.js, steam-gamescope.js) as soon as it starts to load.
-__asm__(".section __TEXT,__const\n.globl _steam_play_js\n_steam_play_js:\n.incbin \"app/steam-play.js\"\n.incbin \"app/steam-gamescope.js\"\n.byte 0\n.text\n");
+// Steam's own page gets three scripts (steam-play.js, steam-gamescope.js, steam-own.js) as soon as it starts to load.
+__asm__(".section __TEXT,__const\n.globl _steam_play_js\n_steam_play_js:\n.incbin \"app/steam-play.js\"\n.incbin \"app/steam-gamescope.js\"\n.incbin \"app/steam-own.js\"\n.byte 0\n.text\n");
 extern const char steam_play_js[];
 extern NSString *steam_play_tools(void), *gamescope_screen(void);  // Gamescope.m
 extern void gamescope_wants(NSData *json), gamescope_keep(NSData *json);
+static NSString *(*own_games_wanted)(void);  // OwnGames.m, in the program itself
+static void (*own_games_done)(NSData *);
 static cef_frame_t *steam_frame;
 void steam_page_run(const char *script) {
     if (!steam_frame) return;
@@ -378,7 +380,7 @@ static void CEF_CALLBACK my_load_start(cef_load_handler_t *self, cef_browser_t *
     static const char ours[] = "https://steamloopback.host/";
     cef_string_utf8_t *at = f->is_main(f) ? (cef_string_utf8_t *)f->get_url(f) : NULL;
     if (at && at->length >= sizeof ours - 1 && !memcmp(at->str, ours, sizeof ours - 1)) {
-        NSData *js = [[NSString stringWithFormat:@"{const TOOLS=%@,SCREEN=%@;%@}", steam_play_tools(), gamescope_screen(), @(steam_play_js)] dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *js = [[NSString stringWithFormat:@"{const TOOLS=%@,SCREEN=%@,OWN=%@;%@}", steam_play_tools(), gamescope_screen(), own_games_wanted ? own_games_wanted() : @"{}", @(steam_play_js)] dataUsingEncoding:NSUTF8StringEncoding];
         cef_string_utf8_t code = {.str = (char *)js.bytes, .length = js.length}, name = {0};
         f->execute_java_script(f, (cef_string_t *)&code, (cef_string_t *)&name, 0);
         RELEASE(steam_frame);
@@ -401,13 +403,13 @@ static int CEF_CALLBACK my_console(cef_display_handler_t *self, cef_browser_t *b
         dispatch_async(dispatch_get_main_queue(), ^{ controls_composition(state); });
         return 1;
     }
-    static const struct { const char *name; void (*to)(NSData *); } said[] = {{"gamescope ", gamescope_wants}, {"gamescope-kept ", gamescope_keep}};
-    for (int i = 0; m && i < 2; i++) {
+    const struct { const char *name; void (*to)(NSData *); } said[] = {{"gamescope ", gamescope_wants}, {"gamescope-kept ", gamescope_keep}, {"own-game ", own_games_done}};
+    for (int i = 0; m && i < 3; i++) {
         size_t n = strlen(said[i].name);
         if (m->length <= n || memcmp(m->str, said[i].name, n)) continue;
         NSData *json = [NSData dataWithBytes:m->str + n length:m->length - n];
         void (*to)(NSData *) = said[i].to;
-        dispatch_async(dispatch_get_main_queue(), ^{ to(json); });
+        if (to) dispatch_async(dispatch_get_main_queue(), ^{ to(json); });
         return 1;
     }
     if (m && m->length == sizeof keyboard && !memcmp(m->str, keyboard, sizeof keyboard - 1)) {
@@ -545,6 +547,8 @@ bool cef_host_load(void) {
     on_chip = access([documents stringByAppendingPathComponent:@"cefsoft.txt"].fileSystemRepresentation, F_OK) != 0;
     if (on_chip) metal_fix([own_folder() stringByAppendingPathComponent:@"angle.metal"]);
     void *shim = dlopen([own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"].fileSystemRepresentation, RTLD_NOW);
+    own_games_wanted = dlsym(RTLD_MAIN_ONLY, "own_games_wanted");
+    own_games_done = dlsym(RTLD_MAIN_ONLY, "own_games_done");
     *(const char **)dlsym(shim, "helper_path") = strdup([app stringByAppendingPathComponent:@"Contents/MacOS/Steam Helper"].fileSystemRepresentation);
     *(void *(**)(const char *, void *))dlsym(shim, "helper_symbol") = replaced;
     *(void (**)(Window *, int))dlsym(shim, "sdl_window_changed") = window_changed;

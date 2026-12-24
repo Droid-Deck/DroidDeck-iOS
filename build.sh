@@ -16,10 +16,10 @@ fi
 FLAGS=(--target=arm64-apple-ios16.0 -fobjc-arc -O1 -g0 -Wall -Wno-incompatible-library-redeclaration -Wno-arc-performSelector-leaks -Wno-unused-command-line-argument -Iapp -Iapp/cef)
 LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loader_path -Wl,-rpath,@loader_path/links)
 FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework QuartzCore -framework Metal
-  -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox)
+  -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox -framework UniformTypeIdentifiers)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacFiles MacDraw MacAudio)   # what a Mac has and an iPhone lacks
 APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope)
-SHELL_PARTS=(shell Setup ValveUpdate Unlock)                                 # the signed program
+SHELL_PARTS=(shell Setup OwnGames ValveUpdate Unlock)                                 # the signed program
 mkdir -p build
 rm -f build/failed
 

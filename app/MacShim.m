@@ -121,7 +121,7 @@ EX @interface NSApplication : MSAbsorb
 }
 @end
 // The one other program that Steam asks about is the game: to quit it (MacIpc.m), and whether it is in front, for its controller layout.
-extern pid_t running_game(void) __attribute__((weak_import));
+extern pid_t running_game(void) __attribute__((weak_import)), game_launch(NSArray<NSString *> *words, NSDictionary<NSString *, NSString *> *env);  // MacIpc.m
 extern void game_stop(void) __attribute__((weak_import));
 extern bool controls_to_game(void) __attribute__((weak_import));  // Controls.m
 EX @interface NSRunningApplication : MSAbsorb
@@ -143,6 +143,12 @@ EX @interface NSWorkspace : MSAbsorb
 + (NSWorkspace *)sharedWorkspace { static NSWorkspace *w; static dispatch_once_t o; dispatch_once(&o, ^{ w = [NSWorkspace new]; }); return w; }
 - (NSNotificationCenter *)notificationCenter { return NSNotificationCenter.defaultCenter; }
 - (NSArray *)runningApplications { return @[]; }
+// Steam has the system open a command that does not begin with a file: a game whose launch options are "NAME=value %command%", as SteamOS's shell takes them.
+- (NSRunningApplication *)openURL:(NSURL *)url options:(NSUInteger)options configuration:(NSDictionary *)how error:(NSError **)error {
+    NSArray<NSString *> *words = [@[url.relativePath ?: @""] arrayByAddingObjectsFromArray:how[NSWorkspaceLaunchConfigurationArguments] ?: @[]];
+    pid_t pid = game_launch(words, how[NSWorkspaceLaunchConfigurationEnvironment]);
+    return pid ? [NSRunningApplication of:pid] : nil;
+}
 @end
 // Main thread, whenever that may have changed. Without it Steam finds out seconds later, and the game has the controller while a menu is open.
 extern NSString *const NSWorkspaceDidActivateApplicationNotification;

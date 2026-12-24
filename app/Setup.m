@@ -9,6 +9,8 @@ extern void valve_forget(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
 extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_debugger(void);
 extern const char *shell_last_note(void);
+extern NSArray<NSString *> *own_games(void);  // OwnGames.m
+extern void own_game_add(UIViewController *on, void (^said)(NSString *what, bool busy)), own_game_remove(NSString *name);
 extern NSString *shell_device(void);
 
 #define SAVED NSUserDefaults.standardUserDefaults
@@ -132,10 +134,10 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 @property(nonatomic) UIView *splash;
 @property(nonatomic) UILabel *doing, *amount;  // what is being done while Steam starts, and how far the download is
 @property(nonatomic) UIProgressView *bar;
-@property(nonatomic) NSString *problem, *drawn;
+@property(nonatomic) NSString *problem, *drawn, *copied;
 @property(nonatomic) NSTimer *watch;
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
-@property(nonatomic) bool busy, started, starting, asking, broken, looking;
+@property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
 @end
 @implementation Setup
 // Upright, as the apps it leads to are, and lying down like Steam while Steam starts
@@ -287,7 +289,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     Page page = [self page];
     bool vpnApp = can_open(@"clashmi://"), profile = [SAVED boolForKey:@"vpnProfile"];
     // Drawn anew only when something is different, so that an open menu stays
-    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.problem];
+    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %d %@ %@ %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.copying, self.problem, self.copied, own_games()];
     if ([now isEqual:self.drawn]) return;
     self.drawn = now;
     for (UIStackView *s in @[self.content, self.bottom]) for (UIView *v in s.arrangedSubviews) [v removeFromSuperview];
@@ -373,6 +375,22 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"DroidDeck", true), way(@"StikDebug", false)]))];
     }
     [self add:card(start) space:12];
+
+    [self add:[self title:@"Windows games that are not from Steam"] space:8];
+    NSMutableArray *games = [NSMutableArray new];
+    for (NSString *name in own_games()) {
+        UIButton *off = [self link:@"Remove" does:^{}];
+        UIButtonConfiguration *look = off.configuration; look.contentInsets = NSDirectionalEdgeInsetsZero; off.configuration = look;
+        UIAction *sure = [UIAction actionWithTitle:@"Delete the game and its files" image:nil identifier:nil handler:^(UIAction *a) { own_game_remove(name); [self refresh]; }];
+        sure.attributes = UIMenuElementAttributesDestructive;
+        off.menu = [UIMenu menuWithChildren:@[sure]]; off.showsMenuAsPrimaryAction = YES;
+        [games addObject:row(nil, name, nil, off)];
+    }
+    UIButton *more = [self link:@"Choose" does:^{ own_game_add(self, ^(NSString *what, bool busy) { self.copied = what; self.copying = busy; [self refresh]; }); }];
+    UIButtonConfiguration *look = more.configuration; look.contentInsets = NSDirectionalEdgeInsetsZero; more.configuration = look;
+    more.enabled = !self.copying;
+    [games addObject:row(nil, @"Add a game", self.copied ?: @"Its folder, from the Files app", more)];
+    [self add:card(games) space:12];
 
     [self add:[self title:@"On-screen controls"] space:8];
     [self add:card(@[row(nil, @"Size", nil, pick(@"controlsSize", @[@"Small", @"Medium", @"Large"], @[@.85, @1, @1.15])),

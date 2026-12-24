@@ -33,6 +33,9 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
 If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
 Your Steam login name and number are taken out of it.
 
+Windows games that are not from Steam: "Add a game" on the same screen copies a game's folder from the Files app, which also shows connected drives. The game
+is in your Steam library at the next start, and "Remove" deletes it again.
+
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees the
 on-screen one as a Steam Deck's controls and a real one as what it is, up to four together. A real controller is player 1 before the on-screen one.
 In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.

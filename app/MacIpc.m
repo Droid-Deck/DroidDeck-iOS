@@ -1,6 +1,6 @@
 // In-process versions of the system calls iOS denies to apps (System V semaphores end the app with SIGSYS).
 // macport.py renames the imports: the first letter becomes Z, so the system's own versions are never picked.
-#include <CoreFoundation/CoreFoundation.h>
+#import <Foundation/Foundation.h>
 #include <crt_externs.h>
 #include <dlfcn.h>
 #include <sys/param.h>
@@ -553,9 +553,27 @@ static void game_over(int code) {
 static __thread char spawn_folder[PATH_MAX];
 EX int Zosix_spawn_file_actions_addchdir_np(void *actions, const char *folder) { strlcpy(spawn_folder, folder, sizeof spawn_folder); return 0; }
 static bool start_game(pid_t *pid, char *const v[], char *const e[], const char *folder) {
-    // Proton's own command is "proton <verb> <program> <arguments>", perhaps with Valve's Linux runtime before it, which has no use here.
-    while (*v && !(strlen(*v) > 7 && !strcmp(*v + strlen(*v) - 7, "/proton"))) v++;
+    // Proton's own command is "proton <verb> <program> <arguments>". Before it there may be Valve's Linux runtime or tools that are not here,
+    // and what the game's launch options add to its environment.
+    char *more[64];
+    int added = 0;
+    for (; *v && !(strlen(*v) > 7 && !strcmp(*v + strlen(*v) - 7, "/proton")); v++) {
+        size_t name = strspn(*v, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+        if (name && (*v)[name] == '=' && (**v < '0' || **v > '9') && added < 63) more[added++] = *v;
+    }
     if (!*v || !game_run || game.running) return false;
+    int had = 0;
+    while (e && e[had]) had++;
+    char *all[had + added + 1], **to = all;
+    for (int i = 0; i < had + added; i++) {
+        char *one = i < had ? e[i] : more[i - had];
+        size_t name = strcspn(one, "=") + 1;
+        bool again = false;  // the last one counts
+        for (int k = i < had ? 0 : i - had + 1; k < added; k++) again |= !strncmp(more[k], one, name);
+        if (!again) *to++ = one;
+    }
+    *to = NULL;
+    e = all;
     pthread_mutex_lock(&game_lock);
     static int last = 90000;  // above any number the system gives out in practice
     game.pid = ++last;
@@ -572,6 +590,17 @@ static bool start_game(pid_t *pid, char *const v[], char *const e[], const char 
     if (!ok) game.running = false;
     else if (pid) *pid = game.pid;
     return ok;
+}
+pid_t game_launch(NSArray<NSString *> *words, NSDictionary<NSString *, NSString *> *env) {
+    char *v[words.count + 1], *e[env.count + 1];
+    pid_t pid = 0;
+    int n = 0;
+    for (NSString *w in words) v[n++] = (char *)w.UTF8String;
+    v[n] = NULL;
+    n = 0;
+    for (NSString *name in env) e[n++] = strdup([NSString stringWithFormat:@"%@=%@", name, env[name]].UTF8String);  // never freed: a few KB for a game
+    e[n] = NULL;
+    return start_game(&pid, v, e, NULL) ? pid : 0;
 }
 EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, char *const v[], char *const e[]) {
     if (strstr(p, "Steam Helper")) { if (pid) *pid = getpid(); return 0; }

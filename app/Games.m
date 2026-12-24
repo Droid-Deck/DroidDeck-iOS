@@ -193,8 +193,8 @@ static const char *value(char *const env[], const char *name) {
     return NULL;
 }
 static NSString *windows_path(NSString *path, NSString *library) {
-    if (![path hasPrefix:library]) return nil;
-    return [@"C:\\Program Files (x86)\\Steam" stringByAppendingString:[[path substringFromIndex:library.length] stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
+    bool in = [path hasPrefix:[library stringByAppendingString:@"/"]];  // a game that is not Steam's can be anywhere: Proton's drive for everything
+    return [in ? @"C:\\Program Files (x86)\\Steam" : @"Z:" stringByAppendingString:[in ? [path substringFromIndex:library.length] : path stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
 }
 // A game's own Steam library (ValveLoad.m). On a Mac it is in the game's process and reaches Steam through shared memory; so it does here.
 extern void *valve_load(const char *name);
@@ -294,7 +294,7 @@ static void ended(int code) {
     });
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC))) probe_log("game: Steam's library does not let go of the game");
     // Steam gives the next game all of the app's settings
-    for (NSString *n in @[@"MADEIRA_STEAM_APPID", @"MADEIRA_STEAM_APPPATH", @"MADEIRA_WOW_HOLD_WINDOWS"]) unsetenv(n.UTF8String);
+    for (NSString *n in @[@"MADEIRA_STEAM_APPID", @"MADEIRA_STEAM_APPPATH", @"MADEIRA_NO_STEAM_IDENTITY", @"MADEIRA_WOW_HOLD_WINDOWS"]) unsetenv(n.UTF8String);
     if (game_over) game_over(code);
     ended_early(code);
 }
@@ -329,8 +329,18 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     evaluator = [program hasSuffix:@"/legacycompat/iscriptevaluator.exe"];
     if (evaluator) at = [program rangeOfString:@"/legacycompat/"];
     const char *id = value(env, "SteamAppId") ?: value(env, "STEAM_COMPAT_APP_ID"), *data = value(env, "STEAM_COMPAT_DATA_PATH");
-    if (at.location == NSNotFound || !id) { probe_log("game: no library or number for %s", argv[2]); return false; }
-    NSString *library = [program substringToIndex:at.location];
+    // One that was added to Steam by hand has its Windows folder in Steam's own library and no number. The app's folder may have moved since.
+    bool own = at.location == NSNotFound && data;
+    NSRange in = own ? [@(data) rangeOfString:@"/steamapps/compatdata/"] : at;
+    if (in.location == NSNotFound || !(id || own)) { probe_log("game: no library or number for %s", argv[2]); return false; }
+    NSString *library = [own ? @(data) : program substringToIndex:in.location];
+    if (own) {
+        NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+        NSRange d = [program rangeOfString:@"/Documents/"];
+        if (d.location != NSNotFound && ![NSFileManager.defaultManager fileExistsAtPath:program]) program = [documents stringByAppendingPathComponent:[program substringFromIndex:NSMaxRange(d)]];
+        id = "0"; folder = NULL;
+        probe_log("game: %s is not from Steam", program.lastPathComponent.UTF8String);
+    }
     NSString *prefix = [data ? @(data) : [NSString stringWithFormat:@"%@/steamapps/compatdata/%s", library, id] stringByAppendingPathComponent:@"pfx"];
     NSString *steam = [prefix stringByAppendingPathComponent:@"drive_c/Program Files (x86)/Steam"], *apps = [steam stringByAppendingPathComponent:@"steamapps"];
     make_prefix(@(argv[0]), prefix, library);
@@ -356,7 +366,7 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     NSMutableString *arguments = [NSMutableString stringWithFormat:@"\"%@\"", windows_path(program, library)];
     for (int i = 3; i < n; i++) [arguments appendFormat:strpbrk(argv[i], " \t") || !*argv[i] ? @" \"%s\"" : @" %s", argv[i]];
     env = with_settings(@(argv[0]), env, arguments);
-    NSArray *parts = [[program substringFromIndex:NSMaxRange(at)] pathComponents];  // common/<game>/...
+    NSArray *parts = own ? nil : [[program substringFromIndex:NSMaxRange(at)] pathComponents];  // common/<game>/...
     NSString *game = parts.count > 2 && !evaluator ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
     game_over = over;
     const char *name = value(env, "SteamUser") ?: value(env, "SteamAppUser");
@@ -368,12 +378,13 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     set_numbers(evaluator ? 0 : (uint32_t)strtoul(id, NULL, 10), number ? number() : getpid());
     void (*order)(void) = dlsym(RTLD_DEFAULT, "steam_input_order");
     if (order) dispatch_async(dispatch_get_main_queue(), ^{ order(); });
-    if (!evaluator) setenv("MADEIRA_STEAM_APPID", id, 1);  // or Steam would take it for the game
+    // Madeira gives the program this number, or that of a game of its own if there is none and it is not told that this is no game
+    if (evaluator || own) setenv("MADEIRA_NO_STEAM_IDENTITY", "1", 1); else setenv("MADEIRA_STEAM_APPID", id, 1);
     // A 32-bit program needs 4 GB of addresses in one place, which has to be taken before anything else of the game is there
     // for each that runs: often a launcher and the game. The program for install scripts has a service that starts an installer, which may start itself again.
     if (evaluator || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator ? "3" : "2", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
-    return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, evaluator ? @"C:\\Program Files (x86)\\Steam" : folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);
+    return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, evaluator ? @"C:\\Program Files (x86)\\Steam" : windows_path(folder && *folder ? @(folder) : program.stringByDeletingLastPathComponent, library), env, steamclient, ended);
 }
 // Steam itself says nothing when a game does not start or ends at once.
 static UIWindow *telling;
