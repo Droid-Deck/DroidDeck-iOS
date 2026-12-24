@@ -780,3 +780,7 @@ static void forget_wow64_strings(void)
     ("    if ((status = process_detach( NULL ))) return status;\n\n    free( wow64_strings );\n    wow64_strings = NULL;\n    wow64_strings_count = 0;\n",
      "    if ((status = process_detach( NULL ))) return status;\n\n    forget_wow64_strings();\n"),
 ])
+
+# As with Proton, only the games that its script names get a short list of extensions (MESA_EXTENSION_MAX_YEAR). Cut for all, it hid from wined3d what is newer than
+# 2009: every small write to a buffer copied half a megabyte there and back.
+swap("wine/dlls/opengl32/unix_wgl.c", [("return ctx->buffers ? 3072 : 0;", "return 0;")])
