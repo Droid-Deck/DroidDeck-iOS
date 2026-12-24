@@ -1218,3 +1218,14 @@ static CALayer *winios_layer_for(HWND hwnd, bool create) {
         [g_compositor_view.layer addSublayer:l];
 """),
 ])
+# The real server saves the registry as it ends. Without that, what a game wrote in its last half minute was lost, and many save their options as they quit.
+swap("build/wineserver/fd_ios.c", [
+    ("""            if (g_wineserver_should_stop)
+            {
+""", """            if (g_wineserver_should_stop)
+            {
+                extern void flush_registry(void);
+                flush_registry();
+"""),
+    ("            if (!active_users) { ws_log(", "            if (!active_users) { extern void flush_registry(void); flush_registry(); ws_log("),
+])
