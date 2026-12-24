@@ -336,7 +336,16 @@ static void *begin(void *given) {
     free(given);
     change(NULL, pthread_self());
     pthread_setspecific(living, (void *)1);
-    return b.function(b.argument);
+    void *result = b.function(b.argument);
+    pthread_self()->__cleanup_stack = NULL;
+    return result;
+}
+// A fault that Wine takes out of a call of the system's, such as pthread_once, leaves that call's record of what to do when the thread ends, in a stack
+// that has other things in it by then. Nothing here has such records of its own.
+void pthread_exit(void *result) {
+    pthread_self()->__cleanup_stack = NULL;
+    REAL(pthread_exit)(result);
+    __builtin_unreachable();
 }
 int pthread_create(pthread_t *thread, const pthread_attr_t *how, void *(*function)(void *), void *argument) {
     struct begin *b = malloc(sizeof *b);
@@ -422,12 +431,22 @@ OSStatus AudioComponentInstanceDispose(AudioComponentInstance old) {
 
 // DXMT waits for the graphics chip in a run loop. It is kept: the chip may finish something later.
 enum { LOOPS = 32 };
-static CFRunLoopRef loop[LOOPS];
-static int loops;
+static struct { pthread_t thread; CFRunLoopRef loop; } loops[LOOPS];
+static void swap_loop(pthread_t from, pthread_t to, CFRunLoopRef loop) {
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < LOOPS; i++) if (loops[i].thread == from) { loops[i].thread = to; loops[i].loop = loop; break; }
+    pthread_mutex_unlock(&lock);
+}
 void session_run_loop(void) {
-    int i = __atomic_fetch_add(&loops, 1, __ATOMIC_RELAXED);
-    if (i < LOOPS) loop[i] = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+    swap_loop(NULL, pthread_self(), CFRunLoopGetCurrent());
     if (!over) CFRunLoopRun();
+    swap_loop(pthread_self(), NULL, NULL);
+}
+// thread: NULL for all. The loop ends, and with it the thread, or it gets to where Killed.m can end it.
+void session_stop_loop(pthread_t thread) {
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < LOOPS; i++) if (loops[i].thread && (!thread || loops[i].thread == thread)) CFRunLoopStop(loops[i].loop);
+    pthread_mutex_unlock(&lock);
 }
 
 // Variables. windows.state, made with the library, says where those of Wine are; Metal's, the codecs' and our own stay.
@@ -478,13 +497,15 @@ bool session_begin(NSString *folder) {
         started = true;
     }
     if (unclean) { note("windows: the last program left something behind; the app has to be started again"); return false; }
-    over = false; helpers = loops = 0;
+    over = false; helpers = 0;
+    memset(loops, 0, sizeof loops);
     files_before = open_files();
     for (int i = 0; i < 3; i++) standard[i] = REAL(dup)(i);
     heap = malloc_create_zone(0, 0);
     malloc_set_zone_name(heap, "Windows");
     return true;
 }
+extern void thread_where(const char *what, unsigned id, mach_port_t port);  // Killed.m
 static void name_threads(const char *what) {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < THREADS; i++) {
@@ -492,6 +513,7 @@ static void name_threads(const char *what) {
         if (!threads[i]) continue;
         pthread_getname_np(threads[i], name, sizeof name);
         note("windows: thread %x (%s) %s", pthread_mach_thread_np(threads[i]), name, what);
+        if (!*name) thread_where(what, pthread_mach_thread_np(threads[i]), pthread_mach_thread_np(threads[i]));
     }
     pthread_mutex_unlock(&lock);
 }
@@ -505,7 +527,7 @@ void session_end(void (*signals)(void)) {
         if (!u) continue;
         AudioOutputUnitStop(u); AudioUnitUninitialize(u); AudioComponentInstanceDispose(u);
     }
-    for (int i = 0; i < loops && i < LOOPS; i++) CFRunLoopStop(loop[i]);
+    session_stop_loop(NULL);
     bool left = threads_left(false, 5000);  // while faults are still answered
     if (left) name_threads("takes long to end");
     stop_ending_threads();
