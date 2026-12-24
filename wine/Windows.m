@@ -173,6 +173,8 @@ __attribute__((visibility("default"))) bool windows_prepare(void (*log)(const ch
     bool good = code_pool();
     if (good) code_pool_used(false);
     keep_room();
+    extern void vulkan_prepare(void (*log)(const char *, ...));  // Vulkan.m
+    vulkan_prepare(log);
     return good;
 }
 
@@ -227,6 +229,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     setenv("MADEIRA_GL_PERF", "0", 0);
     setenv("MADEIRA_PROBES", "0", 0);  // measuring that stops all threads up to 500 times a second
     setenv("MADEIRA_WOW_MIN_FREE_GB", "3", 0);  // a 32-bit program gets 4 GB of addresses if this much is left beside them; Steam has most of an app's 63
+    setenv("MADEIRA_WOW_REAP_DEAD", "0", 0);  // the addresses of a 32-bit program are used again once its threads are gone: Killed.m ends them, and a suspended one goes on for that
     setenv("MADEIRA_WOW_RWX_PLAIN", "1", 0);  // what a 32-bit program calls code is data here, which FEX translates: it can be written to without a fault for each write
     setenv("MADEIRA_HW_REGISTRY", "2", 0);  // how many processors there are, as wineboot writes it: the prefix came with the 128 of the machine that made it
     setenv("MADEIRA_LEAN_DIAG", "1", 0);  // walks through all memory every ten minutes, not every one

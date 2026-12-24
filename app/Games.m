@@ -31,6 +31,11 @@ static bool load(void) {
     return lib;
 }
 __attribute__((visibility("default"))) void *windows_function(const char *name) { return lib ? dlsym(lib, name) : NULL; }
+// Proton's Direct3D 12 needs a Vulkan driver that is only there from iOS 26 on (wine/Vulkan.m).
+static bool has_direct3d12(void) {
+    bool (*has)(void) = load() ? dlsym(lib, "windows_direct3d12") : NULL;
+    return has && has();
+}
 // Windows itself: Valve's files from the Proton that Steam downloaded (its script is given), and over them the few that have to be ours (wine/ours.txt).
 // All of them are links in one folder, which looks to Wine as if it had been installed there.
 static NSString *put_together(NSString *proton) {
@@ -49,6 +54,8 @@ static NSString *put_together(NSString *proton) {
         if (![n hasSuffix:@"-windows"]) { [fm createSymbolicLinkAtPath:here withDestinationPath:from error:nil]; continue; }
         [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
         NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
+        NSString *direct3d12 = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/vkd3d-proton/i386-windows" : @"lib/wine/vkd3d-proton/aarch64-windows"];
+        for (NSString *f in has_direct3d12() ? [fm contentsOfDirectoryAtPath:direct3d12 error:nil] : nil) valve += !symlink([direct3d12 stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         for (NSString *f in mine) ours += !symlink([from stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         // Each file of Valve's holds the code for ARM programs and that for x64 ones. Those for 32-bit programs are apart.
         NSString *valves = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/i386-windows" : @"lib/wine/aarch64-windows"];
@@ -142,6 +149,11 @@ extern bool gamescope_size(const char *app, int *w, int *h);  // Gamescope.m
 static char *const *with_settings(NSString *script, char *const env[], NSMutableString *arguments) {
     NSMutableArray *more = [NSMutableArray new];
     NSMutableDictionary *settings = [proton_settings(script, env, more) mutableCopy];
+    if (has_direct3d12()) {
+        NSString *others = settings[@"WINEDLLOVERRIDES"] ?: @(value(env, "WINEDLLOVERRIDES") ?: "");
+        settings[@"WINEDLLOVERRIDES"] = [others stringByAppendingString:@";d3d12,d3d12core=n"];
+        if (!settings[@"VKD3D_FEATURE_LEVEL"] && !value(env, "VKD3D_FEATURE_LEVEL")) settings[@"VKD3D_FEATURE_LEVEL"] = @"12_0";  // all but tiled resources, which are asked for apart
+    }
     int w, h;
     if (gamescope_size(value(env, "SteamAppId"), &w, &h)) { settings[@"MADEIRA_SCREEN_W"] = @(w).stringValue; settings[@"MADEIRA_SCREEN_H"] = @(h).stringValue; }
     for (NSString *m in more) [arguments appendFormat:@" %@", m];
@@ -167,6 +179,7 @@ bool game_test(void) {
     for (NSString *s in [text componentsSeparatedByString:@"\n"]) [line addObject:[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
     while (line.count < 3) [line addObject:@""];
     probe_log("windows: test of %s", line[0].UTF8String);
+    prepare_windows();
     NSString *proton = nil, *prefix = [documents stringByAppendingPathComponent:@"windows-test"];
     NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
     for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:common error:nil])
@@ -180,7 +193,6 @@ bool game_test(void) {
     if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "2", 1);
     // As when Steam runs: with a debugger every exception and signal stops the whole app.
     extern void shell_leave_debugger(void);
-    prepare_windows();
     if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
     game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments) : given, NULL, NULL);
     return true;

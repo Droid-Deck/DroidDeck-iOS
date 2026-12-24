@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs in the container (see make.sh). Builds the iPhone half of Wine: headers, wineserver, ntdll and win32u, as static libraries in app/Madeira.
-#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | x64 | wow | fex | steam | lua | link, or pack
+#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | vulkan | x64 | wow | fex | steam | lua | link, or pack
 set -e
 R=/work/Madeira W=$R/wine J=$(nproc)
 export JOBS=$J
@@ -148,6 +148,8 @@ mesa() {
   MESA_SRC=/work/mesa MOLTENVK_SRC=/work/moltenvk/MoltenVK MESA_VENV=$PWD/venv PATH=/opt/iphone/bin:$PATH bash build/mesa-ios/build.sh > mesa.log 2>&1 || { grep -E 'error|ERROR|FAILED' -A3 mesa.log | head -30; tail -3 mesa.log; return 1; }
   ls -la app/Madeira/gl/libOSMesa.dylib  # link.sh takes its parts
 }
+# Vulkan as a PC has it, also for Direct3D 12
+vulkan() { bash /ours/kosmickrisp/build.sh; }
 . /ours/link.sh
 [ "$1" = pack ] && { python3 /ours/pack.py "${@:2}"; exit; }
 for step in "$@"; do echo "=== $step"; $step; done

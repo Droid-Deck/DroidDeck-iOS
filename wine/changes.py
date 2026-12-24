@@ -171,6 +171,8 @@ swap("build/ntdll-unix/audio_null_ios.c", [
 # The helpers that Madeira starts end with the program: Session.m.
 HELPER = "extern void session_helper( void ); extern int session_over( void ), session_sleep( unsigned us );"
 SIGNALS = "build/ntdll-unix/signal_arm64_ios.c"
+swap(SIGNALS, [("                    /* ml565: is this malloc trap OUT OF MEMORY,",
+     "                    { extern void thread_trapped( mach_port_t port ); thread_trapped( thread ); }\n                    /* ml565: is this malloc trap OUT OF MEMORY,")])
 swap(SIGNALS, [
     ("static void *ios_stale_va_scanner( void *arg )\n{\n", HELPER + "\nstatic void *ios_stale_va_scanner( void *arg )\n{\n    session_helper();\n"),
     ("        usleep( 100000 );\n        while (ios_stale_va_head", "        if (session_sleep( 100000 )) return NULL;\n        while (ios_stale_va_head"),
@@ -1192,6 +1194,16 @@ extern void winios_window_order( HWND *windows, int count );
 """),
 ])
 swap("app/Madeira/Winios/Winios.m", [
+    # Into the game's window. The one with the keyboard can be Steam's, and then a game's dialog was over Steam's menus.
+    ("""        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            if (w.isKeyWindow) { win = w; break; }
+        }
+        if (!win) win = UIApplication.sharedApplication.windows.firstObject;
+        if (!win) return;
+""", """        extern UIWindow *game_window(void);  // GameWindow.m
+        win = game_window();
+        if (!win) return;
+"""),
     ("""/* main thread only */
 static CALayer *winios_layer_for(HWND hwnd, bool create) {
 """, """/* From the topmost window down. Wine thread. */

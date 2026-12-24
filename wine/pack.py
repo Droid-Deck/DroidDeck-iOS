@@ -7,7 +7,7 @@ with open("/ours/ours.txt") as f:
     wanted = {n for line in f if line[0] != "#" for n in line.split()}
 files = {"without.txt": "/ours/without.txt"}
 for root, names in (("/madeira", ("arm64ec-windows", "aarch64-windows")),
-                    ("/ours/out", ("arm64ec-windows", "aarch64-windows", "i386-windows", "compat", "libwindows.dylib", "windows.state", "cacert.pem"))):
+                    ("/ours/out", ("arm64ec-windows", "aarch64-windows", "i386-windows", "compat", "libwindows.dylib", "libvulkan_kosmickrisp.dylib", "windows.state", "cacert.pem"))):
     for name in names:
         top = os.path.join(root, name)
         found = [top] if os.path.isfile(top) else [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs]

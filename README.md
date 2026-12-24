@@ -84,7 +84,8 @@ Wine, FEX and DXMT come from [Madeira](https://github.com/willfaust/Madeira), wh
 downloaded them, except those in `wine/ours.txt`, which are tied to the lower half and come from this build, and those in `wine/without.txt`, which need
 a Linux program that is not here. Its Windows folder begins as a copy of Proton's too, under the same path and user as on a Steam Deck, so Steam finds the
 saves for its cloud. Valve's fixes for single games, and what `PROTON_...` in a game's launch options changes, are read from Proton's own script.
-Direct3D goes through DXMT to Metal; OpenGL through [Mesa](https://mesa3d.org) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK).
+Direct3D 9 to 11 go through DXMT to Metal. Direct3D 12 is Proton's own vkd3d-proton on KosmicKrisp, [Mesa](https://mesa3d.org)'s Vulkan driver for
+Metal 4 (iOS 26, A14 or newer), which games that use Vulkan get too. OpenGL goes through Mesa and [MoltenVK](https://github.com/KhronosGroup/MoltenVK).
 
 ## Building
 
@@ -96,7 +97,7 @@ when it is set up, and `app/windows-pack.json`, which says where it is and what 
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources
-bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa steam x64 wow fex lua link
+bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa vulkan steam x64 wow fex lua link
 bash wine/make.sh pack
 ```
 

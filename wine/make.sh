@@ -2,7 +2,7 @@
 # Builds the iPhone half of Wine in a container.
 #   make.sh sync          fetch Madeira's pinned sources (GPL-3) and put them, our patches and the iPhone SDK in a Docker volume
 #   make.sh sync valve    just Valve's Wine (Proton's)
-#   make.sh <steps...>    run steps of inside.sh there: setup headers libs server ntdll win32u dlls llvm dxmt mesa steam x64 wow fex lua link
+#   make.sh <steps...>    run steps of inside.sh there: setup headers libs server ntdll win32u dlls llvm dxmt mesa vulkan steam x64 wow fex lua link
 #   make.sh pack [dev]    all of it as a zip in wine/out: for a release, or for dev.sh (dev.zip)
 set -e
 cd "$(dirname "$0")"
