@@ -4,7 +4,7 @@
 #import "Unlock.h"
 
 typedef void (^Tell)(double part);
-extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_install(void);
+extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_download(Tell);
 extern void valve_forget(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
 extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_debugger(void);
@@ -310,7 +310,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
            why:update ? @"This version of DroidDeck brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
     if (self.busy) {
         self.bar = [UIProgressView new]; self.bar.progressTintColor = BLUE; self.bar.trackTintColor = [UIColor colorWithWhite:1 alpha:.12];
-        self.amount = text(update ? @"Unpacking" : @"Starting the download", 14, UIFontWeightRegular, SOFT);
+        self.amount = text(@"Starting the download", 14, UIFontWeightRegular, SOFT);
         self.amount.textAlignment = NSTextAlignmentCenter;
         [self add:self.bar space:12];
         [self add:self.amount space:12];
@@ -467,15 +467,17 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self refresh];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        bool windows = windows_here() || windows_install();
-        bool steam = valve_here() || (windows && valve_download(^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
+        const double wine = windows_here() ? 0 : valve_here() ? 1 : .14;  // its part of all that is to come
+        Tell tell = ^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
             [self.bar setProgress:part animated:YES];
             self.amount.text = part < .999 ? [NSString stringWithFormat:@"Downloading, %.0f%%", part * 100] : @"Unpacking";
-        }); }));
+        }); };
+        bool windows = windows_here() || windows_download(^(double part) { tell(part * wine); });
+        bool steam = valve_here() || (windows && valve_download(^(double part) { tell(wine + part * (1 - wine)); }));
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = false;
             UIApplication.sharedApplication.idleTimerDisabled = NO;
-            self.problem = !windows ? @"Wine could not be unpacked. There may be too little space on this iPhone."
+            self.problem = !windows ? @"Wine could not be downloaded. Check the internet connection and the free space, and try again."
                 : !steam ? @"Steam could not be downloaded. Check the internet connection and try again; what is there already is kept." : nil;
             [self refresh];
         });
