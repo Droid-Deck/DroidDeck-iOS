@@ -61,6 +61,13 @@ swap("build/ntdll-unix/virtual_ios.c", [
      "return lo >= ios_fex_arena_base_unix && hi <= ios_fex_arena_end_unix && lo < ios_fex_arena_end_unix - ios_fex_arena_tail_hold();"),
     ("static int fex_arena_request_is_own(", "static ULONG_PTR ios_fex_arena_tail_hold(void);\nstatic int fex_arena_request_is_own("),
 ])
+# The swap space (Windows.m) has no name once it is open: it goes when the game does.
+swap("build/ntdll-unix/virtual_ios.c", [("    ios_swap_fd = open( f, O_RDWR | O_CLOEXEC );\n", "    ios_swap_fd = open( f, O_RDWR | O_CLOEXEC );\n    unlink( f );\n")])
+# FEX's tables have to begin with zeros. Madeira reads them all to see that; on iOS, unlike Linux, a page that is only read takes memory too: 2 to 8 MB for
+# each thread of a game. Fresh pages are zeros without a look.
+swap("FEX/FEXCore/include/FEXCore/Utils/AllocatorHooks.h", [
+    ("inline size_t ZeroScrub(void* Base, size_t Size) {\n", "inline size_t ZeroScrub(void* Base, size_t Size) {\n#ifdef _WIN32\n  VirtualDontNeed(Base, Size);\n  return 0;\n#endif\n"),
+])
 swap("FEX/External/rpmalloc/rpmalloc/rpmalloc.c", [
     ("uintptr_t ios_fex_band_base = 0;", "#ifdef __arm64ec__\n#define BAND(at) 0\n#else\n#define BAND(at) at\n#endif\nuintptr_t ios_fex_band_base = BAND(0x7340000000);"),
     ("uintptr_t ios_fex_band_end = 0;", "uintptr_t ios_fex_band_end = BAND(0x73ffffffff);"),
@@ -176,6 +183,9 @@ swap("build/ntdll-unix/virtual_ios.c", [
     ("static void *ios_pool_warmer_thread( void *arg )\n{\n", HELPER + "\nstatic void *ios_pool_warmer_thread( void *arg )\n{\n    session_helper();\n"),
     ("                usleep( 250000 );\n                continue;", "                if (session_sleep( 250000 )) return NULL;\n                continue;"),
     ("            usleep( (ios_fast_footprint || ios_last_footprint_mb >= 2400) ? 250000 : 2000000 );", "            if (session_sleep( (ios_fast_footprint || ios_last_footprint_mb >= 2400) ? 250000 : 2000000 )) return NULL;"),
+    ("static void *ios_swap_punch_thread( void *arg )\n{\n", "static void *ios_swap_punch_thread( void *arg )\n{\n    session_helper();\n"),
+    ("        while (!ios_swap_pq_n) pthread_cond_wait( &ios_swap_pq_cond, &ios_swap_pq_lock );\n",
+     "        while (!ios_swap_pq_n)\n        {\n            pthread_mutex_unlock( &ios_swap_pq_lock );\n            if (session_sleep( 100000 )) return NULL;\n            pthread_mutex_lock( &ios_swap_pq_lock );\n        }\n"),
 ])
 swap("app/Madeira/Winios/Winios.m", [("void winios_freeze_watch_start(void) {\n", "void winios_freeze_watch_start(void) {\n    return;  // only measures\n")])
 swap(METAL, [("    CFRunLoopAddSource(q->runloop_ref, source, kCFRunLoopCommonModes);\n    CFRunLoopRun();", "    CFRunLoopAddSource(q->runloop_ref, source, kCFRunLoopCommonModes);\n    extern void session_run_loop(void);\n    session_run_loop();")])

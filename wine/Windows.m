@@ -159,6 +159,21 @@ __attribute__((visibility("default"))) bool windows_prepare(void (*log)(const ch
     return good;
 }
 
+// Swap space, as SteamOS has: a game's large blocks of memory are kept in a file, which iOS writes out and reads again as it needs the room, and which does not
+// count against what an app may use. Wine takes the name away as soon as it has the file (changes.py), so that nothing is left of it when the game or the app ends.
+static void swap_file(void) {
+    if (getenv("NO_SWAP_FILE")) return;
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"swap"];
+    NSNumber *room = [[NSURL fileURLWithPath:NSTemporaryDirectory()] resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey] error:nil][NSURLVolumeAvailableCapacityForImportantUsageKey];
+    long long most = MIN(4096, (room.longLongValue >> 20) - 1024);
+    unlink(path.fileSystemRepresentation);
+    if (most < 512 || ![NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:@{NSFileProtectionKey: NSFileProtectionNone}]) { note("windows: no swap space, %lld MB are free", room.longLongValue >> 20); return; }
+    setenv("MADEIRA_SWAP_FILE", path.fileSystemRepresentation, 1);
+    setenv("MADEIRA_SWAP_MB", [NSString stringWithFormat:@"%lld", most].UTF8String, 1);
+    setenv("MADEIRA_SWAP_COVERAGE", "broad", 0);
+    setenv("MADEIRA_SWAP_MIN_KB", "1024", 0);
+}
+
 // files: folder with arm64ec-windows, aarch64-windows, i386-windows and nls. prefix: the game's Windows folder (Steam's compatdata/<id>/pfx), a copy of Proton's.
 // env: more settings for the program. client: Steam's library for it, or NULL. program: a Windows path. Returns at once; over is called with the exit code when the program and what it started have ended.
 __attribute__((visibility("default"))) bool windows_start(const char *files, const char *prefix, const char *program, const char *arguments, const char *start_in, char *const env[], void *client,
@@ -198,6 +213,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     setenv("MADEIRA_LEAN_DIAG", "1", 0);  // walks through all memory every ten minutes, not every one
     setenv("DXMT_SMALL_RINGS", "1", 0);  // blocks of 4 MB, not 32, for what is on its way to the graphics chip
     setenv("DXMT_CENSUS_THROTTLE", "1", 0);  // DXMT's report on its memory every 10 seconds, not several times a second between frames
+    swap_file();
     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
     if (start_in && *start_in) setenv("MADEIRA_WORKDIR", start_in, 1); else unsetenv("MADEIRA_WORKDIR");
     [NSFileManager.defaultManager createDirectoryAtPath:@(prefix) withIntermediateDirectories:YES attributes:nil error:nil];
