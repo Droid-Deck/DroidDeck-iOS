@@ -85,48 +85,65 @@ int madeira_get_vsync_locked(void) { return 1; }
 const char *madeira_wmt_released_class(uintptr_t at, uint64_t *ago) { return NULL; }
 #endif
 
-// Windows programs live in the 16 GB from START. Steam's browser reserves much more than it uses, and would take that too. 8 GB of it are kept free while no program
-// runs; what is in the first 4 GB stays there. An address is asked for without force, so nothing that exists is replaced.
+// Windows programs live in the 16 GB from START. Steam's browser reserves much more than it uses, and would take that too, and Steam's pictures would lie anywhere.
+// So 12 GB of it are kept while no program runs, under a label of their own; what is in the first 4 GB stays there. An address is asked for without force, so
+// nothing that exists is replaced. When a program ends, its addresses are never free for others: Session.m gives them the label at once.
 #define START ((char *)0x7000000000)
 #define GB ((size_t)1 << 30)
-// The remaining 4 GB are for a 32-bit program, which needs them in one piece. They stay kept while others run: a game may leave the system's memory anywhere.
+// The first two times 4 GB are for 32-bit programs, each of which needs them in one piece. They stay kept until one asks for them: while a game runs, the
+// system's memory for Steam may come to lie anywhere, and stay there.
 #define WINDOW (START + 4 * GB)
-static bool window_kept;
-static void keep_window(void) {
-    if (window_kept) return;
-    void *p = mmap(WINDOW, 4 * GB, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-    window_kept = p == WINDOW;
-    if (!window_kept) note("windows: no 4 GB in one piece for 32-bit programs");
-    if (!window_kept && p != MAP_FAILED) munmap(p, 4 * GB);
-}
-void give_window(unsigned long at) {  // changes.py
-    if (!window_kept || (char *)at != WINDOW) return;
-    munmap(WINDOW, 4 * GB);
-    window_kept = false;
-}
-static void *kept[64];
-static size_t kept_size[64];
-static void keep_room(void) {
-    int n = 0;
-    keep_window();
-    for (char *at = WINDOW + 4 * GB; at < START + 16 * GB && n < 64;) {
+#define END (START + 16 * GB)
+enum { KEPT = 245, WINDOWS = 2 };
+static bool window_kept[WINDOWS];
+bool keep_addresses(uint64_t at, size_t size) { return mmap((void *)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, VM_MAKE_TAG(KEPT), 0) != MAP_FAILED; }
+static void each_region(char *at, char *end, void (^does)(char *from, size_t size, int kind)) {  // kind -1: nothing there
+    while (at < end) {
         vm_address_t next = (vm_address_t)at;
         vm_size_t size = 0;
         natural_t depth = 0;
         struct vm_region_submap_info_64 i;
         mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
-        if (vm_region_recurse_64(mach_task_self(), &next, &size, &depth, (vm_region_recurse_info_t)&i, &count)) next = (vm_address_t)(START + 16 * GB);
-        size_t free = MIN((char *)next, START + 16 * GB) - at;
-        if ((char *)next > at && free >= 1 << 20) {
-            void *p = mmap(at, free, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-            if (p == at) { kept[n] = p; kept_size[n++] = free; } else if (p != MAP_FAILED) munmap(p, free);
-        }
-        at = (char *)next + size;
+        bool last = vm_region_recurse_64(mach_task_self(), &next, &size, &depth, (vm_region_recurse_info_t)&i, &count) || (char *)next >= end;
+        char *from = last ? end : MAX((char *)next, at);
+        if (from > at) does(at, from - at, -1);
+        if (last) return;
+        at = MIN((char *)next + size, end);
+        does(from, at - from, i.user_tag);
+    }
+}
+void give_window(unsigned long at) {  // changes.py
+    for (int i = 0; i < WINDOWS; i++) {
+        if (!window_kept[i] || (char *)at != WINDOW + i * 4 * GB) continue;
+        munmap((void *)at, 4 * GB);
+        window_kept[i] = false;
+    }
+}
+unsigned long rest_window(void) {  // changes.py
+    if (getenv("MADEIRA_WOW_HOLD_WINDOWS") || !window_kept[WINDOWS - 1]) return 0;  // Games.m: other 32-bit programs will need it
+    window_kept[WINDOWS - 1] = false;
+    return (unsigned long)(WINDOW + (WINDOWS - 1) * 4 * GB);
+}
+static void keep_room(void) {
+    each_region(WINDOW, END, ^(char *from, size_t size, int kind) {
+        void *p = kind < 0 ? mmap(from, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, VM_MAKE_TAG(KEPT), 0) : from;
+        if (p != from && p != MAP_FAILED) munmap(p, size);
+    });
+    for (int i = 0; i < WINDOWS; i++) {
+        __block bool whole = true;
+        each_region(WINDOW + i * 4 * GB, WINDOW + (i + 1) * 4 * GB, ^(char *from, size_t size, int kind) {
+            if (whole && kind != KEPT) note("windows: %zu KB of kind %d at %p, where a 32-bit program could be", size >> 10, kind, from);
+            whole &= kind == KEPT;
+        });
+        window_kept[i] = whole;
     }
 }
 static void give_room(void) {
-    size_t all = 0;
-    for (int i = 0; i < 64; i++) if (kept_size[i]) { munmap(kept[i], kept_size[i]); all += kept_size[i]; kept_size[i] = 0; }
+    __block size_t all = 0;
+    for (int i = 0; i <= WINDOWS; i++) {
+        char *from = WINDOW + i * 4 * GB;
+        if (i == WINDOWS || !window_kept[i]) each_region(from, i == WINDOWS ? END : from + 4 * GB, ^(char *at, size_t size, int kind) { if (kind == KEPT && !munmap(at, size)) all += size; });
+    }
     note("windows: %zu MB of addresses kept for it", all >> 20);
 }
 

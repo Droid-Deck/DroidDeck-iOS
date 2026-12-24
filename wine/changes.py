@@ -339,12 +339,16 @@ swap("build/win32u-unix/opengl_ios.c", [
 # More addresses, for the large blocks that a game reserves: Session.m.
 swap("build/ntdll-unix/virtual_ios.c", [
     ("            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n",
-     "            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n            { extern void *session_lent( size_t *size ); size_t more = 0; void *at = session_lent( &more ); if (at) ios_wow_hold_lent( (ULONG_PTR)at, more ); }\n"),
+     "            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n            { extern void *session_lent( size_t *size ); size_t more = 0; void *at = session_lent( &more ); if (at) ios_wow_hold_lent( (ULONG_PTR)at, more ); ios_wow_hold_windows(); }\n"),
 ])
 # The 4 GB that are kept for a 32-bit program: Windows.m.
 swap("build/ntdll-unix/virtual_ios.c", [
     ("    /* ml2020: the guard is the window's own top page (see ios_wow_guard_inside) */\n",
      "    { extern void give_window( unsigned long at ); give_window( base ); }\n    /* ml2020: the guard is the window's own top page (see ios_wow_guard_inside) */\n"),
+])
+# The next 4 GB are for the program itself if no other 32-bit one is expected: as an area of Wine's own, they are never free for the system's memory.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("    ios_wow_session_start();\n    {\n", "    ios_wow_session_start();\n    { extern unsigned long rest_window(void); ULONG_PTR rest = rest_window(); if (rest) mmap_add_reserved_area( (void *)rest, IOS_WOW_WINDOW_SIZE ); }\n    {\n"),
 ])
 # The place in the pool that a library had goes to the same library in the next program, and to others only when there is no other place. Where a library's
 # data was, no code runs any more, so places that are cut up differently for each game are lost bit by bit.
@@ -497,11 +501,12 @@ swap("build/wineserver/window_ios.c", [
 # The addresses of a second 32-bit program lie right below those of FEX. Taken after them, they became one area with them, and FEX got no more memory.
 swap("build/ntdll-unix/virtual_ios.c", [("            if (area_next->base > end) break;\n            list_remove( next );\n", "            if (area_next->base > end || area_next->fex_only || area_next->thin_only) break;\n            list_remove( next );\n")])
 
-# Installers start one another: the evaluator, the installer and the one inside it are three 32-bit programs at a time, and the 16 GB have room for two.
-# The third one's 4 GB are in the addresses that Steam's browser lends.
+# Installers start one another: Steam's service, the installer, Windows Installer inside it, its helper and what that runs are five 32-bit programs at a
+# time (PhysX), and the 16 GB have room for two. The 4 GB of the others are in the addresses that Steam's browser lends.
 swap("build/ntdll-unix/virtual_ios.c", [
     ("static int ios_wow_band_ok( ULONG_PTR base, ULONG_PTR total )\n{\n",
-     """static void ios_wow_hold_lent( ULONG_PTR at, ULONG_PTR size )
+     """static ULONG_PTR ios_lent_from, ios_lent_to;  /* what of the lent addresses any program may have */
+static void ios_wow_hold_lent( ULONG_PTR at, ULONG_PTR size )
 {
     ULONG_PTR base = (at + IOS_WOW_WINDOW_SIZE - 1) & ~(IOS_WOW_WINDOW_SIZE - 1), end = base + IOS_WOW_WINDOW_SIZE, gap = 0x10000;
     struct ios_wow_placeholder *ph = &ios_wow_placeholders[ios_wow_placeholder_count];
@@ -510,6 +515,8 @@ swap("build/ntdll-unix/virtual_ios.c", [
         ios_wow_placeholder_count >= IOS_WOW_MAX_WINDOWS || end > at + size)
     {
         mmap_add_reserved_area( (void *)at, size );
+        ios_lent_from = at;
+        ios_lent_to = at + size;
         return;
     }
     /* three areas that do not touch: one that has a program's 4 GB in it is closed to all others */
@@ -522,6 +529,21 @@ swap("build/ntdll-unix/virtual_ios.c", [
     ios_wow_lent_from = at;
     ios_wow_lent_to = at + size;
     dprintf( 2, "[wow-window] placeholder in the lent addresses B=%p\\n", (void *)base );
+}
+
+static void ios_wow_hold_windows(void)
+{
+    extern void *session_lent_window(void);
+    ULONG_PTR most = min( ios_wow_env_ulong( "MADEIRA_WOW_HOLD_WINDOWS", 0 ), IOS_WOW_MAX_WINDOWS ), base;
+
+    while (ios_wow_placeholder_count < most && (base = (ULONG_PTR)session_lent_window()))
+    {
+        struct ios_wow_placeholder *ph = &ios_wow_placeholders[ios_wow_placeholder_count++];
+
+        mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE );
+        ph->base = base;
+        ph->guard_owned = ph->adopted = 0;
+    }
 }
 
 static int ios_wow_band_ok( ULONG_PTR base, ULONG_PTR total )
@@ -541,7 +563,15 @@ static int ios_wow_band_ok( ULONG_PTR base, ULONG_PTR total )
      "static ULONG_PTR ios_wow_lent_from, ios_wow_lent_to;\n"
      "static void ios_wow_high_side( void *start, void *end, void **hs, void **he )\n{\n    ULONG_PTR lo = (ULONG_PTR)start, hi = (ULONG_PTR)end, moved;\n"
      "    ULONG_PTR lent = (ios_wow_lent_from + IOS_WOW_WINDOW_SIZE - 1) & ~(IOS_WOW_WINDOW_SIZE - 1);\n\n"
-     "    if (lent > lo && lent < hi && lent - ios_wow_lent_from >= ios_wow_lent_to - lent - IOS_WOW_WINDOW_SIZE) hi = lent;\n"),
+     "    if (lent > lo && lent < hi) hi = min( hi, lent - ios_wow_lent_from >= ios_wow_lent_to - lent - IOS_WOW_WINDOW_SIZE ? lent : ios_wow_lent_to );\n"),
+])
+# Madeira keeps what a program asks for below Chromium's addresses, and looks for a place there until none is left (Prodeus, with 140 threads). Before that, it gets the
+# lent ones.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("        if (start > address_space_start || end < host_addr_space_limit || top_down)\n        {\n            unsigned int tries0 = ios_va_scan_tries;\n",
+     "        if (ios_lent_to && limit_low <= ios_lent_from && (!limit_high || limit_high == ios_furniture_ceiling - 1) &&\n"
+     "            (ptr = map_reserved_area( (void *)ios_lent_from, (void *)ios_lent_to, host_size, top_down, unix_prot, align_mask ))) goto done;\n\n"
+     "        if (start > address_space_start || end < host_addr_space_limit || top_down)\n        {\n            unsigned int tries0 = ios_va_scan_tries;\n"),
 ])
 # The tables of the system's code pages lie in the memory of the program that starts first. All programs share this library, and that one may be gone.
 swap("wine/dlls/win32u/font.c", [
@@ -1009,7 +1039,6 @@ swap("wine/dlls/ntdll/signal_arm64ec.c", [
     }
 """),
 ])
-
 # A 32-bit game's Direct3D 9 buffers are copied for the graphics chip, a vertex buffer whole before every draw after a lock. Unity and others keep one
 # of some MB, and lock a bit of it for each draw. As with Madeira's index buffers, only what the draw reads is copied, told by its indices.
 swap("dxmt/src/d3d9/d3d9_buffer.hpp", [
@@ -1138,7 +1167,6 @@ swap("dxmt/src/d3d9/d3d9_device.cpp", [
   draw.cap = BuildDrawCapture(static_cast<UINT>(ib_begin), static_cast<UINT>(ib_end), first_vertex, vertices);
 """),
 ])
-
 # FEX counts for its developers what programs use, in the middle of the translated code: with 32-bit ones each copy or fill had two atomic writes more
 for kind in ["arm64ec", "wow64"]:
     swap(f"build/fex-{kind}/build.sh", [(" -DBUILD_TESTING=OFF", " -DENABLE_OFFLINE_TELEMETRY=OFF -DBUILD_TESTING=OFF"), ("    -DBUILD_TESTING=OFF", "    -DENABLE_OFFLINE_TELEMETRY=OFF -DBUILD_TESTING=OFF")])

@@ -383,9 +383,13 @@ static int pool_count;
 static struct { uintptr_t at; size_t size; } oversize;  // a reservation larger than a pool, of which the aligned part is kept
 static pthread_mutex_t lending = PTHREAD_MUTEX_INITIALIZER;
 
+// The end of the second pool, which is no whole 4 GB (lend_window), is for the browser itself.
+static int own_end(void) { return pool_count > 1 ? (int)(((pools[1].from + (size_t)pools[1].count * TABLE) / (4 * GB) * (4 * GB) - pools[1].from + TABLE - 1) / TABLE) : TABLES; }
 static void *lend(void) {
     void *p = MAP_FAILED;
     pthread_mutex_lock(&lending);
+    for (int i = own_end(); pool_count > 1 && i < pools[1].count && p == MAP_FAILED; i++)
+        if (!pools[1].lent[i]) { pools[1].lent[i] = true; p = (void *)(pools[1].from + (size_t)i * TABLE); }
     for (int k = 0; k < pool_count; k++) for (int i = 0; i < pools[k].count && p == MAP_FAILED; i++)
         if (!pools[k].lent[i]) { pools[k].lent[i] = true; p = (void *)(pools[k].from + (size_t)i * TABLE); }
     pthread_mutex_unlock(&lending);
@@ -394,12 +398,13 @@ static void *lend(void) {
 // A game gets the end of the first pool as long as it runs (wine/Session.m). It stays reserved, so that nothing of the system's comes to lie in it.
 static int game_first = -1, game_last;
 EX void *lend_to_game(size_t *size) {
-    enum { FOR_BROWSER = 6 };  // it may start another script engine meanwhile
+    int for_browser = 6;  // it may start another script engine meanwhile
     void *p = NULL;
     pthread_mutex_lock(&lending);
+    for (int i = own_end(); pool_count > 1 && i < pools[1].count; i++) for_browser -= !pools[1].lent[i];
     if (pool_count && game_first < 0) {
         int i = game_last = pools[0].count;
-        while (i > FOR_BROWSER && !pools[0].lent[i - 1]) i--;
+        while (i > MAX(for_browser, 0) && !pools[0].lent[i - 1]) i--;
         if (i < game_last) {
             game_first = i;
             for (int j = i; j < game_last; j++) pools[0].lent[j] = true;
@@ -409,21 +414,45 @@ EX void *lend_to_game(size_t *size) {
     pthread_mutex_unlock(&lending);
     return p;
 }
+// And each further 32-bit program needs 4 GB more, at a multiple of 4 GB. They are taken from the end of the second pool.
+static uintptr_t window_at;
+static int window_first, window_last;
+EX void *lend_window(void) {
+    void *p = NULL;
+    pthread_mutex_lock(&lending);
+    if (pool_count > 1) {
+        uintptr_t from = pools[1].from, at = (window_at ?: (from + (size_t)pools[1].count * TABLE) / (4 * GB) * (4 * GB)) - 4 * GB;
+        int first = (int)((at - from) / TABLE), last = window_at ? window_first : (int)((at + 4 * GB - 1 - from) / TABLE) + 1, i = first;
+        while (at >= from && i < last && !pools[1].lent[i]) i++;
+        if (at >= from && i == last) {
+            for (i = first; i < last; i++) pools[1].lent[i] = true;
+            if (!window_at) window_last = last;
+            window_at = at; window_first = first;
+            p = (void *)at;
+        }
+    }
+    pthread_mutex_unlock(&lending);
+    return p;
+}
 EX void game_gave_back(void) {
     pthread_mutex_lock(&lending);
     for (int j = game_first; j >= 0 && j < game_last; j++) pools[0].lent[j] = false;
+    for (int j = window_first; window_at && j < window_last; j++) pools[1].lent[j] = false;
     game_first = -1;
+    window_at = 0;
     pthread_mutex_unlock(&lending);
+}
+static void pool_there(uintptr_t start, uintptr_t end) {
+    if (pool_count > 1 || end <= start + 5 * GB) return;
+    pools[pool_count].from = start + 4 * GB;
+    pools[pool_count].count = (int)MIN((end - start - 4 * GB) / TABLE, TABLES);
+    pool_count++;
 }
 EX int Zunmap(void *at, size_t size) {
     uintptr_t p = (uintptr_t)at;
-    if (p == oversize.at && size < oversize.size && pool_count < 2) {
+    if (p == oversize.at && size < oversize.size) {
         uintptr_t start = (p + size + 16 * GB - 1) / (16 * GB) * (16 * GB), end = MIN(start + 16 * GB, oversize.at + oversize.size);
-        if (end > start + 5 * GB) {
-            pools[pool_count].from = start + 4 * GB;
-            pools[pool_count].count = (int)MIN((end - start - 4 * GB) / TABLE, TABLES);
-            pool_count++;
-        }
+        pool_there(start, end);
         oversize.at = 0;
     }
     for (int k = 0; k < pool_count; k++) {
@@ -445,6 +474,7 @@ EX void *Zmap(void *at, size_t size, int prot, int flags, int fd, off_t offset) 
     }
     void *p = mmap(at, size, prot, flags, fd, offset);
     if (p != MAP_FAILED && reserve && size > 16 * GB) { oversize.at = (uintptr_t)p; oversize.size = size; }
+    if (p != MAP_FAILED && reserve && size == 16 * GB && !((uintptr_t)p % size)) pool_there((uintptr_t)p, (uintptr_t)p + size);  // it lay right at once
     if (p == MAP_FAILED && reserve && size >= GB / 2 && size <= TABLE) p = lend();
     if (p == MAP_FAILED && probe_log) { int e = errno; probe_log("memory: %zu MB refused (protection %x, flags %x): %d", size >> 20, prot, flags, e); errno = e; }
     return p;

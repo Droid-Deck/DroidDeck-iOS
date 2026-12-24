@@ -82,9 +82,10 @@ void *mmap(void *at, size_t size, int protection, int flags, int fd, off_t offse
     return got;
 }
 // Addresses of the browser's that it does not use (app/MacIpc.m). They are never free, only empty.
-static uint64_t lent, lent_end;
+static uint64_t lent, lent_end, windows, windows_end;
+static bool session_is_lent(uint64_t at) { return (at >= lent && at < lent_end) || (at >= windows && at < windows_end); }
 static int give_back(uint64_t at, uint64_t size) {
-    if (at < lent || at + size > lent_end) return REAL(munmap)((void *)at, size);
+    if (!session_is_lent(at) || !session_is_lent(at + size - 1)) return REAL(munmap)((void *)at, size);
     return REAL(mmap)((void *)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED ? -1 : 0;
 }
 void *session_lent(size_t *size) {
@@ -93,10 +94,19 @@ void *session_lent(size_t *size) {
     if (lent) note("windows: %llu MB more at 0x%llx", (lent_end - lent) >> 20, lent);
     return (void *)lent;
 }
+void *session_lent_window(void) {
+    void *(*lend)(void) = dlsym(RTLD_DEFAULT, "lend_window");
+    uint64_t at = lend ? (uint64_t)lend() : 0;
+    if (!at) return NULL;
+    note("windows: room for one more 32-bit program at 0x%llx", at);
+    if (!windows_end) windows_end = at + (4ull << 30);
+    windows = at;  // each is right below the one before
+    return (void *)at;
+}
 static void return_lent(void) {
     void (*back)(void) = dlsym(RTLD_DEFAULT, "game_gave_back");
-    if (lent && back) back();
-    lent = lent_end = 0;
+    if ((lent || windows) && back) back();
+    lent = lent_end = windows = windows_end = 0;
 }
 int munmap(void *at, size_t size) {
     mark((uint64_t)at, size, false);  // first: once it is free, another thread may get it
@@ -120,9 +130,9 @@ kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t
 kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
     AND_MARK(REAL(mach_vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
 }
-kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return at >= lent && at < lent_end ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
+kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return session_is_lent(at) ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
 kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
-kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return at >= lent && at < lent_end ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
+kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return session_is_lent(at) ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
 // A place that was given back where it does not show here belongs to somebody else by now: the system's malloc says so in the kind of the memory.
 static bool somebody_elses(int kind) { return (kind >= 2 && kind <= 12) || kind == VM_MEMORY_STACK; }
 static void check_places(void) {
@@ -139,11 +149,25 @@ static void check_places(void) {
     }
     note("windows: %d places with %d parts, %d not the program's", places, parts, foreign);
 }
+static void let_go(uint64_t from, uint64_t to) {
+    extern bool keep_addresses(uint64_t at, size_t size);  // Windows.m
+    uint64_t first = MAX(from, 0x7100000000), last = MIN(to, 0x7400000000);
+    if (first < last && keep_addresses(first, last - first)) {
+        if (from < first) give_back(from, first - from);
+        if (last < to) give_back(last, to - last);
+    } else give_back(from, to - from);
+}
 static uint64_t free_places(void) {
     uint64_t all = 0;
     check_places();
-    for (int i = 0; i < places; i++) { all += place[i].to - place[i].from; give_back(place[i].from, place[i].to - place[i].from); }
+    os_unfair_lock_lock(&places_lock);  // letting go changes the list
+    int n = places;
+    __typeof__(&place[0]) gone = REAL(malloc)(n * sizeof place[0]);
+    memcpy(gone, place, n * sizeof place[0]);
     places = 0;
+    os_unfair_lock_unlock(&places_lock);
+    for (int i = 0; i < n; i++) { all += gone[i].to - gone[i].from; let_go(gone[i].from, gone[i].to); }
+    REAL(free)(gone);
     return_lent();
     return all;
 }

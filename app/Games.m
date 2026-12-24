@@ -381,8 +381,9 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     // Madeira gives the program this number, or that of a game of its own if there is none and it is not told that this is no game
     if (evaluator || own) setenv("MADEIRA_NO_STEAM_IDENTITY", "1", 1); else setenv("MADEIRA_STEAM_APPID", id, 1);
     // A 32-bit program needs 4 GB of addresses in one place, which has to be taken before anything else of the game is there
-    // for each that runs: often a launcher and the game. The program for install scripts has a service that starts an installer, which may start itself again.
-    if (evaluator || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator ? "3" : "2", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
+    // for each that runs: often a launcher and the game. The program for install scripts has a service that starts an installer, which may start
+    // Windows Installer, that a helper, and that a program of the installer's.
+    if (evaluator || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator ? "5" : "2", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, evaluator ? @"C:\\Program Files (x86)\\Steam" : windows_path(folder && *folder ? @(folder) : program.stringByDeletingLastPathComponent, library), env, steamclient, ended);
 }
