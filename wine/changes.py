@@ -1009,3 +1009,132 @@ swap("wine/dlls/ntdll/signal_arm64ec.c", [
     }
 """),
 ])
+
+# A 32-bit game's Direct3D 9 buffers are copied for the graphics chip, a vertex buffer whole before every draw after a lock. Unity and others keep one
+# of some MB, and lock a bit of it for each draw. As with Madeira's index buffers, only what the draw reads is copied, told by its indices.
+swap("dxmt/src/d3d9/d3d9_buffer.hpp", [
+    ("  // splitting one.\n  void refreshWholeMirror();\n",
+     "  // splitting one.\n  void refreshWholeMirror();\n  // The same for the bytes one draw reads, for the reasons given at MTLD3D9IndexBuffer::refreshRange.\n  void refreshRange(int64_t begin, int64_t end);\n"
+     "  bool\n  wantsRange() const {\n    return m_dirty && !m_direct && m_hostPtr && (m_usage & D3DUSAGE_DYNAMIC);\n  }\n"),
+    ("  // See MTLD3D9VertexBuffer::m_dirty and ::m_writeLocked.\n",
+     "  // refreshRange: as in MTLD3D9IndexBuffer, and how much it stored since the last lock.\n  bool m_renameDue = false;\n  bool m_renameEachStore = false;\n"
+     "  UINT m_currentBegin = 0;\n  UINT m_currentEnd = 0;\n  uint64_t m_stored = 0;\n  // See MTLD3D9VertexBuffer::m_dirty and ::m_writeLocked.\n"),
+])
+swap("dxmt/src/d3d9/d3d9_buffer.cpp", [
+    ("    m_dirty = true;\n    m_writeLocked = true;\n  }\n",
+     """    m_dirty = true;
+    m_writeLocked = true;
+    m_currentBegin = m_currentEnd = 0;
+    m_stored = 0;
+    if (!(Flags & D3DLOCK_NOOVERWRITE))
+      m_renameDue = m_renameEachStore = true;
+  }
+"""),
+    ("  if (m_lockCount.decrement() == 0)\n    m_writeLocked = false;\n", "  if (m_lockCount.decrement() == 0)\n    m_writeLocked = m_renameEachStore = false;\n"),
+    ("void\nMTLD3D9VertexBuffer::markLosable() {", """void
+MTLD3D9VertexBuffer::refreshRange(int64_t begin, int64_t end) {
+  if (!wantsRange())
+    return refreshWholeMirror();
+  begin = std::max<int64_t>(begin, 0);
+  end = std::min<int64_t>(end, m_size);
+  if (begin >= end || (!m_writeLocked && begin >= m_currentBegin && end <= m_currentEnd))
+    return;
+  const UINT size = static_cast<UINT>(end - begin);
+  // Many draws from places far apart would store the same bytes again and again.
+  if (!m_writeLocked && m_stored + size > m_size / 2)
+    return refreshWholeMirror();
+  if (m_renameDue) {
+    if (FAILED(renameDynamicBuffer(
+            m_device, m_dynamic.ptr(), m_device->m_currentCmdSeq,
+            m_device->m_cachedSignaled.load(std::memory_order_acquire)
+        )))
+      return refreshWholeMirror();
+    m_renameDue = m_renameEachStore;
+    m_currentBegin = m_currentEnd = 0;
+  }
+  const uint32_t sub = m_dynamic->immediateSuballocation();
+  auto store = [&](UINT from, UINT to) {
+    if (from >= to)
+      return;
+    m_dynamic->immediateName()->updateContents(from, static_cast<const char *>(m_hostPtr) + from, to - from, sub);
+    m_stored += to - from;
+  };
+  UINT lo = static_cast<UINT>(begin), hi = static_cast<UINT>(end);
+  const bool grow = !m_writeLocked && m_currentBegin < m_currentEnd && begin <= int64_t(m_currentEnd) + size &&
+                    int64_t(m_currentBegin) <= end + size;
+  if (grow) {
+    lo = std::min(lo, m_currentBegin);
+    hi = std::max(hi, m_currentEnd);
+    store(lo, m_currentBegin);
+    store(m_currentEnd, hi);
+  } else {
+    store(lo, hi);
+  }
+  if (m_writeLocked)
+    return;
+  if (grow || hi - lo >= m_currentEnd - m_currentBegin) {
+    m_currentBegin = lo;
+    m_currentEnd = hi;
+  }
+  if (m_currentBegin == 0 && m_currentEnd == m_size)
+    m_dirty = false;
+}
+
+void
+MTLD3D9VertexBuffer::markLosable() {"""),
+])
+swap("dxmt/src/d3d9/d3d9_device.hpp", [
+    ("  D3D9DrawCapture BuildDrawCapture(UINT ib_begin = 0, UINT ib_end = UINT_MAX);\n",
+     "  // Likewise the vertices it reads, of which there are none known by default.\n"
+     "  D3D9DrawCapture BuildDrawCapture(UINT ib_begin = 0, UINT ib_end = UINT_MAX, int64_t first_vertex = 0, int64_t vertices = -1);\n"),
+])
+swap("dxmt/src/d3d9/d3d9_device.cpp", [
+    ("MTLD3D9Device::BuildDrawCapture(UINT ib_begin, UINT ib_end) {\n", "MTLD3D9Device::BuildDrawCapture(UINT ib_begin, UINT ib_end, int64_t first_vertex, int64_t vertices) {\n"),
+    ("    if (auto *vb = m_vertexBuffers[s].ptr())\n      vb->refreshWholeMirror();\n",
+     """    auto *vb = m_vertexBuffers[s].ptr();
+    if (!vb)
+      continue;
+    const int64_t stride = m_streamStrides[s];
+    if (vertices <= 0 || !vb->wantsRange() || !stride || (m_streamFreq[s] & D3DSTREAMSOURCE_INSTANCEDATA)) {
+      vb->refreshWholeMirror();
+      continue;
+    }
+    // A vertex may reach beyond the distance to the next one.
+    int64_t reach = stride;
+    const auto *decl = m_vertexDeclaration.ptr();
+    for (UINT i = 0; decl && i < decl->elementCount(); ++i)
+      if (decl->elements()[i].Stream == s)
+        reach = std::max<int64_t>(reach, decl->elements()[i].Offset + 16);
+    const int64_t begin = m_streamOffsets[s] + first_vertex * stride;
+    vb->refreshRange(begin, begin + (vertices - 1) * stride + reach);
+"""),
+    ("  UINT vertex_count = prim_to_vertex_count(PrimitiveType, PrimitiveCount);\n  BatchedDraw draw{};\n  draw.cap = BuildDrawCapture(0, 0);\n",
+     "  UINT vertex_count = prim_to_vertex_count(PrimitiveType, PrimitiveCount);\n  BatchedDraw draw{};\n  draw.cap = BuildDrawCapture(0, 0, StartVertex, vertex_count);\n"),
+    ("  draw.cap = BuildDrawCapture(static_cast<UINT>(ib_begin), static_cast<UINT>(ib_end));\n",
+     """  int64_t first_vertex = 0, vertices = -1;
+  bool ranges = false;
+  for (uint32_t s = 0; s < D3D9_MAX_VERTEX_STREAMS && !ranges; ++s)
+    ranges = m_vertexBuffers[s].ptr() && m_vertexBuffers[s]->wantsRange() && ib_end - ib_begin < m_vertexBuffers[s]->size() / 4;
+  if (const char *indices = ranges ? static_cast<const char *>(m_indexBuffer->hostPointer()) : nullptr) {
+    uint32_t least = UINT_MAX, most = 0;
+    auto look = [&](const auto *index, size_t count) {
+      auto lo = index[0], hi = index[0];
+      for (size_t i = 1; i < count; ++i) {
+        lo = std::min(lo, index[i]);
+        hi = std::max(hi, index[i]);
+      }
+      least = lo;
+      most = hi;
+    };
+    if (const size_t count = (ib_end - ib_begin) / ib_index_size) {
+      if (ib_index_size == 4)
+        look(reinterpret_cast<const uint32_t *>(indices + ib_begin), count);
+      else
+        look(reinterpret_cast<const uint16_t *>(indices + ib_begin), count);
+      first_vertex = int64_t(BaseVertexIndex) + least;
+      vertices = int64_t(most) - least + 1;
+    }
+  }
+  draw.cap = BuildDrawCapture(static_cast<UINT>(ib_begin), static_cast<UINT>(ib_end), first_vertex, vertices);
+"""),
+])
