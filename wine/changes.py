@@ -1170,3 +1170,51 @@ swap("dxmt/src/d3d9/d3d9_device.cpp", [
 # FEX counts for its developers what programs use, in the middle of the translated code: with 32-bit ones each copy or fill had two atomic writes more
 for kind in ["arm64ec", "wow64"]:
     swap(f"build/fex-{kind}/build.sh", [(" -DBUILD_TESTING=OFF", " -DENABLE_OFFLINE_TELEMETRY=OFF -DBUILD_TESTING=OFF"), ("    -DBUILD_TESTING=OFF", "    -DENABLE_OFFLINE_TELEMETRY=OFF -DBUILD_TESTING=OFF")])
+# A combo box's list is a window on the desktop that keeps its WS_CHILD style: being on the desktop is what counts. And windows lie over each other in
+# Windows' order, not in the order they first drew in.
+swap("build/win32u-unix/driver_ios.c", [
+    ("""        || (winios_game_windows() && !(get_window_long( hwnd, GWL_STYLE ) & WS_CHILD)
+            && NtUserGetAncestor( hwnd, GA_PARENT ) == get_desktop_window())))
+""", """        || (winios_game_windows() && NtUserGetAncestor( hwnd, GA_PARENT ) == get_desktop_window())))
+"""),
+    ("""        if (visible && surface && winios_game_windows()) winios_note_dialog_thread( hwnd, v );
+""", """        if (visible && (!(swp_flags & SWP_NOZORDER) || (swp_flags & SWP_SHOWWINDOW)) && winios_game_windows())
+        {
+            HWND list[256];
+            ULONG count = 0;
+            if (!NtUserBuildHwndList( 0, 0, FALSE, TRUE, 0, ARRAY_SIZE(list), list, &count ) && count) winios_window_order( list, count - 1 );
+        }
+        if (visible && surface && winios_game_windows()) winios_note_dialog_thread( hwnd, v );
+"""),
+    ("""extern void winios_window_visibility( HWND hwnd, int visible ) __attribute__((weak));
+""", """extern void winios_window_visibility( HWND hwnd, int visible ) __attribute__((weak));
+extern void winios_window_order( HWND *windows, int count );
+"""),
+])
+swap("app/Madeira/Winios/Winios.m", [
+    ("""/* main thread only */
+static CALayer *winios_layer_for(HWND hwnd, bool create) {
+""", """/* From the topmost window down. Wine thread. */
+static NSDictionary<NSNumber *, NSNumber *> *g_order;
+void winios_window_order(HWND *windows, int count) {
+    NSMutableDictionary<NSNumber *, NSNumber *> *order = [NSMutableDictionary dictionaryWithCapacity:count];
+    for (int i = 0; i < count; i++) order[@((uintptr_t)windows[i])] = @(count - i);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_order = order;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (NSNumber *key in g_layers) g_layers[key].zPosition = order[key].intValue;
+        [CATransaction commit];
+    });
+}
+
+/* main thread only */
+static CALayer *winios_layer_for(HWND hwnd, bool create) {
+"""),
+    ("""        l.hidden = YES;
+        [g_compositor_view.layer addSublayer:l];
+""", """        l.hidden = YES;
+        l.zPosition = g_order[key].intValue;
+        [g_compositor_view.layer addSublayer:l];
+"""),
+])
