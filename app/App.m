@@ -87,6 +87,11 @@ static void lay_out(void) {
     for (int i = 0; i < sizeof protons / sizeof *protons; i++)
         [list appendFormat:@"\t\t\"%s\"\n\t\t{\n\t\t\t\"appid\" \"%d\"\n\t\t\t\"depotid\" \"%d\"\n\t\t\t\"install_path\" \".\"\n\t\t\t\"display_name\" \"%s\"\n\t\t\t\"from_oslist\" \"windows\"\n"
             "\t\t\t\"to_oslist\" \"linux\"\n\t\t\t\"aliases\" \"%s\"\n\t\t}\n", protons[i].name, protons[i].app, protons[i].app + 1, protons[i].title, protons[i].aliases];
+    // When Proton has been installed or updated, Steam reads Proton's own manifest and keeps it in the last tool with that app number. This one takes it, so
+    // that the manifest below stays in force: Proton's asks for Valve's container of Linux programs, which a Mac client does not know, and no game would start.
+    for (int i = 0; i < sizeof protons / sizeof *protons; i++)
+        [list appendFormat:@"\t\t\"%s_files\"\n\t\t{\n\t\t\t\"appid\" \"%d\"\n\t\t\t\"install_path\" \".\"\n\t\t\t\"display_name\" \"%s\"\n\t\t\t\"from_oslist\" \"windows\"\n"
+            "\t\t\t\"to_oslist\" \"linux\"\n\t\t\t\"unlisted\" \"1\"\n\t\t}\n", protons[i].name, protons[i].app, protons[i].title];
     [list appendString:@"\t}\n}\n"];
     NSDictionary *own = @{
         [steam_dir stringByAppendingPathComponent:@"steam_dev.cfg"]: @"@sSteamCmdForcePlatformType linux\n@sSteamCmdForcePlatformCPU arm64\n",
