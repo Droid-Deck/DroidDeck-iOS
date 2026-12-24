@@ -33,8 +33,9 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
 If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
 Your Steam login name and number are taken out of it.
 
-Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees either
-as a Steam Deck's controls. In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
+Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees the
+on-screen one as a Steam Deck's controls and a real one as what it is, up to four together. A real controller is player 1 before the on-screen one.
+In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
 
 Steam Input works as on a Steam Deck too: every game has its layout, which you can change in Steam, and a game made for a mouse and keyboard gets them from
 the controller. Steam's pages and games also take touches, and Steam's own keyboard opens for typing.
@@ -63,6 +64,8 @@ iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all 
 | Mac functions and classes that iOS lacks | `app/Mac*.m`, `app/Sdl*.m`, `app/genstubs.py` |
 | Steam's pages on screen, touch, and Chromium's graphics on the iPhone's GPU | `app/CefHost.m`, `app/MetalFix.m` |
 | Controllers, on-screen controls, and the Steam Deck controller that Steam sees | `app/Controls.m`, `app/DeckPad.m` |
+| Real controllers for Steam: SDL's own code, which Steam has on every system | `app/sdl/` |
+| Names of files that differ in upper and lower case, which are the same to a Mac | `app/MacFiles.m` |
 | Steam Input: the controller, mouse and keyboard that Steam makes for a game | `app/SteamInput.m` |
 | Steam's virtual controller as Windows games find it, with the devices and names that Proton gives it | `wine/xbox_pad.py`, `wine/xbox_pad.h` |
 | Steam Play: starts Windows games for Steam | `app/Games.m`, `wine/Windows.m`, `wine/GameWindow.m` |
@@ -90,7 +93,7 @@ gets it from, and `app/windows-pack.json`, which says where it is, into a commit
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources
-bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa steam wow fex link
+bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa steam x64 wow fex link
 python wine/pack.py
 ```
 
@@ -123,6 +126,6 @@ bash dev.sh clean      # back to what the app came with
 
 ## License
 
-GPL-3.0, like DroidDeck. The app's helper is built on [idevice](https://github.com/jkcoxson/idevice) (MIT). The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1),
+GPL-3.0, like DroidDeck. The app's helper is built on [idevice](https://github.com/jkcoxson/idevice) (MIT). The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, bcdec (MIT), Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1),
 GnuTLS (LGPL-2.1) and Mozilla's list of certificate authorities (MPL-2.0) under their own licenses; `wine/make.sh` fetches the source of each.
 `NOTICE.md` has those of MangoHud and of what comes from gamescope. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.

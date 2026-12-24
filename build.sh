@@ -17,7 +17,7 @@ FLAGS=(--target=arm64-apple-ios16.0 -fobjc-arc -O1 -g0 -Wall -Wno-incompatible-l
 LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loader_path -Wl,-rpath,@loader_path/links)
 FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework QuartzCore -framework Metal
   -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox)
-SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacFiles MacDraw MacAudio)          # what a Mac has and an iPhone lacks
+SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacFiles MacDraw MacAudio)   # what a Mac has and an iPhone lacks
 APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope)
 SHELL_PARTS=(shell Setup ValveUpdate Unlock)                                 # the signed program
 mkdir -p build
@@ -30,14 +30,22 @@ for f in "${SHIM[@]}" "${APP[@]}" "${SHELL_PARTS[@]}"; do
 done
 for j in "${jobs[@]}"; do wait "$j"; done
 [ ! -e build/failed ]
+get() {  # get <folder> <repository> <commit or tag>
+  [ "$(cat $1/.version 2>/dev/null)" = "$3" ] && return
+  rm -rf "$1"; mkdir -p "$1"
+  curl -fsSL "https://codeload.github.com/$2/tar.gz/$3" | tar xz -C "$1" --strip-components=1 && echo "$3" > "$1/.version"
+}
 . app/mangohud/build.sh
+. app/sdl/build.sh
 mango
+sdl
 objects() { for f in "$@"; do echo build/$f.o; done; }
 
 # Stand-ins for the Mac functions that Valve's libraries name and that nothing above has
 "${NM[@]}" -gjU $(objects "${SHIM[@]}") | grep '^_' | sort -u > build/have.txt
+sed 's/_REAL$//' build/sdl/names.txt >> build/have.txt
 $PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins-data.txt >/dev/null
-"${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/libMacShim.dylib $(objects "${SHIM[@]}") build/Stubs.m -o build/libMacShim.dylib
+"${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/libMacShim.dylib $(objects "${SHIM[@]}") build/Stubs.m "${SDL[@]}" -framework CoreMotion -Wl,-dead_strip -o build/libMacShim.dylib
 "${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/app.dylib $(objects "${APP[@]}") "${MANGO[@]}" -lc++ -lz -o build/app.dylib
 [ "$1" = code ] && exit
 

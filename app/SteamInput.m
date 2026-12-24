@@ -5,13 +5,15 @@
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <os/lock.h>
+#import <sys/stat.h>
 #define EX __attribute__((visibility("default")))
 extern void probe_log(const char *format, ...) __attribute__((weak_import));
 extern bool controls_to_game(void);                                          // Controls.m
+extern void controls_swap(int place, int other);                             // Controls.m
 extern void cef_host_type(int vk, const char *name, const char *text);       // CefHost.m
 extern void *windows_function(const char *name);                             // Games.m
 #define GAME(name) ((typeof(name) *)windows_function(#name))                 // wine/GameWindow.m
-extern void game_key(int vk, bool down), game_text(unsigned c, int vk, bool shift), game_mouse(int x, int y, int wheel, unsigned buttons);
+extern void game_key(int vk, bool down), game_text(unsigned c, int vk, bool shift), game_mouse(int x, int y, int wheel, unsigned buttons), game_pad(int number);
 
 // Windows' numbers for the keys of a USB keyboard, from 0x04 on, and for its eight modifiers
 static const uint8_t KEYS[] = {
@@ -22,9 +24,80 @@ static const uint8_t KEYS[] = {
 static const uint8_t MODIFIERS[] = {0xA2, 0xA0, 0xA4, 0x5B, 0xA3, 0xA1, 0xA5, 0x5C};
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-static bool used, pad;              // Steam has made a device; and a controller
-static uint8_t pad_now[20], keys_now[8];
+enum { PADS = 4 };
+static bool used, pad[PADS];        // Steam has made a device; and these controllers
+static uint8_t pad_now[PADS][20], keys_now[8];
 
+// Steam's controllers are GamePad-1 to GamePad-4: 0 to 3 here, and -1 for another device.
+static int pad_number(const char *name) {
+    int n = strncmp(name, "GamePad-", 8) ? 0 : atoi(name + 8);
+    return n <= PADS ? n - 1 : -1;
+}
+// Steam's menu can change the order of the players. Its Mac client then makes and removes a controller by the name of its place, but goes on sending by the
+// name of the number it gave the controller at first, the lowest free one. So everything here has that number, and the place is where Steam writes it for SDL
+// and Proton: in the file that games know as SteamVirtualGamepadInfo.
+static int place[PADS];
+static uint64_t handle[PADS], own;  // own: of the controls on the screen, a Steam Deck's
+static struct timespec written;     // the file, when it was last read
+static bool follow_order(void) {  // with the lock; whether the order has changed
+    static uint64_t looked;
+    static char *file;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now - looked < 20000000) return false;
+    looked = now;
+    if (!file) file = strdup([NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/config/virtualgamepadinfo.txt"].fileSystemRepresentation);
+    struct stat is;
+    if (stat(file, &is) || !memcmp(&is.st_mtimespec, &written, sizeof written)) return false;
+    FILE *f = fopen(file, "r");
+    if (!f) return false;
+    written = is.st_mtimespec;
+    uint64_t at[PADS] = {0};
+    char line[256];
+    unsigned maker = 0, product = 0;
+    for (int slot = -1; fgets(line, sizeof line, f);) {
+        if (sscanf(line, "[slot %d]", &slot) == 1 || sscanf(line, "VID=%x", &maker) == 1 || sscanf(line, "PID=%x", &product) == 1) continue;
+        if (slot >= 0 && slot < PADS && sscanf(line, "handle=%llx", &at[slot]) == 1 && maker == 0x28de && product == 0x1205) own = at[slot];
+    }
+    fclose(f);
+    bool changed = false;
+    for (int i = 0; i < PADS; i++) {
+        if (!pad[i]) continue;
+        bool there = false;
+        for (int slot = 0; slot < PADS; slot++) there |= at[slot] == handle[i];
+        if (!there) handle[i] = 0;
+        for (int k = 0; !handle[i] && k <= PADS; k++) {  // a new one: what is written at its place, or else at the first that no other has
+            uint64_t new = at[k ? k - 1 : place[i]];
+            for (int other = 0; other < PADS; other++) if (pad[other] && handle[other] == new) new = 0;
+            handle[i] = new;
+        }
+        for (int slot = 0; slot < PADS; slot++) if (handle[i] && at[slot] == handle[i] && place[i] != slot) { place[i] = slot; changed = true; probe_log("steam input: GamePad-%d is player %d", i + 1, slot + 1); }
+    }
+    return changed;
+}
+static int at_place(int slot) {
+    for (int i = 0; i < PADS; i++) if (pad[i] && place[i] == slot) return i;
+    return -1;
+}
+// Many games listen to the first player only, and Steam keeps that place for a Deck's own controls until it is told otherwise in its menu. Those on the
+// screen go away for a real controller, so the first of the real ones takes their place, and they get it back when it leaves. That is seen to when one comes
+// or goes and when a game starts, as Steam forgets the order after each game. In between, the order that somebody chooses in the menu stays.
+EX void steam_input_order(void) {
+    static int asked;
+    int now = ++asked;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{  // Steam has written its file by then
+        if (now != asked) return;
+        os_unfair_lock_lock(&lock);
+        follow_order();
+        int deck = -1, first = PADS;
+        for (int i = 0; i < PADS; i++) {
+            if (!pad[i] || !handle[i]) continue;
+            if (handle[i] == own) deck = place[i];
+            else first = MIN(first, place[i]);
+        }
+        os_unfair_lock_unlock(&lock);
+        if (first == PADS ? deck > 0 : deck >= 0 && deck < first) controls_swap(deck, first == PADS ? 0 : first);
+    });
+}
 static bool held(const uint8_t *keys, uint8_t key) { return memchr(keys + 2, key, 6) != NULL; }
 static void keyboard(const uint8_t *now) {
     uint8_t was[8];
@@ -44,17 +117,30 @@ EX bool SteamInput_Create(const char *name, const char *maker, const char *seria
     probe_log("steam input: %s", name);
     os_unfair_lock_lock(&lock);
     used = true;
-    if (!strcmp(name, "GamePad-1")) { pad = true; memset(pad_now, 0, sizeof pad_now); }
+    int n = pad_number(name);
+    if (n >= 0) {
+        int i = 0;
+        while (i < PADS - 1 && pad[i]) i++;
+        pad[i] = true; place[i] = n; handle[i] = 0;
+        written = (struct timespec){0};
+        memset(pad_now[i], 0, sizeof pad_now[i]);
+    }
     os_unfair_lock_unlock(&lock);
+    if (n >= 0) dispatch_async(dispatch_get_main_queue(), ^{ steam_input_order(); });
     return true;
 }
 EX bool SteamInput_Send(const char *name, const uint8_t *report, uint32_t size) {
-    if (!strcmp(name, "GamePad-1") && size == sizeof pad_now) {
+    int n = pad_number(name);
+    if (n >= 0 && size == sizeof pad_now[n]) {
         os_unfair_lock_lock(&lock);
-        memcpy(pad_now, report, size);
+        memcpy(pad_now[n], report, size);
         // Up is negative in the reports Steam makes for a Mac, and positive for Windows. ~ also turns the lowest value into the highest.
-        for (int at = 8; at <= 12; at += 4) { int16_t y; memcpy(&y, pad_now + at, 2); y = ~y; memcpy(pad_now + at, &y, 2); }
+        for (int at = 8; at <= 12; at += 4) { int16_t y; memcpy(&y, pad_now[n] + at, 2); y = ~y; memcpy(pad_now[n] + at, &y, 2); }
+        bool all = follow_order();
+        int slot = place[n];
         os_unfair_lock_unlock(&lock);
+        typeof(game_pad) *now = GAME(game_pad);
+        for (int i = 0; now && i < PADS; i++) if (all || i == slot) now(i);
     } else if (!strcmp(name, "Mouse-1") && size == 4) {
         typeof(game_mouse) *mouse = GAME(game_mouse);
         if (mouse && controls_to_game()) mouse((int8_t)report[1], (int8_t)report[2], (int8_t)report[3], report[0]);
@@ -64,15 +150,29 @@ EX bool SteamInput_Send(const char *name, const uint8_t *report, uint32_t size) 
 EX void SteamInput_Destroy(const char *name) {
     probe_log("steam input: %s gone", name);
     os_unfair_lock_lock(&lock);
-    if (!strcmp(name, "GamePad-1")) pad = false;
+    int n = pad_number(name);
+    follow_order();
+    if (n >= 0 && (n = at_place(n)) >= 0) pad[n] = false;
     os_unfair_lock_unlock(&lock);
+    if (n >= 0) dispatch_async(dispatch_get_main_queue(), ^{ steam_input_order(); });
+}
+// Who the player in this place is: the number Steam gave the controller at first, which the controller itself has too, or -1 for the controls on the screen
+EX int steam_input_number(int slot) {
+    os_unfair_lock_lock(&lock);
+    follow_order();
+    int n = slot < 0 ? -1 : used ? at_place(slot) : slot;
+    if (used && n >= 0 && handle[n] && handle[n] == own) n = -1;
+    os_unfair_lock_unlock(&lock);
+    return n;
 }
 // For the game's XInput: 1 with the last report of Steam's controller, 0 when the game's layout has none but keys and a mouse, -1 without Steam Input.
-EX int steam_input_pad(uint8_t *report) {
+EX int steam_input_pad(int number, uint8_t *report) {
     os_unfair_lock_lock(&lock);
-    memcpy(report, pad_now, sizeof pad_now);
-    if (!controls_to_game()) memset(report, 0, sizeof pad_now);  // a menu is open over the game
-    int is = used ? pad : -1;
+    follow_order();
+    int n = at_place(number);
+    if (n >= 0 && controls_to_game()) memcpy(report, pad_now[n], sizeof pad_now[n]);
+    else memset(report, 0, sizeof pad_now[0]);  // also when a menu is open over the game
+    int is = used ? n >= 0 : -1;
     os_unfair_lock_unlock(&lock);
     return is;
 }

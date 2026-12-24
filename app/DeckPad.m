@@ -74,7 +74,7 @@ EX int SDL_hid_write(Device *d, const uint8_t *from, size_t n) { return (int)n; 
 EX int SDL_hid_send_feature_report(Device *d, const uint8_t *from, size_t n) {
     if (n < 2) return -1;
     d->asked = from[1];
-    if (from[1] == RUMBLE && n >= 10) pad_rumble(from[6] | from[7] << 8, from[8] | from[9] << 8);
+    if (from[1] == RUMBLE && n >= 10) pad_rumble(-1, from[6] | from[7] << 8, from[8] | from[9] << 8);
     return (int)n;
 }
 EX int SDL_hid_get_feature_report(Device *d, uint8_t *to, size_t n) {

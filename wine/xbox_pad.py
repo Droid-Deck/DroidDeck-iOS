@@ -1,4 +1,4 @@
-"""The controller as the two HID devices that Proton makes of it, which Valve's own XInput, DirectInput and Windows.Gaming.Input then read. Games find the one
+"""Each controller as the two HID devices that Proton makes of it, which Valve's own XInput, DirectInput and Windows.Gaming.Input then read. Games find the one
 with IG_ in its name with raw input and DirectInput, and know from that name that XInput has it too. XInput and Windows.Gaming.Input open the one with XI_,
 which is in a class of its own, so that no game lists it. In Proton they come from winebus.sys and winexinput.sys, which need more of Windows than runs here;
 Madeira's wineserver can be a PlayStation or plain controller in place of XInput (build/wineserver/hidpad_ios.c), and this adds the two. valve.py has the
@@ -7,26 +7,29 @@ rest, the names that Proton gives a program for the first. Called from changes.p
 
 def apply(swap):
     # Who it is: Steam's virtual controller, or Microsoft's where Proton's script wants that for a game (PROTON_SPOOF_STEAMINPUT_VIDPID, in winebus.sys).
+    # Four players have one each, with the number in the name.
     def who(env, vid, pid):
         return "".join(f"""    {{
-        {kind}, "{env}{more}", 0x{vid.lower()}, 0x{pid.lower()}, 0x0000,
-        "HID\\\\VID_{vid}&PID_{pid}&{tag}_00", "0&0000&0&0&1",
-        {{ "HID\\\\VID_{vid}&PID_{pid}&REV_0000&{tag}_00", "HID\\\\VID_{vid}&PID_{pid}&{tag}_00",
+        {kind}, "{env}{f"-{n}" if n else ""}{more}", 0x{vid.lower()}, 0x{pid.lower()}, 0x0000,
+        "HID\\\\VID_{vid}&PID_{pid}&{tag}_0{n}", "0&0000&0&0&1",
+        {{ "HID\\\\VID_{vid}&PID_{pid}&REV_0000&{tag}_0{n}", "HID\\\\VID_{vid}&PID_{pid}&{tag}_0{n}",
           "HID\\\\VID_{vid}&UP:0001_U:0005", "HID_DEVICE_SYSTEM_GAME", "HID_DEVICE_UP:0001_U:0005",
           "HID_DEVICE" }},
-        "{{4d616465-6972-6148-4944-58494e000001}}",
-        "Microsoft", "Controller (XBOX 360 For Windows)", "0000",
+        "{{4d616465-6972-6148-4944-58494e00000{n + 1}}}",
+        "Microsoft", "Controller (XBOX 360 For Windows)", "0000", {n},
     }},
-""" for kind, more, tag in (("HIDPAD_KIND_XBOX", "", "IG"), ("HIDPAD_KIND_XINPUT", "-xinput", "XI")))
+""" for n in range(4) for kind, more, tag in (("HIDPAD_KIND_XBOX", "", "IG"), ("HIDPAD_KIND_XINPUT", "-xinput", "XI")))
     swap("build/hidpad/hidpad_ids.h", [
         ("#define HIDPAD_KIND_GENERIC   2\n", """#define HIDPAD_KIND_GENERIC   2
 #define HIDPAD_KIND_XBOX      3
 #define HIDPAD_KIND_XINPUT    4    /* the entry after its HIDPAD_KIND_XBOX */
+#define HIDPAD_XBOX_DEVICES   8    /* two for each player, one after the other */
 /* GUID_DEVINTERFACE_WINEXINPUT */
 #define HIDPAD_XINPUT_INTERFACE_GUID "{6c53d5fd-6480-440f-b618-476750c5e1a6}"
 #define HIDPAD_CLASS(id) ((id)->kind == HIDPAD_KIND_XINPUT ? HIDPAD_XINPUT_INTERFACE_GUID : HIDPAD_HID_INTERFACE_GUID)
 """),
         ("""        "Madeira", "Madeira Gamepad", "",\n    },\n""", """        "Madeira", "Madeira Gamepad", "",\n    },\n""" + who("steam", "28DE", "11FF") + who("x360", "045E", "028E")),
+        ("    const char *serial;\n};", "    const char *serial;\n    unsigned int pad;           /* which of the four Xbox controllers */\n};"),
         ('id->instance, "\\\\", HIDPAD_HID_INTERFACE_GUID };', 'id->instance, "\\\\", HIDPAD_CLASS( id ) };'),
     ])
     swap("build/hidpad/hidpad_reports.h", [
@@ -60,7 +63,7 @@ def apply(swap):
         ("                    id->env, id->vid, id->pid, written, symlink );\n}\n",
          "                    id->env, id->vid, id->pid, written, symlink );\n    ios_hidpad_publish_from( id - hidpad_identities + 1 );\n}\n\nstatic void ios_hidpad_publish(void)\n{\n    ios_hidpad_publish_from( 0 );\n}\n"),
     ])
-    # The devices. Their state is that of the first controller in Madeira's XInput, which the app sets (GameWindow.m). They report changes only, as real ones do,
+    # The devices. Their states are those of the controllers in Madeira's XInput, which the app sets (GameWindow.m). They report changes only, as real ones do,
     # and while Steam has no controller for the game they are not there: XInput looks for them every two seconds.
     swap("build/wineserver/hidpad_ios.c", [
         ("    unsigned int                  opens, reads, outputs, features, refused;\n", """    unsigned int                  opens, reads, outputs, features, refused;
@@ -80,7 +83,7 @@ def apply(swap):
     }
     memset( pad, 0, sizeof(*pad) );
     pad->battery = WINIOS_HIDPAD_BATTERY_UNKNOWN;
-    if (!winios_gamepad_get_state( 0, &x )) return 0;
+    if (!winios_gamepad_get_state( device->id->pad, &x )) return 0;
     pad->connected = 1;
     pad->packet = x.packet;
     pad->buttons = x.buttons;
@@ -108,7 +111,7 @@ static void hidpad_rumble_over( void *private )
     struct hidpad_device *device = private;
 
     device->rumble_end = NULL;
-    winios_gamepad_set_vibration( 0, 0, 0 );
+    winios_gamepad_set_vibration( device->id->pad, 0, 0 );
 }
 
 static void hidpad_rumble( struct hidpad_device *device, unsigned int low, unsigned int high )
@@ -117,7 +120,7 @@ static void hidpad_rumble( struct hidpad_device *device, unsigned int low, unsig
 
     if (device->rumble_end) remove_timeout_user( device->rumble_end );
     device->rumble_end = NULL;
-    winios_gamepad_set_vibration( 0, low, high );
+    winios_gamepad_set_vibration( device->id->pad, low, high );
     if (!device->outputs) fprintf( stderr, "[hid-pad] first rumble: %u %u\\n", low, high );
     if (!low && !high) return;
     for (i = 0; i < 4; i++)
@@ -148,19 +151,26 @@ static void hidpad_file_destroy( struct object *obj )
         ("static void hidpad_start_clock( struct hidpad_device *device )\n{\n    if (!device->clock) device->clock = add_timeout_user( -HIDPAD_TICK, hidpad_clock, device );\n}\n",
          """static void hidpad_start_clock( struct hidpad_device *device )
 {
+    struct winios_hidpad pad;
+
+    if (device->clock) return;
     /* the server's loop looks around every millisecond anyway (fd_ios.c) */
-    if (!device->clock) device->clock = add_timeout_user( device->id->kind >= HIDPAD_KIND_XBOX ? -HIDPAD_MIN_GAP : -HIDPAD_TICK, hidpad_clock, device );
+    device->clock = add_timeout_user( device->id->kind < HIDPAD_KIND_XBOX ? -HIDPAD_TICK : hidpad_now( device, &pad ) ? -HIDPAD_MIN_GAP : -TICKS_PER_SEC / 4,
+                                      hidpad_clock, device );
 }
 
 /* Raw input (WM_INPUT), which hidclass.sys sends beside the reports that are read. queue_ios.c knows who wants it. */
 extern int rawhid_wanted( unsigned int usage );
 extern void send_rawhid( unsigned int device, unsigned int usage, const void *report, data_size_t size );
 #define HIDPAD_USAGE 0x00010005    /* a gamepad of the generic desktop page */
-static struct hidpad_device *raw_device;
+static struct hidpad_device *raw_devices[HIDPAD_XBOX_DEVICES / 2];
 
 void hidpad_raw_changed(void)
 {
-    if (raw_device && rawhid_wanted( HIDPAD_USAGE )) hidpad_start_clock( raw_device );
+    unsigned int i;
+
+    if (!raw_devices[0] || !rawhid_wanted( HIDPAD_USAGE )) return;
+    for (i = 0; i < ARRAY_SIZE(raw_devices); i++) if (raw_devices[i]) hidpad_start_clock( raw_devices[i] );
 }
 
 static int hidpad_send_raw( struct hidpad_device *device )
@@ -168,11 +178,11 @@ static int hidpad_send_raw( struct hidpad_device *device )
     unsigned char report[HIDPAD_DUALSENSE_INPUT_LEN];
     struct winios_hidpad pad;
 
-    if (device != raw_device || !rawhid_wanted( HIDPAD_USAGE )) return 0;
+    if (device->id->kind != HIDPAD_KIND_XBOX || !rawhid_wanted( HIDPAD_USAGE )) return 0;
     if (!hidpad_now( device, &pad ) || pad.packet == device->raw_packet) return 1;
     device->raw_packet = pad.packet;
-    if (!device->raws++) fprintf( stderr, "[hid-pad] raw input: first report\\n" );
-    send_rawhid( HIDPAD_RAWINPUT_HANDLE, HIDPAD_USAGE, report,
+    if (!device->raws++) fprintf( stderr, "[hid-pad] raw input %u: first report\\n", device->id->pad );
+    send_rawhid( HIDPAD_RAWINPUT_HANDLE + device->id->pad * 2, HIDPAD_USAGE, report,
                  hidpad_input_report( device->id, &pad, &device->state, monotonic_time / 10, report ));
     return 1;
 }
@@ -190,7 +200,7 @@ static int hidpad_send_raw( struct hidpad_device *device )
 """),
         ("        else if (device->features++ < 2 * HIDPAD_LOG_LIMIT)\n            fprintf( stderr, \"[hid-pad] ml2101 feature report %#x written",
          "        else if (device->id->kind == HIDPAD_KIND_XINPUT)\n            for (len = 0; len < 4; len++) memcpy( device->haptics + 1 + len * 8 + 4, in + 1 + len * 8 + 4, 4 );\n        else if (device->features++ < 2 * HIDPAD_LOG_LIMIT)\n            fprintf( stderr, \"[hid-pad] ml2101 feature report %#x written"),
-        ("        hidpad_reply_ulong( HIDPAD_RAWINPUT_HANDLE );\n", "        hidpad_reply_ulong( HIDPAD_RAWINPUT_HANDLE + (device->id->kind == HIDPAD_KIND_XINPUT) );\n"),
+        ("        hidpad_reply_ulong( HIDPAD_RAWINPUT_HANDLE );\n", "        hidpad_reply_ulong( HIDPAD_RAWINPUT_HANDLE + device->id->pad * 2 + (device->id->kind == HIDPAD_KIND_XINPUT) );\n"),
         ("void madeira_hidpad_init( void )\n{\n    const struct hidpad_identity *id = hidpad_identity_from_env( getenv( \"MADEIRA_HIDPAD\" ) );\n",
          """static void hidpad_create( const struct hidpad_identity *id );
 
@@ -198,10 +208,11 @@ void madeira_hidpad_init( void )
 {
     const struct hidpad_identity *id = hidpad_identity_from_env( getenv( "MADEIRA_HIDPAD" ) );
 
-    raw_device = NULL;
+    unsigned int i;
+
+    memset( raw_devices, 0, sizeof(raw_devices) );
     if (!id) return;
-    hidpad_create( id );
-    if (id->kind == HIDPAD_KIND_XBOX) hidpad_create( id + 1 );
+    for (i = 0; i < (id->kind == HIDPAD_KIND_XBOX ? HIDPAD_XBOX_DEVICES : 1); i++) hidpad_create( id + i );
 }
 
 static void hidpad_create( const struct hidpad_identity *id )
@@ -209,20 +220,20 @@ static void hidpad_create( const struct hidpad_identity *id )
     /* struct hid_haptics_features in winebus.sys: rumble, buzz, and the triggers' two, each with its waveform, duration and longest time in ms */
     static const unsigned char haptics[HIDPAD_XINPUT_FEATURE_LEN] =
         { 1, 0x05, 0x10, 0, 0, 0xe8, 0x03, 0, 0, 0x04, 0x10, 0, 0, 0xe8, 0x03, 0, 0, 0x05, 0x10, 0, 0, 0xe8, 0x03, 0, 0, 0x05, 0x10, 0, 0, 0xe8, 0x03, 0, 0 };
-    const char *nt_name = id->kind == HIDPAD_KIND_XINPUT ? "\\\\Device\\\\MadeiraHidPad1" : HIDPAD_NT_DEVICE;
+    char nt_name[] = HIDPAD_NT_DEVICE;
 """),
         ("    void *preparsed;\n\n    if (!id) return;\n", "    void *preparsed;\n\n"),
         ("HIDPAD_DUALSENSE_INPUT_LEN : HIDPAD_GENERIC_INPUT_LEN;\n",
          "HIDPAD_DUALSENSE_INPUT_LEN :\n             id->kind == HIDPAD_KIND_XBOX ? HIDPAD_XBOX_INPUT_LEN :\n             id->kind == HIDPAD_KIND_XINPUT ? HIDPAD_XINPUT_INPUT_LEN : HIDPAD_GENERIC_INPUT_LEN;\n"),
         ("        input[1] != expect)\n", "        input[id->kind != HIDPAD_KIND_XBOX] != expect)\n"),
-        ("    hidpad_ascii_name( HIDPAD_NT_DEVICE, nameW,", "    hidpad_ascii_name( nt_name, nameW,"),
         ("cannot create %s: %#x\\n\", HIDPAD_NT_DEVICE, get_error() );", "cannot create %s: %#x\\n\", nt_name, get_error() );"),
+        ("    hidpad_ascii_name( HIDPAD_NT_DEVICE, nameW,", "    nt_name[sizeof(nt_name) - 2] += id->pad * 2 + (id->kind == HIDPAD_KIND_XINPUT);\n    hidpad_ascii_name( nt_name, nameW,"),
         ("    device->id = id;\n", """    device->id = id;
     device->input_id = id->kind != HIDPAD_KIND_XBOX;
     device->raw_packet = device->raws = 0;
     memcpy( device->haptics, haptics, sizeof(haptics) );
     device->rumble_end = NULL;
-    if (id->kind == HIDPAD_KIND_XBOX) raw_device = device;
+    if (id->kind == HIDPAD_KIND_XBOX) raw_devices[id->pad] = device;
 """),
         ("             input[1], output[id->kind == HIDPAD_KIND_DUALSENSE ? 2 : 0], feature[0x20], size, link );",
          "             input[device->input_id], output[id->kind == HIDPAD_KIND_DUALSENSE ? 2 : id->kind == HIDPAD_KIND_XINPUT], feature[id->kind == HIDPAD_KIND_XINPUT ? 1 : 0x20], size, link );"),

@@ -1,5 +1,5 @@
-// The SDL3 window and event functions Valve's web helper uses. steamui calls the same names from the same process: on a Mac the
-// two have separate SDL copies, so only the helper gets windows and events here.
+// The SDL3 window and event functions Valve's web helper uses. Steam calls the same names from the same process: on a Mac the two have separate SDL copies,
+// so only the helper gets windows and events here, and Steam the events of SDL's own controllers (sdl/build.sh).
 #import <Foundation/Foundation.h>
 #include "SdlWindows.h"
 #include <dlfcn.h>
@@ -32,8 +32,13 @@ static int first, count;
 static struct { Watch f; void *data; } watches[8];
 static int watch_count;
 
+extern bool SDL_AddEventWatch_REAL(Watch f, void *data), SDL_PushEvent_REAL(Event *e), SDL_PollEvent_REAL(Event *e);
+extern void SDL_RemoveEventWatch_REAL(Watch f, void *data), SDL_PumpEvents_REAL(void), SDL_FlushEvents_REAL(uint32_t low, uint32_t high);
+extern int SDL_PeepEvents_REAL(Event *out, int n, int action, uint32_t low, uint32_t high);
+
 EX bool SDL_AddEventWatch(Watch f, void *data) {
-    if (!HELPER() || watch_count == 8) return false;
+    if (!HELPER()) return SDL_AddEventWatch_REAL(f, data);
+    if (watch_count == 8) return false;
     watches[watch_count].f = f; watches[watch_count++].data = data;
     return true;
 }
@@ -45,11 +50,13 @@ static bool push(Event *e) {
     pthread_mutex_unlock(&lock);
     return room;
 }
-EX bool SDL_PushEvent(Event *e) { return HELPER() && push(e); }
-EX void SDL_PumpEvents(void) {}
+EX bool SDL_PushEvent(Event *e) { return HELPER() ? push(e) : SDL_PushEvent_REAL(e); }
+EX void SDL_PumpEvents(void) { if (!HELPER()) SDL_PumpEvents_REAL(); }
+EX void SDL_RemoveEventWatch(Watch f, void *data) { if (!HELPER()) SDL_RemoveEventWatch_REAL(f, data); }
+EX void SDL_FlushEvents(uint32_t low, uint32_t high) { if (!HELPER()) SDL_FlushEvents_REAL(low, high); }
 // action: 0 add, 1 look, 2 take
 EX int SDL_PeepEvents(Event *out, int n, int action, uint32_t low, uint32_t high) {
-    if (!HELPER()) return 0;
+    if (!HELPER()) return SDL_PeepEvents_REAL(out, n, action, low, high);
     if (action == 0) { int i = 0; while (i < n && push(&out[i])) i++; return i; }
     int found = 0, kept = 0;
     pthread_mutex_lock(&lock);
@@ -65,7 +72,7 @@ EX int SDL_PeepEvents(Event *out, int n, int action, uint32_t low, uint32_t high
     return found;
 }
 EX bool SDL_PollEvent(Event *out) {
-    if (!HELPER()) return false;
+    if (!HELPER()) return SDL_PollEvent_REAL(out);
     pthread_mutex_lock(&lock);
     bool some = count > 0;
     if (some && out) { *out = queue[first]; first = (first + 1) % QUEUE; count--; }

@@ -7,6 +7,7 @@
 #import "Winios/WiniosGamepad.h"
 #import "Winios/WiniosCursor.h"
 #include <dlfcn.h>
+#include <os/lock.h>
 #include "Pads.h"
 #include "Gamescope.h"
 
@@ -114,25 +115,39 @@ static __weak UIWindow *before;
 - (void)touchesCancelled:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_up]; }
 @end
 
-// The app's controller (app/Controls.m) as an Xbox controller. While Steam's menus are over the game, nothing is pressed.
-static void read_pad(void) {
-    static void (*rumble)(uint16_t, uint16_t);
-    static uint32_t shaken;
-    if (!rumble) rumble = dlsym(RTLD_DEFAULT, "pad_rumble");
-    struct winios_gamepad_vibration v = {0};
-    winios_gamepad_get_vibration(0, &v);
-    uint32_t want = state < 2 ? (uint32_t)v.left << 16 | v.right : 0;
-    if (want != shaken && rumble) rumble((shaken = want) >> 16, want);
-    // Steam Input's controller, when Steam makes one. Its report is an Xbox controller's.
-    static int (*steams)(uint8_t *);
+enum { PADS = 4 };
+// One of Steam Input's controllers, when Steam makes it. Its report is an Xbox controller's.
+static bool steam_pad(int number) {
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static int (*steams)(int, uint8_t *);
     if (!steams) steams = dlsym(RTLD_DEFAULT, "steam_input_pad");
+    if (!steams) return false;
     struct { uint8_t kind, size; uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; uint8_t more[6]; } r;
-    int is = steams ? steams((uint8_t *)&r) : -1;
+    os_unfair_lock_lock(&lock);
+    int is = steams(number, (uint8_t *)&r);
     if (is >= 0) {
         struct winios_gamepad s = {.connected = 1, .buttons = r.buttons, .lx = r.lx, .ly = r.ly, .rx = r.rx, .ry = r.ry, .left_trigger = r.lt, .right_trigger = r.rt};
-        winios_gamepad_set_state(0, is ? &s : NULL);
-        return;
+        winios_gamepad_set_state(number, is ? &s : NULL);
     }
+    os_unfair_lock_unlock(&lock);
+    return is >= 0;
+}
+// app/SteamInput.m calls this for each report, so that a press does not wait for the next picture.
+__attribute__((visibility("default"))) void game_pad(int number) { if (running) steam_pad(number); }
+// The app's controller (app/Controls.m) as an Xbox controller. While Steam's menus are over the game, nothing is pressed.
+static void read_pad(void) {
+    static void (*rumble)(int, uint16_t, uint16_t);
+    static uint32_t shaken[PADS];
+    if (!rumble) rumble = dlsym(RTLD_DEFAULT, "pad_rumble");
+    bool steams = false;
+    for (int i = 0; i < PADS; i++) {
+        struct winios_gamepad_vibration v = {0};
+        winios_gamepad_get_vibration(i, &v);
+        uint32_t want = state < 2 ? (uint32_t)v.left << 16 | v.right : 0;
+        if (want != shaken[i] && rumble) rumble(i, (shaken[i] = want) >> 16, want);
+        steams |= steam_pad(i);
+    }
+    if (steams) return;
     static unsigned (*read)(Pad *);
     if (!read) read = dlsym(RTLD_DEFAULT, "pad_read");
     Pad p = {0};
@@ -201,7 +216,7 @@ void game_window_show(void) {
     [window makeKeyAndVisible];
     [window.rootViewController.view setNeedsLayout];
     tell_controls();
-    // One reading per frame, as games ask for it.
+    // One reading per frame, for what does not come from Steam.
     if (!frames) {
         frames = [CADisplayLink displayLinkWithTarget:window.rootViewController selector:@selector(readPad)];
         [frames addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -216,9 +231,9 @@ void game_window_hide(void) {
     madeira_display_set_layer(nil);
     running = false;
     winios_direct_cursor_show(0);
-    winios_gamepad_set_vibration(0, 0, 0);
+    for (int i = 0; i < PADS; i++) winios_gamepad_set_vibration(i, 0, 0);
     read_pad();
-    winios_gamepad_set_state(0, NULL);
+    for (int i = 0; i < PADS; i++) winios_gamepad_set_state(i, NULL);
     tell_controls();
     winios_compositor_set_hidden(1);
     [before makeKeyAndVisible];

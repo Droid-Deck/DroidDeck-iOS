@@ -12,7 +12,8 @@
 
 // The state
 
-static Pad on_screen, real, together;
+static Pad on_screen, together;  // as it is, and as its readers know it
+static Pad real;                 // a real controller, for a game that Steam makes no controller for
 static unsigned changes = 1;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -50,11 +51,8 @@ static void transfer_input(bool game) {
 
 static int16_t larger(int16_t a, int16_t b) { return abs(a) > abs(b) ? a : b; }
 static void publish(void) {
-    const Pad *a = &on_screen, *b = &real;
-    Pad p = {a->low | b->low, a->high | b->high, larger(a->lx, b->lx), larger(a->ly, b->ly), larger(a->rx, b->rx), larger(a->ry, b->ry),
-             a->left_x, a->left_y, a->right_x, a->right_y, MAX(a->lt, b->lt), MAX(a->rt, b->rt)};
     pthread_mutex_lock(&lock);
-    if (memcmp(&p, &together, sizeof p)) { together = p; release_neutral(p); changes++; pthread_cond_broadcast(&changed); }
+    if (memcmp(&on_screen, &together, sizeof together)) { together = on_screen; release_neutral(together); changes++; pthread_cond_broadcast(&changed); }
     pthread_mutex_unlock(&lock);
 }
 static unsigned read_for(Pad *now, bool direct) {
@@ -76,13 +74,22 @@ static unsigned read_for(Pad *now, bool direct) {
     pthread_mutex_unlock(&lock);
     return n;
 }
-EX unsigned pad_read(Pad *now) { return read_for(now, false); }
+EX unsigned pad_read(Pad *now) {
+    unsigned n = read_for(now, false);
+    pthread_mutex_lock(&lock);
+    Pad r = real;
+    pthread_mutex_unlock(&lock);
+    now->low |= r.low;
+    now->lx = larger(now->lx, r.lx); now->ly = larger(now->ly, r.ly); now->rx = larger(now->rx, r.rx); now->ry = larger(now->ry, r.ry);
+    now->lt = MAX(now->lt, r.lt); now->rt = MAX(now->rt, r.rt);
+    return n;
+}
 // Keep forwarding non-held inputs to Steam even in keyboard-only layouts.
 EX unsigned pad_read_steam(Pad *now) {
-    static int (*steams)(uint8_t *);
-    if (!steams) steams = (int (*)(uint8_t *))dlsym(RTLD_DEFAULT, "steam_input_pad");
+    static int (*steams)(int, uint8_t *);
+    if (!steams) steams = (int (*)(int, uint8_t *))dlsym(RTLD_DEFAULT, "steam_input_pad");
     uint8_t report[20];
-    return read_for(now, !steams || steams(report) < 0);
+    return read_for(now, !steams || steams(0, report) < 0);
 }
 EX unsigned pad_wait(unsigned seen, int ms) {
     struct timespec t = {ms / 1000, ms % 1000 * 1000000L};
@@ -93,7 +100,7 @@ EX unsigned pad_wait(unsigned seen, int ms) {
     return n;
 }
 
-// Real controllers
+// Real controllers. Steam has them from SDL (sdl/build.sh), each as what it is.
 
 static int16_t axis(float v) { return (int16_t)lroundf(MIN(MAX(v, -1), 1) * 32767); }
 static void read_real(GCExtendedGamepad *g) {
@@ -106,8 +113,9 @@ static void read_real(GCExtendedGamepad *g) {
     p.lt = axis(g.leftTrigger.value); p.rt = axis(g.rightTrigger.value);
     p.lx = axis(g.leftThumbstick.xAxis.value); p.ly = axis(g.leftThumbstick.yAxis.value);
     p.rx = axis(g.rightThumbstick.xAxis.value); p.ry = axis(g.rightThumbstick.yAxis.value);
+    pthread_mutex_lock(&lock);
     real = p;
-    publish();
+    pthread_mutex_unlock(&lock);
 }
 static void follow(GCController *c) {
     GCExtendedGamepad *g = c.extendedGamepad;
@@ -122,32 +130,44 @@ static bool has_real(void) {
     return false;
 }
 static UIImpactFeedbackGenerator *tap;
-// Goes on until it is told otherwise: in the real controller, or in the phone when there is none.
-EX void pad_rumble(uint16_t strong, uint16_t weak) {
+@interface Shaker : NSObject { @public CHHapticEngine *engine; id<CHHapticAdvancedPatternPlayer> player; bool on; }
+@end
+@implementation Shaker
+@end
+// Goes on until it is told otherwise: in the controller of the player in this place, or in the phone when that is the controls on the screen.
+EX void pad_rumble(int number, uint16_t strong, uint16_t weak) {
+    static int (*who)(int);
+    if (!who) who = (int (*)(int))dlsym(RTLD_DEFAULT, "steam_input_number");
+    int of = who ? who(number) : number;
     dispatch_async(dispatch_get_main_queue(), ^{
-        static CHHapticEngine *engine;
-        static id<CHHapticAdvancedPatternPlayer> player;
-        static GCController *in;
-        static bool on;
-        if (!strong && !weak) { if (on) [player stopAtTime:0 error:nil]; on = false; return; }
-        GCController *now = nil;
-        for (GCController *c in GCController.controllers) if (c.extendedGamepad) { now = c; break; }
-        if (!now && ![SAVED boolForKey:@"controlsRumble"]) return;
-        if (!engine || in != now) {
-            in = now; on = false; player = nil;
-            engine = now ? [now.haptics createEngineWithLocality:GCHapticsLocalityDefault] : [[CHHapticEngine alloc] initAndReturnError:nil];
+        static NSMapTable<id, Shaker *> *all;
+        static id last[5];
+        if (!all) all = [NSMapTable weakToStrongObjectsMapTable];
+        id is = SAVED;  // stands for the phone
+        for (GCController *c in GCController.controllers) if (c.extendedGamepad && of >= 0 && c.playerIndex == of) is = c;
+        id __strong *was = &last[number + 1];
+        bool still = !strong && !weak;
+        if (*was && (still || *was != is)) { Shaker *s = [all objectForKey:*was]; if (s->on) [s->player stopAtTime:0 error:nil]; s->on = false; *was = nil; }
+        if (still || (is == SAVED && ![SAVED boolForKey:@"controlsRumble"])) return;
+        Shaker *s = [all objectForKey:is];
+        if (!s) [all setObject:s = [Shaker new] forKey:is];
+        if (!s->engine) {
+            s->on = false; s->player = nil;
+            CHHapticEngine *engine = s->engine = is == SAVED ? [[CHHapticEngine alloc] initAndReturnError:nil] : [((GCController *)is).haptics createEngineWithLocality:GCHapticsLocalityDefault];
             engine.playsHapticsOnly = YES;
-            void (^gone)(void) = ^{ dispatch_async(dispatch_get_main_queue(), ^{ engine = nil; player = nil; on = false; }); };
+            __weak Shaker *me = s;
+            void (^gone)(void) = ^{ dispatch_async(dispatch_get_main_queue(), ^{ Shaker *s = me; if (s) { s->engine = nil; s->player = nil; s->on = false; } }); };
             engine.stoppedHandler = ^(CHHapticEngineStoppedReason why) { gone(); };
             engine.resetHandler = gone;
             CHHapticEvent *e = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[] relativeTime:0 duration:30];
             CHHapticPattern *p = [[CHHapticPattern alloc] initWithEvents:@[e] parameters:@[] error:nil];
-            if ([engine startAndReturnError:nil] && p) player = [engine createAdvancedPlayerWithPattern:p error:nil];
-            player.loopEnabled = YES;
+            if ([engine startAndReturnError:nil] && p) s->player = [engine createAdvancedPlayerWithPattern:p error:nil];
+            s->player.loopEnabled = YES;
         }
-        if (!on) on = [player startAtTime:0 error:nil];
+        *was = is;
+        if (!s->on) s->on = [s->player startAtTime:0 error:nil];
         CHHapticDynamicParameter *(^set)(CHHapticDynamicParameterID, float) = ^(CHHapticDynamicParameterID what, float v) { return [[CHHapticDynamicParameter alloc] initWithParameterID:what value:v relativeTime:0]; };
-        [player sendParameters:@[set(CHHapticDynamicParameterIDHapticIntensityControl, MAX(strong, weak * .7) / 65535),
+        [s->player sendParameters:@[set(CHHapticDynamicParameterIDHapticIntensityControl, MAX(strong, weak * .7) / 65535),
                                  set(CHHapticDynamicParameterIDHapticSharpnessControl, weak > strong ? .3 : -.4)] atTime:0 error:nil];
     });
 }
@@ -437,11 +457,14 @@ void controls_start(UIWindow *over) {
         [view rebuild];
     }];
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidDisconnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        pthread_mutex_lock(&lock);
         real = (Pad){0};
+        pthread_mutex_unlock(&lock);
         if (!has_real()) [SAVED setBool:YES forKey:@"controlsInGames"];
         [view rebuild];
     }];
 }
+EX void controls_swap(int place, int other) { steam_page_run([NSString stringWithFormat:@"SteamClient.Input.SwapControllerOrder(%d,%d)", place, other].UTF8String); }
 static int composition;
 static void front_changed(void) {  // MacShim.m, which loads after this
     void (*tell)(void) = dlsym(RTLD_DEFAULT, "front_changed");

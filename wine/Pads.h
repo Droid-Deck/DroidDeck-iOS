@@ -1,5 +1,5 @@
-// The one controller of this app, whatever feeds it: the controls on the screen or a real controller (Controls.m).
-// Steam sees it as a Steam Deck's built-in controller (DeckPad.m), Windows games as an Xbox controller (wine/GameWindow.m).
+// The app's own controller: the controls on the screen (Controls.m). Steam sees it as a Steam Deck's built-in controller (DeckPad.m).
+// Windows games have the controllers that Steam makes of this one and of real ones (SteamInput.m, wine/GameWindow.m).
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -18,7 +18,7 @@ enum {
 };
 enum { PAD_HIGH_L4 = 1 << 9, PAD_HIGH_R4 = 1 << 10, PAD_HIGH_QUICK = 1 << 18 };
 
-unsigned pad_read(Pad *now);                     // returns a number that is another one after every change
+unsigned pad_read(Pad *now);                     // with a real controller's; returns a number that is another one after every change
 unsigned pad_read_steam(Pad *now);               // the same for Steam: nothing while a game is in front
 unsigned pad_wait(unsigned seen, int ms);        // waits for a change, at most this long
-void pad_rumble(uint16_t strong, uint16_t weak);
+void pad_rumble(int number, uint16_t strong, uint16_t weak);  // the player's place, -1 for the Deck's own controls
