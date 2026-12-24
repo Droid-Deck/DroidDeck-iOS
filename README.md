@@ -91,13 +91,13 @@ Direct3D goes through DXMT to Metal; OpenGL through [Mesa](https://mesa3d.org) a
 `build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and elsewhere with LLVM and an iPhoneOS SDK in `src/sdks`. It needs Rust with
 the target `aarch64-apple-ios`. GitHub Actions builds it for every push; a tag such as `v0.1.0` makes a release.
 
-`wine/make.sh` builds Wine in Docker, and `wine/pack.py` packs our part of it. The zip goes into a release named after it, where the app downloads it
+`wine/make.sh` builds Wine in Docker and packs our part of it. The zip goes into a release named after it, where the app downloads it
 when it is set up, and `app/windows-pack.json`, which says where it is and what its hash is, into a commit.
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources
-bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa steam x64 wow fex link
-python wine/pack.py
+bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa steam x64 wow fex lua link
+bash wine/make.sh pack
 ```
 
 ## Working on it

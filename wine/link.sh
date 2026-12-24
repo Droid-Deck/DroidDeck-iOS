@@ -25,5 +25,5 @@ link() {
     -liconv -lz -lsqlite3 -lresolv -lc++ "${fw[@]}" -Wl,--error-limit=0 -Wl,-map,$O/map -o /ours/out/libwindows.dylib 2> $O/link.err || {
       grep -oE "undefined symbol: .*" $O/link.err | sort | uniq -c | head -90; grep error $O/link.err | grep -v undefined | head -20; return 1; }
   python3 /ours/state.py $O/map /ours/out/windows.state || return 1
-  ls -la /ours/out/libwindows.dylib
+  ls -la /ours/out/libwindows.dylib; cp /ours/out/libwindows.dylib /to/  # for tools/stacks.py, which reads its names
 }

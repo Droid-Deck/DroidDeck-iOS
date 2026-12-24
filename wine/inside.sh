@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs in the container (see make.sh). Builds the iPhone half of Wine: headers, wineserver, ntdll and win32u, as static libraries in app/Madeira.
-#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | x64 | wow | fex | steam | link
+#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | x64 | wow | fex | steam | lua | link, or pack
 set -e
 R=/work/Madeira W=$R/wine J=$(nproc)
 export JOBS=$J
@@ -134,6 +134,13 @@ fex() {
     mkdir -p /ours/out/$to; /opt/llvm-mingw/bin/llvm-strip -o /ours/out/$to/$name FEX/build-$kind/Bin/$name; ls -la /ours/out/$to/$name
   done
 }
+# LuaJIT for games whose own needs memory below 2 GB, which an iPhone does not have (those made with LOVE). The server maps it in the place of theirs, see
+# luajit_compat.c. As Madeira builds it: with 64-bit references, and without its compiler, whose code would change under FEX all the time.
+lua() {
+  (cd /work/luajit/src && make clean > /dev/null && PATH=/opt/llvm-mingw/bin:$PATH make -j$J HOST_CC=cc CROSS=x86_64-w64-mingw32- TARGET_SYS=Windows BUILDMODE=dynamic \
+    XCFLAGS='-DLUAJIT_DISABLE_JIT -DLUAJIT_NO_UNWIND' TARGET_SHLDFLAGS=-Wl,--no-insert-timestamp lua51.dll) > lua.log 2>&1 || { tail -20 lua.log; return 1; }
+  mkdir -p /ours/out/compat/love; /opt/llvm-mingw/bin/x86_64-w64-mingw32-strip -o /ours/out/compat/love/lua51.dll /work/luajit/src/lua51.dll; ls -la /ours/out/compat/love
+}
 # OpenGL as a PC has it: Mesa, which makes Vulkan of it, and MoltenVK, which makes Metal of that
 mesa() {
   mkdir -p venv/bin && ln -sf /usr/bin/meson /usr/bin/ninja venv/bin/
@@ -142,4 +149,5 @@ mesa() {
   ls -la app/Madeira/gl/libOSMesa.dylib  # link.sh takes its parts
 }
 . /ours/link.sh
+[ "$1" = pack ] && { python3 /ours/pack.py "${@:2}"; exit; }
 for step in "$@"; do echo "=== $step"; $step; done

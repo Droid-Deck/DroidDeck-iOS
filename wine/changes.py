@@ -1324,3 +1324,15 @@ swap("dxmt/src/d3d9shim/d3d9shim_custom.c", [("""    d3d9shim_window_hook_focus(
     } else""")])
 # setup has put Madeira's own patch in, and what is above builds on it: the patch cannot be recognised any more.
 swap("build/dxmt-ios/build.sh", [('bash "$REPO_ROOT/build/dxmt-patches/apply.sh"', ': # patched in setup')])
+# The LuaJIT that stands in for those of LOVE games (inside.sh lua) lies beside this library, as the rest of our files does.
+swap("build/wineserver/luajit_compat.c", [
+    ("#include <fcntl.h>", "#include <dlfcn.h>" + chr(10) + "#include <fcntl.h>"),
+    ("""    const char *bundle = getenv( "WINEDLLPATH" );
+    char path[4096];
+""", """    char path[4096], bundle[4096] = "";
+    Dl_info at;
+"""),
+    ("""    if (!bundle || snprintf(""", """    if (dladdr( (void *)madeira_luajit_compat_fd, &at ) && at.dli_fname) strlcpy( bundle, at.dli_fname, sizeof(bundle) );
+    if (strrchr( bundle, '/' )) *strrchr( bundle, '/' ) = 0;
+    if (!*bundle || snprintf("""),
+])
