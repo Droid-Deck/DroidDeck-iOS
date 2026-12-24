@@ -177,7 +177,7 @@ bool game_test(void) {
     given[n] = NULL;
     NSMutableString *arguments = [line[1] mutableCopy];
     if (proton) make_prefix(proton, prefix, nil);
-    if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1);
+    if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "2", 1);
     // As when Steam runs: with a debugger every exception and signal stops the whole app.
     extern void shell_leave_debugger(void);
     prepare_windows();
@@ -370,8 +370,8 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     if (order) dispatch_async(dispatch_get_main_queue(), ^{ order(); });
     if (!evaluator) setenv("MADEIRA_STEAM_APPID", id, 1);  // or Steam would take it for the game
     // A 32-bit program needs 4 GB of addresses in one place, which has to be taken before anything else of the game is there
-    // The program for install scripts has a service that starts an installer, which may start itself again.
-    if (evaluator || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator ? "3" : "1", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
+    // for each that runs: often a launcher and the game. The program for install scripts has a service that starts an installer, which may start itself again.
+    if (evaluator || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator ? "3" : "2", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, evaluator ? @"C:\\Program Files (x86)\\Steam" : folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);
 }

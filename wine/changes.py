@@ -339,7 +339,7 @@ swap("build/win32u-unix/opengl_ios.c", [
 # More addresses, for the large blocks that a game reserves: Session.m.
 swap("build/ntdll-unix/virtual_ios.c", [
     ("            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n",
-     "            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n            { extern void *session_lent( size_t *size ); size_t more = 0; void *at = session_lent( &more ); if (at) mmap_add_reserved_area( at, more ); }\n"),
+     "            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n            { extern void *session_lent( size_t *size ); size_t more = 0; void *at = session_lent( &more ); if (at) ios_wow_hold_lent( (ULONG_PTR)at, more ); }\n"),
 ])
 # The 4 GB that are kept for a 32-bit program: Windows.m.
 swap("build/ntdll-unix/virtual_ios.c", [
@@ -485,6 +485,95 @@ static bool was_installed(NSString *prefix, NSString *library)
     ("                // Remove stale symlinks and re-create (bundle path changes on reinstall)\n", "                if (was_installed(prefix, dst)) continue;\n                // Remove stale symlinks and re-create (bundle path changes on reinstall)\n"),
     ("                        [fm removeItemAtPath:dst error:nil];  // self-heal stale links on reinstall\n", "                        if (was_installed(prefix, dst)) continue;\n                        [fm removeItemAtPath:dst error:nil];  // self-heal stale links on reinstall\n"),
     ("        [fm removeItemAtPath:dst error:nil];  /* self-heal stale links on reinstall */\n", "        if (was_installed(prefix, dst)) continue;\n        [fm removeItemAtPath:dst error:nil];  /* self-heal stale links on reinstall */\n"),
+])
+
+# The server makes the desktop's window itself here, without a size, so no point was in it and WindowFromPoint found nothing. The buttons of .NET programs ask that.
+swap("build/wineserver/window_ios.c", [
+    ("    if (!is_point_in_window( top, &x, &y, dpi )) return 1;\n", "    if (!is_desktop_window( top ) && !is_point_in_window( top, &x, &y, dpi )) return 1;\n"),
+    ("    if (!(top->style & (WS_MINIMIZE|WS_DISABLED)) && point_in_rect( &top->client_rect, x, y ))\n",
+     "    if (!(top->style & (WS_MINIMIZE|WS_DISABLED)) && (is_desktop_window( top ) || point_in_rect( &top->client_rect, x, y )))\n"),
+])
+
+# The addresses of a second 32-bit program lie right below those of FEX. Taken after them, they became one area with them, and FEX got no more memory.
+swap("build/ntdll-unix/virtual_ios.c", [("            if (area_next->base > end) break;\n            list_remove( next );\n", "            if (area_next->base > end || area_next->fex_only || area_next->thin_only) break;\n            list_remove( next );\n")])
+
+# Installers start one another: the evaluator, the installer and the one inside it are three 32-bit programs at a time, and the 16 GB have room for two.
+# The third one's 4 GB are in the addresses that Steam's browser lends.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("static int ios_wow_band_ok( ULONG_PTR base, ULONG_PTR total )\n{\n",
+     """static void ios_wow_hold_lent( ULONG_PTR at, ULONG_PTR size )
+{
+    ULONG_PTR base = (at + IOS_WOW_WINDOW_SIZE - 1) & ~(IOS_WOW_WINDOW_SIZE - 1), end = base + IOS_WOW_WINDOW_SIZE, gap = 0x10000;
+    struct ios_wow_placeholder *ph = &ios_wow_placeholders[ios_wow_placeholder_count];
+
+    if (ios_wow_env_ulong( "MADEIRA_WOW_HOLD_WINDOWS", 0 ) <= ios_wow_placeholder_count ||
+        ios_wow_placeholder_count >= IOS_WOW_MAX_WINDOWS || end > at + size)
+    {
+        mmap_add_reserved_area( (void *)at, size );
+        return;
+    }
+    /* three areas that do not touch: one that has a program's 4 GB in it is closed to all others */
+    if (base > at + gap) mmap_add_reserved_area( (void *)at, base - gap - at );
+    mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE );
+    if (at + size > end + gap) mmap_add_reserved_area( (void *)(end + gap), at + size - end - gap );
+    ph->base = base;
+    ph->guard_owned = ph->adopted = 0;
+    ios_wow_placeholder_count++;
+    ios_wow_lent_from = at;
+    ios_wow_lent_to = at + size;
+    dprintf( 2, "[wow-window] placeholder in the lent addresses B=%p\\n", (void *)base );
+}
+
+static int ios_wow_band_ok( ULONG_PTR base, ULONG_PTR total )
+{
+    if (base >= IOS_WOW_CEF_POOLS_START && ios_wow_placeholder_find( base )) return 1;
+"""),
+    ("    /* the band is out of slots: a concurrent 32-bit process may trade the\n",
+     "    for (unsigned i = 0; i < ios_wow_placeholder_count; i++)\n"
+     "        if ((cand = ios_wow_placeholders[i].base) >= IOS_WOW_CEF_POOLS_START && !ios_wow_placeholders[i].adopted &&\n"
+     "            ios_wow_window_try( cand, guard_owned )) return cand;\n\n"
+     "    /* the band is out of slots: a concurrent 32-bit process may trade the\n"),
+    ("            if (ios_wow_placeholders[i].adopted || ios_wow_slot_at_base( ios_wow_placeholders[i].base ))\n                continue;\n",
+     "            if (ios_wow_placeholders[i].adopted || ios_wow_slot_at_base( ios_wow_placeholders[i].base ) ||\n"
+     "                ios_wow_placeholders[i].base >= IOS_WOW_CEF_POOLS_START)\n                continue;\n"),
+    # What is left of the lent addresses is on both sides of it. The 64-bit half of these programs gets the larger side.
+    ("static void ios_wow_high_side( void *start, void *end, void **hs, void **he )\n{\n    ULONG_PTR lo = (ULONG_PTR)start, hi = (ULONG_PTR)end, moved;\n",
+     "static ULONG_PTR ios_wow_lent_from, ios_wow_lent_to;\n"
+     "static void ios_wow_high_side( void *start, void *end, void **hs, void **he )\n{\n    ULONG_PTR lo = (ULONG_PTR)start, hi = (ULONG_PTR)end, moved;\n"
+     "    ULONG_PTR lent = (ios_wow_lent_from + IOS_WOW_WINDOW_SIZE - 1) & ~(IOS_WOW_WINDOW_SIZE - 1);\n\n"
+     "    if (lent > lo && lent < hi && lent - ios_wow_lent_from >= ios_wow_lent_to - lent - IOS_WOW_WINDOW_SIZE) hi = lent;\n"),
+])
+# The tables of the system's code pages lie in the memory of the program that starts first. All programs share this library, and that one may be gone.
+swap("wine/dlls/win32u/font.c", [
+    ("static void update_codepage( UINT screen_dpi )\n{\n", """static void init_kept_codepage( USHORT *data, CPTABLEINFO *info )
+{
+    USHORT *copy;
+    SIZE_T size;
+
+    RtlInitCodePageTable( data, info );
+    if (info->CodePage == CP_UTF8 || !info->WideCharTable) return;
+    size = (char *)info->WideCharTable + (info->DBCSCodePage ? 0x20000 : 0x10000) - (char *)data;
+    if ((copy = malloc( size ))) RtlInitCodePageTable( memcpy( copy, data, size ), info );
+}
+
+static void update_codepage( UINT screen_dpi )
+{
+"""),
+    ("RtlInitCodePageTable( NtCurrentTeb()->Peb->AnsiCodePageData, &ansi_cp )", "init_kept_codepage( NtCurrentTeb()->Peb->AnsiCodePageData, &ansi_cp )"),
+    ("RtlInitCodePageTable( NtCurrentTeb()->Peb->OemCodePageData, &oem_cp )", "init_kept_codepage( NtCurrentTeb()->Peb->OemCodePageData, &oem_cp )"),
+    ("    RtlInitCodePageTable( ptr, &tables[i] );", "    init_kept_codepage( ptr, &tables[i] );"),
+    ("        LARGE_INTEGER size;\n        void *addr;\n        LCID lcid;", "        MEMORY_BASIC_INFORMATION mapped;\n        LARGE_INTEGER size;\n        void *addr, *copy;\n        LCID lcid;"),
+    ("        if (InterlockedCompareExchangePointer( (void **)&header, addr, NULL ))",
+     "        if (!NtQueryVirtualMemory( GetCurrentProcess(), addr, MemoryBasicInformation, &mapped, sizeof(mapped), NULL ) &&\n"
+     "            (copy = malloc( mapped.RegionSize )))\n        {\n            memcpy( copy, addr, mapped.RegionSize );\n            NtUnmapViewOfSection( GetCurrentProcess(), addr );\n            addr = copy;\n        }\n"
+     "        if (InterlockedCompareExchangePointer( (void **)&header, addr, NULL ))"),
+])
+# A 32-bit program that needs the service manager starts it as Windows has it, a 64-bit program. The 32-bit one would need 4 GB of its own.
+swap("wine/dlls/sechost/service.c", [
+    ("    lstrcpyW( path, dir );\n    lstrcatW( path, L\"\\\\services.exe\" );\n    if (!CreateProcessW( path,",
+     "    lstrcpyW( path, dir );\n    if (IsWow64Process( GetCurrentProcess(), &wow64 ) && wow64 && GetWindowsDirectoryW( path, MAX_PATH )) lstrcatW( path, L\"\\\\sysnative\" );\n"
+     "    lstrcatW( path, L\"\\\\services.exe\" );\n    if (!CreateProcessW( path,"),
+    ("    const WCHAR *name;\n    DWORD len, i;\n\n    if (GetEnvironmentVariableW( L\"MADEIRA_SCM_ON_DEMAND\"", "    const WCHAR *name;\n    BOOL wow64;\n    DWORD len, i;\n\n    if (GetEnvironmentVariableW( L\"MADEIRA_SCM_ON_DEMAND\""),
 ])
 
 import xbox_pad
