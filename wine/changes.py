@@ -719,3 +719,40 @@ swap("wine/dlls/bcrypt/bcrypt_main.c", [
     return status;
 """),
 ])
+
+# In FEX as it is, all of its memory comes from its own allocator. Madeira's build for iOS leaves that file out, so what C++ takes came from the program's heap.
+# A program that gave memory back held that heap and waited for FEX, which held its own lock and waited for the heap (HYPER DEMON).
+swap("FEX/Source/Windows/Common/CRT/CRT_iOS.cpp", [("#include <rpmalloc/rpmalloc.h>\n", """#include <rpmalloc/rpmalloc.h>
+#include <new>
+
+extern "C" void fex_ios_rpm_lock(void);
+extern "C" void fex_ios_rpm_unlock(void);
+static void* Take(std::size_t Size, std::size_t Align = 16) {
+  fex_ios_rpm_lock();
+  void* At = Align > 16 ? rpaligned_alloc(Align, Size) : rpmalloc(Size);
+  fex_ios_rpm_unlock();
+  if (!At) {
+    __builtin_trap();
+  }
+  return At;
+}
+static void Give(void* At) {
+  fex_ios_rpm_lock();
+  rpfree(At);
+  fex_ios_rpm_unlock();
+}
+void* operator new(std::size_t Size) { return Take(Size); }
+void* operator new[](std::size_t Size) { return Take(Size); }
+void* operator new(std::size_t Size, const std::nothrow_t&) noexcept { return Take(Size); }
+void* operator new[](std::size_t Size, const std::nothrow_t&) noexcept { return Take(Size); }
+void* operator new(std::size_t Size, std::align_val_t Align) { return Take(Size, std::size_t(Align)); }
+void* operator new[](std::size_t Size, std::align_val_t Align) { return Take(Size, std::size_t(Align)); }
+void operator delete(void* At) noexcept { Give(At); }
+void operator delete[](void* At) noexcept { Give(At); }
+void operator delete(void* At, std::size_t) noexcept { Give(At); }
+void operator delete[](void* At, std::size_t) noexcept { Give(At); }
+void operator delete(void* At, std::align_val_t) noexcept { Give(At); }
+void operator delete[](void* At, std::align_val_t) noexcept { Give(At); }
+void operator delete(void* At, std::size_t, std::align_val_t) noexcept { Give(At); }
+void operator delete[](void* At, std::size_t, std::align_val_t) noexcept { Give(At); }
+""")])
