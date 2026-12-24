@@ -284,6 +284,43 @@ swap("/work/mesa/src/c11/impl/threads_posix.c", [
     ("    free(p);\n    return", "    free(p);\n    session_helper();\n    return"),
     ("(pthread_cond_wait(cond, mtx) == 0)", "(session_wait(cond, mtx) == 0)"),
 ])
+# Godot 3 takes 11,000 samples for each pixel when it filters the light of a sky, or 1,000 on phones: "#define SAMPLE_DELTA 0.1". iOS stops the GPU when one
+# tile of a picture takes as long as it does with the former, so a Windows game gets the value for phones too.
+swap("/work/mesa/src/mesa/main/shaderapi.c", [
+    ("   /* Compute the original source blake3 before shader replacement. */\n",
+     """   char *delta = strstr(source, "#define SAMPLE_DELTA 0.03"); /* droiddeck */
+   if (delta) memcpy(delta, "#define SAMPLE_DELTA 0.10", 25);
+   /* Compute the original source blake3 before shader replacement */
+"""),
+])
+# iOS takes the GPU away from a program that kept it too long. Nothing that such a game draws arrives any more, and it would never end, so it is ended here.
+# The next one gets a new connection to the GPU.
+swap("/work/mesa/src/gallium/drivers/zink/zink_screen.h", [
+    ("      screen->device_lost = true;\n      mesa_loge(", "      screen->device_lost = true;\n      { extern int gpu_lost; gpu_lost = 1; }\n      mesa_loge("),
+])
+swap("/work/mesa/src/gallium/drivers/zink/zink_batch.c", [
+    ("      screen->device_lost = true;\n   } else if", "      screen->device_lost = true;\n      { extern int gpu_lost; gpu_lost = 1; }\n   } else if"),
+])
+swap("/work/mesa/src/gallium/frontends/osmesa/osmesa.c", [
+    ("static struct pipe_frontend_screen *global_fscreen = NULL;\n", "static struct pipe_frontend_screen *global_fscreen; /* droiddeck */\nint gpu_lost;\n"),
+    ("   call_once(&create_once_flag, create_st_manager);\n\n   return", """   call_once(&create_once_flag, create_st_manager);
+   if (gpu_lost && global_fscreen) {
+      struct pipe_frontend_screen *next = CALLOC_STRUCT(pipe_frontend_screen);
+      gpu_lost = 0;
+      next->screen = osmesa_create_screen();
+      next->get_param = osmesa_st_get_param;
+      global_fscreen = next;
+   }
+
+   return"""),
+])
+swap("build/win32u-unix/opengl_ios.c", [
+    ("    if (start) __atomic_store_n( &perf_finish_start, 0, __ATOMIC_RELAXED );\n    perf_add_ticks( &perf_finish_ticks, start );\n",
+     """    if (start) __atomic_store_n( &perf_finish_start, 0, __ATOMIC_RELAXED );
+    { extern int gpu_lost; if (gpu_lost) { fprintf( stderr, "iOS has taken the GPU away: this program ends\\n" ); NtTerminateProcess( GetCurrentProcess(), 1 ); } }
+    perf_add_ticks( &perf_finish_ticks, start );
+"""),
+])
 # More addresses, for the large blocks that a game reserves: Session.m.
 swap("build/ntdll-unix/virtual_ios.c", [
     ("            ios_fex_arena_end_unix  = (ULONG_PTR)base + size;\n",
