@@ -2,7 +2,7 @@
 # but for those in without.txt: they need a Linux half that is not here, and programs do without them.
 # Tied to the part of Wine that is an iPhone library here
 ntdll.dll win32u.dll user32.dll gdi32.dll imm32.dll kernel32.dll kernelbase.dll nsi.dll wineios.drv
-bcrypt.dll crypt32.dll cryptnet.dll dnsapi.dll dwrite.dll mmdevapi.dll netapi32.dll secur32.dll ws2_32.dll winegstreamer.dll winspool.drv opengl32.dll
+bcrypt.dll crypt32.dll cryptnet.dll dnsapi.dll dwrite.dll mmdevapi.dll secur32.dll ws2_32.dll winegstreamer.dll winspool.drv opengl32.dll
 # Madeira changed them for programs that share one process and have no services
 sechost.dll rpcrt4.dll combase.dll setupapi.dll cfgmgr32.dll dbghelp.dll mscoree.dll wininet.dll explorer.exe services.exe d2d1.dll d3d9.dll
 # Graphics on Metal, and FEX
