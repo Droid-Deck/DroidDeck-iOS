@@ -568,6 +568,11 @@ static void update_codepage( UINT screen_dpi )
      "            (copy = malloc( mapped.RegionSize )))\n        {\n            memcpy( copy, addr, mapped.RegionSize );\n            NtUnmapViewOfSection( GetCurrentProcess(), addr );\n            addr = copy;\n        }\n"
      "        if (InterlockedCompareExchangePointer( (void **)&header, addr, NULL ))"),
 ])
+# The full name of a file that was opened, from iOS in one call instead of by looking at each of the 15 folders above it: 2.5 ms a file, while everybody waits
+# for the server. Max Payne 2 opens its archives 20,000 times before its menu. Of a file with several names iOS could tell another one.
+swap("build/wineserver/fd_ios.c", [
+    ("    if (g_madeira_srv_fgetpath == 1 && unix_fd != -1)\n    {\n", "    struct stat about;\n    if (!fstat( unix_fd, &about ) && (S_ISDIR( about.st_mode ) || about.st_nlink == 1))\n    {\n"),
+])
 # Above 0x7c00000000 every fault was answered with a writable page, as only FEX's own memory was there. Windows programs are there too by now: what they have
 # protected stays so, or FEX never hears that a program changed its own code.
 swap("build/ntdll-unix/signal_arm64_ios.c", [
