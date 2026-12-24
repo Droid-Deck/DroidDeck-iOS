@@ -1229,3 +1229,28 @@ swap("build/wineserver/fd_ios.c", [
 """),
     ("            if (!active_users) { ws_log(", "            if (!active_users) { extern void flush_registry(void); flush_registry(); ws_log("),
 ])
+# On a PC explorer.exe owns the desktop's window and answers what programs send to it. Here nobody does, and a dialog box that names the desktop as its owner
+# waited for ever: the usual answers come from the sender's own thread.
+swap("build/win32u-unix/message_ios.c", [
+    ("""    if (is_exiting_thread( info->dest_tid )) return FALSE;
+
+    if (info->params && info->dest_tid == GetCurrentThreadId() &&
+""", """    if (is_exiting_thread( info->dest_tid )) return FALSE;
+    if (info->dest_tid != GetCurrentThreadId() && is_desktop_window( info->hwnd ))
+    {
+        switch (info->msg)
+        {
+        case WM_CLOSE: case WM_SYSCOMMAND: case WM_PAINT: case WM_SETTINGCHANGE: case WM_PARENTNOTIFY: break;
+        case WM_NCHITTEST: result = HTCLIENT; break;
+        case WM_ERASEBKGND: result = 1; break;
+        default: result = default_window_proc( info->hwnd, info->msg, info->wparam, info->lparam, ansi );
+        }
+        if (info->type == MSG_CALLBACK && info->callback)
+            call_sendmsg_callback( info->callback, info->hwnd, info->msg, info->data, result );
+        if (res_ptr) *res_ptr = result;
+        return TRUE;
+    }
+
+    if (info->params && info->dest_tid == GetCurrentThreadId() &&
+"""),
+])
