@@ -256,11 +256,26 @@ static void ended(int code) {
     ended_early(code);
 }
 static bool is_32bit(NSString *program) {
-    NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath:program];
+    // By its name on the disk, which Steam may write differently (MacFiles.m)
+    FILE *(*by_name)(const char *, const char *) = dlsym(RTLD_DEFAULT, "Yopen");
+    FILE *f = by_name ? by_name(program.fileSystemRepresentation, "rb") : NULL;
+    NSFileHandle *h = f ? [[NSFileHandle alloc] initWithFileDescriptor:dup(fileno(f)) closeOnDealloc:YES] : nil;
+    if (f) fclose(f);
     NSData *d = [h readDataOfLength:4096];
     [h closeFile];
     uint32_t at = d.length > 64 ? *(uint32_t *)((char *)d.bytes + 60) : 0;
     return at && at + 6ul <= d.length && *(uint16_t *)((char *)d.bytes + at + 4) == 0x14c;
+}
+// A 64-bit launcher can have a 32-bit game behind it. Installers and the like in its folder say nothing about the game.
+static bool has_32bit(NSString *game) {
+    NSDirectoryEnumerator *all = [NSFileManager.defaultManager enumeratorAtPath:game];
+    for (NSString *f in all) {
+        if (all.level >= 4) [all skipDescendants];
+        if ([f.pathExtension caseInsensitiveCompare:@"exe"]) continue;
+        if ([f rangeOfString:@"redist|setup|install|unins|crash|report|dotnet|directx" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].length) continue;
+        if (is_32bit([game stringByAppendingPathComponent:f])) return true;
+    }
+    return false;
 }
 static bool run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     int n = 0;
@@ -300,9 +315,11 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     link_proton(@(argv[0]), prefix);
     pid_t (*number)(void) = dlsym(RTLD_DEFAULT, "running_game");
     set_numbers((uint32_t)strtoul(id, NULL, 10), number ? number() : getpid());
+    void (*order)(void) = dlsym(RTLD_DEFAULT, "steam_input_order");
+    if (order) dispatch_async(dispatch_get_main_queue(), ^{ order(); });
     setenv("MADEIRA_STEAM_APPID", id, 1);
     // A 32-bit program needs 4 GB of addresses in one place, which has to be taken before anything else of the game is there
-    if (is_32bit(program)) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
+    if (is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);
 }
