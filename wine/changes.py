@@ -207,13 +207,13 @@ def owned(text):
 
 f = ROOT / METAL
 text = f.read_text()
-if "metal_owned" not in text:
+if "extern void *metal_owned" not in text:
     for a, b in [("  [*obj retain];\n  return STATUS_SUCCESS;", "  [*obj retain];\n  metal_owned(*obj);\n  return STATUS_SUCCESS;"),
                  ("  [*obj release];\n  return STATUS_SUCCESS;", "  metal_released(*obj);\n  [*obj release];\n  return STATUS_SUCCESS;"),
                  ("static NTSTATUS\n_NSObject_retain(", "extern void *metal_owned(void *o); extern void metal_released(void *o);  // Session.m\nstatic NTSTATUS\n_NSObject_retain(")]:
         assert text.count(a) == 1, (text.count(a), a)
         text = text.replace(a, b)
-if text != owned(text):
+if f.read_text() != owned(text):
     f.write_text(owned(text))
 # So are its files of translated shaders, and the shaders themselves.
 swap("dxmt/src/winemetal/unix/cache.c", [("int\n_CacheReader_alloc_init(void *obj) {", "extern void *metal_owned(void *o);  // Session.m\nint\n_CacheReader_alloc_init(void *obj) {")] + [
@@ -298,6 +298,11 @@ swap("/work/mesa/src/mesa/main/shaderapi.c", [
 swap("/work/mesa/src/gallium/drivers/zink/zink_screen.h", [
     ("      screen->device_lost = true;\n      mesa_loge(", "      screen->device_lost = true;\n      { extern int gpu_lost; gpu_lost = 1; }\n      mesa_loge("),
 ])
+# What such a program leaves behind at the GPU is freed when it has ended.
+swap("/work/mesa/src/gallium/drivers/zink/zink_screen.c", [
+    ("\nstatic void\ncheck_base_requirements(struct zink_screen *screen)", "\n#include \"/ours/vulkan_end.h\"\nstatic void\ncheck_base_requirements(struct zink_screen *screen)"),
+    ("   init_queue(screen);\n\n   zink_verify_device_extensions(screen);", "   end_watch(screen);\n   init_queue(screen);\n\n   zink_verify_device_extensions(screen);"),
+])
 swap("/work/mesa/src/gallium/drivers/zink/zink_batch.c", [
     ("      screen->device_lost = true;\n   } else if", "      screen->device_lost = true;\n      { extern int gpu_lost; gpu_lost = 1; }\n   } else if"),
 ])
@@ -339,6 +344,23 @@ swap("build/ntdll-unix/virtual_ios.c", [
     ("        if (ios_pool_keep_big( ios_pool_freelist[i].size, alloc_size, bump_ok ))\n",
      "        if ((bump_ok && ios_pool_freelist[i].tag) || ios_pool_keep_big( ios_pool_freelist[i].size, alloc_size, bump_ok ))\n"),
 ])
+# The pool's pages stay approved without being used (Windows.m), so only what holds code takes memory: nothing reads the pool to keep it, and a new buffer for FEX's
+# code is not filled. That was a 128 MB buffer in use from its first block on.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("            if (tail > total) tail = total;\n", "            if (tail > total) tail = total;\n            head = tail = 0;\n"),
+    ("for (size_t i2 = 0; i2 < nwords; i2++) rw_words[i2] = 0xd503201fu;", "for (size_t i2 = 0; 0 && i2 < nwords; i2++) rw_words[i2] = 0xd503201fu;"),
+    ("for (size_t i = 0; i < nwords; i++) rw_words[i] = 0xd503201fu;", "for (size_t i = 0; 0 && i < nwords; i++) rw_words[i] = 0xd503201fu;"),
+])
+# Pictures on their way to the graphics chip wait in blocks of memory. A game that loads hundreds of them at once had 350 MB of such blocks, as nothing waited for the
+# chip. Now at most two loads of 32 MB are on their way, and blocks that are not used go sooner. The blocks are smaller too: DXMT_SMALL_RINGS in Windows.m.
+swap("dxmt/src/dxmt/dxmt_resource_initializer.hpp", [
+    ("constexpr size_t kResourceInitializerFlushThreshold = 0x4000000; // 64MB", "constexpr size_t kResourceInitializerFlushThreshold = 0x2000000; // 32MB"),
+])
+swap("dxmt/src/dxmt/dxmt_resource_initializer.cpp", [
+    ("      upload_bytes_since_flush_ + total_bytes_needed > kResourceInitializerFlushThreshold)\n    flushInternal();\n",
+     "      upload_bytes_since_flush_ + total_bytes_needed > kResourceInitializerFlushThreshold) {\n    auto before = flushInternal() - 1;\n    wait(before, 1000);\n    cached_coherent_seq_id = upload_queue_event_.signaledValue();\n    gpu_command_heap_allocator.free_blocks(cached_coherent_seq_id);\n  }\n"),
+])
+swap("dxmt/src/dxmt/dxmt_ring_bump_allocator.hpp", [("constexpr size_t kStagingBlockLifetime = 300;", "constexpr size_t kStagingBlockLifetime = 60;")])
 # Mesa's stored shaders belong to one build of this library, which is read from memory: the file is not always there under its name.
 swap("build/win32u-unix/opengl_ios.c", [
     ("static BOOL mkdir_p( char *path )\n{\n",
@@ -403,6 +425,23 @@ swap(METAL, [("  int mode = g_madeira_vsync_mode;\n  {   /* madeira-bcd fps-gov"
   int mode = g_madeira_vsync_mode;
   {   /* madeira-bcd fps-gov"""),
 ])
+# The game's hold on the layer it draws to, and on what brings OpenGL's pictures there, ends with the game (Session.m), and with it the memory of the pictures.
+swap("app/Madeira/IOSDisplayShim.m", [
+    ("#include \"IOSDisplayShim.h\"\n", "#include \"IOSDisplayShim.h\"\nextern void *metal_owned(void *o); extern void metal_released(void *o);  // Session.m\n"),
+    ("    return (macdrv_metal_view)CFBridgingRetain(layer);", "    return (macdrv_metal_view)metal_owned((void *)CFBridgingRetain(layer));"),
+    ("        return layer ? (void *)CFBridgingRetain(layer) : NULL;", "        return layer ? metal_owned((void *)CFBridgingRetain(layer)) : NULL;"),
+    ("g_layer ? (void *)CFBridgingRetain(g_layer) : NULL;", "g_layer ? metal_owned((void *)CFBridgingRetain(g_layer)) : NULL;"),
+    ("    if (v) CFBridgingRelease((CFTypeRef)v);", "    if (v) { metal_released((void *)v); CFBridgingRelease((CFTypeRef)v); }"),
+])
+swap("app/Madeira/Winios/WiniosGL.m", [
+    ("static MadeiraGLPresenter *presenter_get(", """extern void *metal_owned(void *o); extern void metal_released(void *o), metal_made(void *o, void (*end)(void *)), metal_ended(void *o);  // Session.m
+static void slots_release(MadeiraGLPresenter *p, BOOL gl_names);
+static void presenter_end(void *state) { @autoreleasepool { slots_release((MadeiraGLPresenter *)CFBridgingRelease(state), NO); } }
+static MadeiraGLPresenter *presenter_get("""),
+    ("        *state = (void *)CFBridgingRetain(p);\n", "        *state = (void *)CFBridgingRetain(p);\n        metal_made(*state, presenter_end);\n"),
+    ("        MadeiraGLPresenter *p = (MadeiraGLPresenter *)CFBridgingRelease(state);\n        // Only", "        metal_ended(state);\n        MadeiraGLPresenter *p = (MadeiraGLPresenter *)CFBridgingRelease(state);\n        // Only"),
+    ("        MadeiraGLPresenter *p = (MadeiraGLPresenter *)CFBridgingRelease(state);\n        slots_release(p, NO);", "        metal_ended(state);\n        MadeiraGLPresenter *p = (MadeiraGLPresenter *)CFBridgingRelease(state);\n        slots_release(p, NO);"),
+])
 swap("app/Madeira/Winios/WiniosGL.m", [("    double minimum = gl_cap_frame_time();\n", """    extern id gamescope_finish(id commands, id picture);
     drawable = gamescope_finish(cb, drawable);
     if (!drawable) { [cb commit]; s->last = cb; return NO; }
@@ -411,5 +450,5 @@ swap("app/Madeira/Winios/WiniosGL.m", [("    double minimum = gl_cap_frame_time(
 
 import xbox_pad
 xbox_pad.apply(swap)
-import bc6h
-bc6h.apply(swap)
+import textures
+textures.apply(swap)

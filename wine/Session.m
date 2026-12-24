@@ -464,6 +464,7 @@ bool session_begin(NSString *folder) {
 // After Wine's first thread has ended. signals: puts the app's signal handlers back.
 void session_end(void (*signals)(void)) {
     extern void stop_ending_threads(void), ios_end_exception_port(void), ios_pool_end_session(void);  // Killed.m, changes.py
+    extern int vulkan_end(void);  // vulkan_end.h
     double began = CFAbsoluteTimeGetCurrent();
     for (int i = 0; i < UNITS; i++) {
         AudioComponentInstance u = unit[i];
@@ -494,7 +495,7 @@ void session_end(void (*signals)(void)) {
         return;
     }
     ios_pool_end_session();
-    int metal = release_objects(), files = close_files();
+    int metal = vulkan_end() + release_objects(), files = close_files();
     uint64_t freed = free_places();
     restore_variables();
     for (int i = 0; i < keys && i < KEYS; i++) pthread_key_delete(key[i]);

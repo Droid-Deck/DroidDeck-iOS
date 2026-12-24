@@ -132,6 +132,7 @@ static void give_room(void) {
 
 // The debugger approves one range for all the code that Wine and FEX produce, before the first program. It does that by writing to every page (one page a time: iOS does not take back those that were written together). Outside of a
 // game iOS gets the memory back; the pages stay approved, also when they come back empty. Wine takes 130 MB of it, the rest is for what FEX makes of a game.
+// Never MADV_ZERO here: iOS 27.3 may not write to these pages itself and the iPhone restarts.
 // Code runs in these addresses only, not in another view of the same memory, so every program uses them; Madeira's records of the pool stay (changes.py).
 enum { size = 512 << 20 };
 static void *run, *writable;
@@ -195,6 +196,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     setenv("MADEIRA_WOW_MIN_FREE_GB", "3", 0);  // a 32-bit program gets 4 GB of addresses if this much is left beside them; Steam has most of an app's 63
     setenv("MADEIRA_WOW_RWX_PLAIN", "1", 0);  // what a 32-bit program calls code is data here, which FEX translates: it can be written to without a fault for each write
     setenv("MADEIRA_LEAN_DIAG", "1", 0);  // walks through all memory every ten minutes, not every one
+    setenv("DXMT_SMALL_RINGS", "1", 0);  // blocks of 4 MB, not 32, for what is on its way to the graphics chip
     setenv("DXMT_CENSUS_THROTTLE", "1", 0);  // DXMT's report on its memory every 10 seconds, not several times a second between frames
     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
     if (start_in && *start_in) setenv("MADEIRA_WORKDIR", start_in, 1); else unsetenv("MADEIRA_WORKDIR");
