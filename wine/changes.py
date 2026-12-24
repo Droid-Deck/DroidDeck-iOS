@@ -1357,3 +1357,6 @@ swap("build/ntdll-unix/server_ios.c", [("    count = hwreg_cpu_count( peb->Numbe
         }
     }
     count = hwreg_cpu_count( peb->NumberOfProcessors );""")])
+# Programs give OpenGL's pinned memory (LOVE does for its vertices) pages of 4 KB, as a PC has them. Apple's chips take 16 KB ones only: not to be had, then.
+swap("/work/mesa/src/gallium/drivers/zink/zink_screen.c", [("caps->resource_from_user_memory = screen->info.have_EXT_external_memory_host;",
+    "caps->resource_from_user_memory = screen->info.have_EXT_external_memory_host && screen->info.ext_host_mem_props.minImportedHostPointerAlignment <= 4096;")])
