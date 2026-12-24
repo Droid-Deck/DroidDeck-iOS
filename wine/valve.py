@@ -6,12 +6,20 @@ import difflib, pathlib, re, subprocess, sys
 
 ROOT, VALVE, BASE = pathlib.Path("/work/Madeira"), pathlib.Path("/work/valve-wine"), pathlib.Path("/work/base-wine")
 KEEP = ROOT / ".git/droiddeck-valve"  # Madeira's files as they were, so that this can run again
-# file: changes of Valve's that need more than this file. They are left out until that is there too.
+# Whole libraries, for the per-game fixes and the functions that Proton has and Wine has not
+LIBRARIES = ["kernelbase", "kernel32", "user32", "gdi32", "imm32", "sechost", "combase", "ws2_32", "crypt32", "mmdevapi", "setupapi", "dwrite", "secur32", "wininet", "mscoree"]
+FILES = ["dlls/ntdll/loader.c", "dlls/ntdll/heap.c", "dlls/ntdll/env.c", "dlls/ntdll/path.c", "dlls/ntdll/ntdll_misc.h", "dlls/win32u/rawinput.c",
+         "dlls/wow64/system.c", "dlls/wow64/struct32.h", "include/winternl.h", "include/winbase.h", "include/winnt.h", "include/appmodel.h", "include/ws2spi.h", "include/wincrypt.h"]
+# Changes that need more than this file. They are left out until that is there too.
 LATER = {
     "dlls/ntdll/loader.c": r"tls|exception_directory|compat_wine_nt|compat___wine|libarm64ecfex|ObjectId|BirthVolumeId|fid",
+    "dlls/ntdll/env.c": r"unix_env",  # changes.py has them
+    "dlls/user32/input.c": r"touch|PT_MOUSE|GetPointerDevice", "dlls/user32/misc.c": r"PT_MOUSE|PT_TOUCH", "dlls/user32/user32.spec": r"touch|Pointer",  # in win32u, or newer in Madeira's
 }
-FILES = ["dlls/ntdll/loader.c", "dlls/ntdll/heap.c", "dlls/ntdll/ntdll_misc.h", "include/winternl.h", "dlls/win32u/rawinput.c"]
-ONLY = {"include/winternl.h": r"LDR_DONT_CALL_DLLMAIN", "dlls/ntdll/ntdll_misc.h": r"heap"}  # just these
+NOT = ["dlls/setupapi/fakedll.c", "dlls/crypt32/unixlib.c", "dlls/secur32/schannel_gnutls.c"]  # how Proton fills a prefix, and Linux's halves
+ONLY = {  # just these
+    "include/winternl.h": r"LDR_DONT_CALL_DLLMAIN|unix_env|NUMA", "include/winnt.h": r"DECLSPEC_ALLOCATE", "dlls/ntdll/ntdll_misc.h": r"heap",
+}
 
 
 def text(path):
@@ -49,6 +57,11 @@ def merge(name):
     print(name, f"({clash} places kept as Madeira has them)" if clash else "")
 
 
+for library in LIBRARIES:
+    for path in sorted((VALVE / "dlls" / library).rglob("*")):
+        name = path.relative_to(VALVE).as_posix()
+        if path.suffix in (".c", ".h", ".spec", ".rgs", ".in") and "tests" not in path.parts and name not in NOT and (BASE / name).exists() and text(path) != text(BASE / name):
+            FILES.append(name)
 for name in FILES:
     merge(name)
 

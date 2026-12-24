@@ -568,6 +568,54 @@ static void update_codepage( UINT screen_dpi )
      "            (copy = malloc( mapped.RegionSize )))\n        {\n            memcpy( copy, addr, mapped.RegionSize );\n            NtUnmapViewOfSection( GetCurrentProcess(), addr );\n            addr = copy;\n        }\n"
      "        if (InterlockedCompareExchangePointer( (void **)&header, addr, NULL ))"),
 ])
+# Two things that Valve's libraries ask for: which processors belong together (all of them, here), and the settings Proton is started with.
+# Those come with the program's own environment, as all programs share this app's.
+swap("wine/dlls/ntdll/unix/system.c", [
+    ("    case SystemExtendedProcessInformation:  /* 57 */\n",
+     "    case SystemNumaProcessorMap:  /* 55 */\n    {\n        SYSTEM_NUMA_INFORMATION *map = info;\n\n        pthread_once( &logical_proc_init_once, init_logical_proc_info );\n"
+     "        len = sizeof(ULONG);\n        if (size < len)\n        {\n            ret = STATUS_INFO_LENGTH_MISMATCH;\n            break;\n        }\n        map->HighestNodeNumber = 0;\n"
+     "        if (size < offsetof( SYSTEM_NUMA_INFORMATION, ActiveProcessorsGroupAffinity[1] )) break;\n        len = offsetof( SYSTEM_NUMA_INFORMATION, ActiveProcessorsGroupAffinity[1] );\n"
+     "        memset( map->ActiveProcessorsGroupAffinity, 0, sizeof(*map->ActiveProcessorsGroupAffinity) );\n        map->ActiveProcessorsGroupAffinity[0].Mask = system_cpu_mask;\n        break;\n    }\n\n"
+     "    case SystemExtendedProcessInformation:  /* 57 */\n"),
+])
+p = ROOT / "wine/dlls/ntdll/env.c"
+s = p.read_text(encoding="utf-8")
+if "__wine_get_unix_env" not in s:
+    p.write_text(s + """
+
+/**********************************************************************
+ *      __wine_get_unix_env
+ */
+NTSTATUS WINAPI __wine_get_unix_env( const char *var, char *val, unsigned int buffer_len )
+{
+    WCHAR name[64], value[256];
+    SIZE_T len;
+    DWORD size;
+    NTSTATUS status;
+
+    if (!buffer_len) return STATUS_INVALID_PARAMETER;
+    if ((status = RtlMultiByteToUnicodeN( name, sizeof(name), &size, var, strlen(var) ))) return status;
+    if ((status = RtlQueryEnvironmentVariable( NULL, name, size / sizeof(WCHAR), value, ARRAY_SIZE(value), &len ))) return status;
+    status = RtlUnicodeToMultiByteN( val, buffer_len - 1, &size, value, len * sizeof(WCHAR) );
+    val[size] = 0;
+    return status;
+}
+
+
+/**********************************************************************
+ *      __wine_set_unix_env
+ */
+NTSTATUS WINAPI __wine_set_unix_env( const char *var, const char *val )
+{
+    return STATUS_NOT_SUPPORTED;
+}
+""", encoding="utf-8", newline="\n")
+
+p = ROOT / "wine/dlls/ntdll/ntdll.spec"
+s = p.read_text(encoding="utf-8")
+if "__wine_get_unix_env" not in s:
+    p.write_text(s + "@ stdcall __wine_get_unix_env(ptr ptr long)\n@ stdcall __wine_set_unix_env(ptr ptr)\n", encoding="utf-8", newline="\n")
+
 # As in Valve's Wine: the old protection is written once FEX's lock is free. Packed programs have it written to a page of code, which FEX watches (Peggle's bass.dll).
 swap("wine/dlls/wow64/virtual.c", [
     ("    ULONG *old_prot = get_ptr( &args );\n\n    ULONG_PTR base = wow_guest_base_for_process( process );\n",
