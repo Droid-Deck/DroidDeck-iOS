@@ -756,3 +756,27 @@ void operator delete[](void* At, std::align_val_t) noexcept { Give(At); }
 void operator delete(void* At, std::size_t, std::align_val_t) noexcept { Give(At); }
 void operator delete[](void* At, std::size_t, std::align_val_t) noexcept { Give(At); }
 """)])
+
+# OpenGL's texts have an address in each 32-bit program. The table of those is for one program, and here it is for all: what came after a launcher was given
+# the launcher's addresses, read any number there as OpenGL's version, and none of its shaders worked (Deus Ex). A number is used again after a program ends.
+swap("wine/dlls/opengl32/unix_wgl.c", [
+    ("NTSTATUS process_attach( void *args )\n{\n    struct process_attach_params *params = args;\n",
+     "static void forget_wow64_strings(void);\n\nNTSTATUS process_attach( void *args )\n{\n    struct process_attach_params *params = args;\n    forget_wow64_strings();\n"),
+    ("    const char *str;\n    PTR32 wow64_str;\n};", "    const char *str;\n    HANDLE program;\n    PTR32 wow64_str;\n};"),
+    ("static SIZE_T wow64_strings_count;\n", """static SIZE_T wow64_strings_count;
+
+static void forget_wow64_strings(void)
+{
+    SIZE_T i;
+
+    pthread_mutex_lock( &wgl_lock );
+    for (i = 0; i < wow64_strings_count; i++)
+        if (wow64_strings[i].program == NtCurrentTeb()->ClientId.UniqueProcess) wow64_strings[i].program = 0;
+    pthread_mutex_unlock( &wgl_lock );
+}
+"""),
+    ("if (wow64_strings[i].str == str) break;", "if (wow64_strings[i].str == str && wow64_strings[i].program == NtCurrentTeb()->ClientId.UniqueProcess) break;"),
+    ("        wow64_strings[i].str = str;\n", "        wow64_strings[i].str = str;\n        wow64_strings[i].program = NtCurrentTeb()->ClientId.UniqueProcess;\n"),
+    ("    if ((status = process_detach( NULL ))) return status;\n\n    free( wow64_strings );\n    wow64_strings = NULL;\n    wow64_strings_count = 0;\n",
+     "    if ((status = process_detach( NULL ))) return status;\n\n    forget_wow64_strings();\n"),
+])
