@@ -1138,3 +1138,7 @@ swap("dxmt/src/d3d9/d3d9_device.cpp", [
   draw.cap = BuildDrawCapture(static_cast<UINT>(ib_begin), static_cast<UINT>(ib_end), first_vertex, vertices);
 """),
 ])
+
+# FEX counts for its developers what programs use, in the middle of the translated code: with 32-bit ones each copy or fill had two atomic writes more
+for kind in ["arm64ec", "wow64"]:
+    swap(f"build/fex-{kind}/build.sh", [(" -DBUILD_TESTING=OFF", " -DENABLE_OFFLINE_TELEMETRY=OFF -DBUILD_TESTING=OFF"), ("    -DBUILD_TESTING=OFF", "    -DENABLE_OFFLINE_TELEMETRY=OFF -DBUILD_TESTING=OFF")])
