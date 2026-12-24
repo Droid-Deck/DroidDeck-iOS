@@ -458,6 +458,35 @@ swap("app/Madeira/Winios/WiniosGL.m", [("    double minimum = gl_cap_frame_time(
     double minimum = gl_cap_frame_time();
 """)])
 
+# A game's Windows folder has links to Proton's libraries. An installer that writes another one there (DirectX, Visual C++) gets a file of its own, instead of
+# writing through a link into what all games share. Madeira does this for files that can only be read.
+swap("build/wineserver/fd_ios.c", [("    if ((fd->unix_fd = open( name, rw_mode | (flags & ~O_TRUNC), *mode )) == -1)\n", """    errno = EACCES;
+    if (ios_replace_readonly_link( name, flags, access, options )) flags |= O_CREAT;
+    errno = 0;
+    if ((fd->unix_fd = open( name, rw_mode | (flags & ~O_TRUNC), *mode )) == -1)
+""")])
+
+# The links to Proton's libraries are made again for each start. A library that an installer put there since the Windows folder was made stays, as in Proton.
+swap("app/Madeira/WineProcessBridge.m", [
+    ('#include "FEXBridge.h"  // fex_get_jit_write_offset()\n', """#include "FEXBridge.h"  // fex_get_jit_write_offset()
+static bool was_installed(NSString *prefix, NSString *library)
+{
+    struct stat made, there;
+    char is[16] = "";
+    if (lstat(library.fileSystemRepresentation, &there) || !S_ISREG(there.st_mode)) return false;
+    if (stat([prefix stringByAppendingPathComponent:@"version"].fileSystemRepresentation, &made) || there.st_birthtime <= made.st_birthtime) return false;
+    int f = open(library.fileSystemRepresentation, O_RDONLY);
+    if (f < 0) return false;
+    pread(f, is, sizeof is, 64);  // where Wine's own say so
+    close(f);
+    return memcmp(is, "Wine ", 5) != 0;
+}
+"""),
+    ("                // Remove stale symlinks and re-create (bundle path changes on reinstall)\n", "                if (was_installed(prefix, dst)) continue;\n                // Remove stale symlinks and re-create (bundle path changes on reinstall)\n"),
+    ("                        [fm removeItemAtPath:dst error:nil];  // self-heal stale links on reinstall\n", "                        if (was_installed(prefix, dst)) continue;\n                        [fm removeItemAtPath:dst error:nil];  // self-heal stale links on reinstall\n"),
+    ("        [fm removeItemAtPath:dst error:nil];  /* self-heal stale links on reinstall */\n", "        if (was_installed(prefix, dst)) continue;\n        [fm removeItemAtPath:dst error:nil];  /* self-heal stale links on reinstall */\n"),
+])
+
 import xbox_pad
 xbox_pad.apply(swap)
 import textures

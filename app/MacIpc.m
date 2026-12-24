@@ -1,6 +1,7 @@
 // In-process versions of the system calls iOS denies to apps (System V semaphores end the app with SIGSYS).
 // macport.py renames the imports: the first letter becomes Z, so the system's own versions are never picked.
 #include <CoreFoundation/CoreFoundation.h>
+#include <crt_externs.h>
 #include <dlfcn.h>
 #include <sys/param.h>
 #include <errno.h>
@@ -225,13 +226,46 @@ EX int Zhm_unlink(const char *name) { char p[PATH_MAX]; shm_path(name, p); retur
 
 // Steam starts its web helper as a process; HtmlHost.mm plays that part inside this one, so the start "succeeds".
 // Any other start is refused, or Steam waits ten seconds for its answer.
-EX pid_t Zork(void) {
+// The program for a game's install script is started with fork and exec. As after vfork, the thread goes on as the child up to there; then the program is
+// started inside this app like a game, and fork returns a second time, as the parent, with the registers and the caller's part of the stack as they were.
+static struct { pthread_t thread; double wanted; uint64_t registers[20], sp; size_t kept; int folder; char **environment; char stack[16384]; } child;
+static bool start_game(pid_t *pid, char *const v[], char *const e[], const char *folder);
+static bool in_child(void) { return child.thread && pthread_equal(child.thread, pthread_self()); }
+__attribute__((naked, noreturn)) static void return_again(int64_t result, const uint64_t *registers, uint64_t sp) {
+    __asm__("ldp x19, x20, [x1]\n ldp x21, x22, [x1, #16]\n ldp x23, x24, [x1, #32]\n ldp x25, x26, [x1, #48]\n ldp x27, x28, [x1, #64]\n"
+            "ldp x29, x30, [x1, #80]\n ldp d8, d9, [x1, #96]\n ldp d10, d11, [x1, #112]\n ldp d12, d13, [x1, #128]\n ldp d14, d15, [x1, #144]\n"
+            "mov sp, x2\n ret");
+}
+__attribute__((noinline, noreturn)) static void end_child(pid_t result) {
+    child.thread = NULL;
+    if (child.environment) *_NSGetEnviron() = child.environment;
+    if (child.folder >= 0) { fchdir(child.folder); close(child.folder); }
+    memcpy((void *)child.sp, child.stack, child.kept);
+    if (result < 0) errno = EPERM;
+    return_again(result, child.registers, child.sp);
+}
+__attribute__((used)) static pid_t fork_asked(const uint64_t *registers, uint64_t sp) {
     void *at[24];
     Dl_info i;
     for (int n = backtrace(at, 24); n-- > 0;)
         if (dladdr(at[n], &i) && i.dli_fname && strstr(i.dli_fname, "/chromehtml.dylib")) return getpid();
-    return denied("fork", NULL);
+    uint64_t end = registers[10] + 16;  // of the caller's frame
+    if (child.thread || CFAbsoluteTimeGetCurrent() - child.wanted > 10 || end < sp || end - sp > sizeof child.stack) return denied("fork", NULL);
+    child.wanted = 0;
+    memcpy(child.registers, registers, sizeof child.registers);
+    memcpy(child.stack, (void *)sp, child.kept = end - sp);
+    child.sp = sp;
+    child.environment = *_NSGetEnviron();
+    child.folder = open(".", O_RDONLY);
+    child.thread = pthread_self();
+    return 0;
 }
+EX __attribute__((naked)) pid_t Zork(void) {
+    __asm__("sub sp, sp, #160\n stp x19, x20, [sp]\n stp x21, x22, [sp, #16]\n stp x23, x24, [sp, #32]\n stp x25, x26, [sp, #48]\n stp x27, x28, [sp, #64]\n"
+            "stp x29, x30, [sp, #80]\n stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
+            "mov x0, sp\n add x1, sp, #160\n bl _fork_asked\n ldr x30, [sp, #88]\n add sp, sp, #160\n ret");
+}
+EX int Zup2(int from, int to) { return in_child() ? to : dup2(from, to); }
 // Steam loads its libraries by several paths; all of them are this app's own copy.
 EX void *Zlopen(const char *path, int mode) {
     static void *(*original)(const char *, int);
@@ -277,6 +311,7 @@ EX void *Zlsym(void *lib, const char *name) {
 }
 // The helper may end; the app must not.
 static void ended(int code, void *from, void (*really)(int)) {
+    if (in_child()) end_child(-1);
     if (probe_log) probe_log("exit(%d) called from %s", code, in_helper(from) ? "the web helper" : "Steam");
     Dl_info i;
     if (dladdr(from, &i) && strstr(i.dli_fname, "/ipcserver")) for (;;) pause();
@@ -290,6 +325,18 @@ static void ended(int code, void *from, void (*really)(int)) {
 }
 // Valve's libraries for the Mac know SteamOS too and ask one function whether they are on it. Yes, as on a Steam Deck: its boot video, menus and settings.
 EX int Zlat_IsSteamOS(void) { return 1; }
+// Before a game starts, Steam looks for its compatibility tool's target, "linux", in the name of the platform. If it is there, the game's install script
+// (DirectX, Visual C++ and so on) runs in the tool. Only that question gets a yes: all others about the platform still hear that this is a Mac.
+static char platform[32];
+EX const char *ZetPlatformName(bool *is_64bit) {
+    const char *(*real)(bool *) = dlsym(RTLD_DEFAULT, "GetPlatformName");
+    strlcpy(platform, real ? real(is_64bit) : "macos", sizeof platform);
+    return platform;
+}
+EX const char *ZZ9V_stristrPKcS0_(const char *in, const char *what) {
+    if (in == platform && what && !strcmp(what, "linux")) { child.wanted = CFAbsoluteTimeGetCurrent(); return in; }
+    return in && what ? strcasestr(in, what) : NULL;
+}
 EX void Zxit(int code) { ended(code, __builtin_return_address(0), exit); }
 EX void Zexit(int code) { ended(code, __builtin_return_address(0), _exit); }
 // Steam's own way of starting a program: with flag 8 the command is an argument list.
@@ -447,7 +494,33 @@ EX FILE *Zopen(const char *c, const char *m) {
 }
 EX int Zclose(FILE *f) { return fclose(f); }
 EX int Zxecv(const char *p, char *const v[]) { return denied("execv", p); }
-EX int Zxecvp(const char *p, char *const v[]) { return denied("execvp", p); }
+// Steam's command for a shell, as the arguments that the shell would make of it. Steam only quotes.
+static char **arguments(const char *command) {
+    char **all = calloc(strlen(command) / 2 + 2, sizeof *all), *out = malloc(strlen(command) + 1), quote = 0;  // never freed: a few hundred bytes for each script
+    int n = 0;
+    for (const char *c = command; *c;) {
+        while (*c == ' ') c++;
+        if (!*c) break;
+        for (all[n++] = out; *c && (quote || *c != ' '); c++) {
+            if (quote ? *c == quote : *c == '\'' || *c == '"') quote = quote ? 0 : *c;
+            else if (*c == '\\' && quote != '\'' && c[1]) *out++ = *++c;
+            else *out++ = *c;
+        }
+        *out++ = 0;
+    }
+    return all;
+}
+EX int Zxecvp(const char *p, char *const v[]) {
+    if (!in_child()) return denied("execvp", p);
+    char folder[PATH_MAX] = "";
+    pid_t pid = -1;
+    if (!strcmp(p, "/bin/sh") && v[1] && !strcmp(v[1], "-c") && v[2]) v = arguments(v[2]);
+    char **e = *_NSGetEnviron();  // the program's; this app keeps its own
+    *_NSGetEnviron() = child.environment;
+    child.environment = NULL;  // the list moves when variables are added
+    if (!start_game(&pid, v, e, getcwd(folder, sizeof folder))) denied("execvp", p);
+    end_child(pid);
+}
 // A game runs inside this app (Games.m), but Steam keeps track of it as a program of its own. So it gets a process number, and what Steam asks the
 // system about that number is answered here.
 extern bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) __attribute__((weak_import));
@@ -479,29 +552,32 @@ static void game_over(int code) {
 }
 static __thread char spawn_folder[PATH_MAX];
 EX int Zosix_spawn_file_actions_addchdir_np(void *actions, const char *folder) { strlcpy(spawn_folder, folder, sizeof spawn_folder); return 0; }
-EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, char *const v[], char *const e[]) {
-    if (strstr(p, "Steam Helper")) { if (pid) *pid = getpid(); return 0; }
+static bool start_game(pid_t *pid, char *const v[], char *const e[], const char *folder) {
     // Proton's own command is "proton <verb> <program> <arguments>", perhaps with Valve's Linux runtime before it, which has no use here.
     while (*v && !(strlen(*v) > 7 && !strcmp(*v + strlen(*v) - 7, "/proton"))) v++;
-    if (*v && game_run && !game.running) {
-        pthread_mutex_lock(&game_lock);
-        static int last = 90000;  // above any number the system gives out in practice
-        game.pid = ++last;
-        game.running = true;
-        game.collected = false;
-        int n = 0;
-        while (e && e[n]) n++;
-        game_env = calloc(n + 1, sizeof *game_env);  // never freed: the game's library may still read the last one
-        for (int i = 0; i < n; i++) game_env[i] = strdup(e[i]);
-        game.count = 0;
-        pthread_mutex_unlock(&game_lock);
-        bool ok = game_run(v, e, spawn_folder, game_over);
-        spawn_folder[0] = 0;
-        if (probe_log) probe_log("game %d %s", game.pid, ok ? "started" : "did not start");
-        if (!ok) { game.running = false; return ENOEXEC; }
-        if (pid) *pid = game.pid;
-        return 0;
-    }
+    if (!*v || !game_run || game.running) return false;
+    pthread_mutex_lock(&game_lock);
+    static int last = 90000;  // above any number the system gives out in practice
+    game.pid = ++last;
+    game.running = true;
+    game.collected = false;
+    int n = 0;
+    while (e && e[n]) n++;
+    game_env = calloc(n + 1, sizeof *game_env);  // never freed: the game's library may still read the last one
+    for (int i = 0; i < n; i++) game_env[i] = strdup(e[i]);
+    game.count = 0;
+    pthread_mutex_unlock(&game_lock);
+    bool ok = game_run(v, e, folder, game_over);
+    if (probe_log) probe_log("game %d %s", game.pid, ok ? "started" : "did not start");
+    if (!ok) game.running = false;
+    else if (pid) *pid = game.pid;
+    return ok;
+}
+EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, char *const v[], char *const e[]) {
+    if (strstr(p, "Steam Helper")) { if (pid) *pid = getpid(); return 0; }
+    bool ok = start_game(pid, v, e, spawn_folder);
+    spawn_folder[0] = 0;
+    if (ok) return 0;
     denied("posix_spawn", p);
     return EPERM;
 }

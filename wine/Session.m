@@ -362,9 +362,9 @@ static void wake_waits(void) {
         if (tries <= 100) pthread_mutex_unlock(w.mutex);
     }
 }
-static bool threads_left(int wanted, int patience) {
-    for (int i = 0; i < patience / 5 && count > wanted; i++) usleep(5000);
-    return count > wanted;
+static bool threads_left(bool helpers_too, int patience) {  // some helpers start only now
+    for (int i = 0; i < patience / 5 && count > (helpers_too ? 0 : helpers); i++) usleep(5000);
+    return count > (helpers_too ? 0 : helpers);
 }
 
 // Thread keys: a process has only 512.
@@ -461,6 +461,16 @@ bool session_begin(NSString *folder) {
     malloc_set_zone_name(heap, "Windows");
     return true;
 }
+static void name_threads(const char *what) {
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < THREADS; i++) {
+        char name[64] = "";
+        if (!threads[i]) continue;
+        pthread_getname_np(threads[i], name, sizeof name);
+        note("windows: thread %x (%s) %s", pthread_mach_thread_np(threads[i]), name, what);
+    }
+    pthread_mutex_unlock(&lock);
+}
 // After Wine's first thread has ended. signals: puts the app's signal handlers back.
 void session_end(void (*signals)(void)) {
     extern void stop_ending_threads(void), ios_end_exception_port(void), ios_pool_end_session(void);  // Killed.m, changes.py
@@ -472,7 +482,8 @@ void session_end(void (*signals)(void)) {
         AudioOutputUnitStop(u); AudioUnitUninitialize(u); AudioComponentInstanceDispose(u);
     }
     for (int i = 0; i < loops && i < LOOPS; i++) CFRunLoopStop(loop[i]);
-    bool left = threads_left(helpers, 5000);  // while faults are still answered
+    bool left = threads_left(false, 5000);  // while faults are still answered
+    if (left) name_threads("takes long to end");
     stop_ending_threads();
     pthread_mutex_lock(&lock);
     over = true;
@@ -481,19 +492,10 @@ void session_end(void (*signals)(void)) {
     wake_waits();
     task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_BREAKPOINT, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
     ios_end_exception_port();
-    left |= threads_left(0, 5000);
+    left = threads_left(true, 5000);
     signals();
     put_back_standard();
-    if (left) {
-        unclean = true;
-        for (int i = 0; i < THREADS; i++) {
-            char name[64] = "";
-            if (!threads[i]) continue;
-            pthread_getname_np(threads[i], name, sizeof name);
-            note("windows: thread %x (%s) did not end", pthread_mach_thread_np(threads[i]), name);
-        }
-        return;
-    }
+    if (left) { unclean = true; name_threads("did not end"); return; }
     ios_pool_end_session();
     int metal = vulkan_end() + release_objects(), files = close_files();
     uint64_t freed = free_places();
