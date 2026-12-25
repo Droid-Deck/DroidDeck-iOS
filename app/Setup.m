@@ -140,8 +140,11 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 @property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
 @end
 @implementation Setup
-// Upright, as the apps it leads to are, and lying down like Steam while Steam starts
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return self.starting ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait; }
+// On a phone upright, as the apps it leads to are, and on an iPad however it is held. Lying down like Steam while Steam starts.
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    if (self.starting) return UIInterfaceOrientationMaskLandscape;
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? UIInterfaceOrientationMaskAll : UIInterfaceOrientationMaskPortrait;
+}
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.starting; }
 
@@ -541,6 +544,8 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     }
     UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
     a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    a.popoverPresentationController.permittedArrowDirections = 0;
     [self presentViewController:a animated:YES completion:nil];
 }
 @end
