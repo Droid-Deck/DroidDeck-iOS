@@ -57,7 +57,7 @@ llvm()   {  # build/llvm-ios/build.sh, with the iPhone's compiler for the second
 dxmt()   { python3 /ours/shaders.py && cp /ours/include/format build/dxmt-ios/shader-headers/ && MADEIRA_ALLOW_NO_D3D12=1 bash build/dxmt-ios/build.sh; }
 # Wine's Windows files that Valve's changes are in
 dlls() { bash build/wine-pe/build-ntdll.sh > dlls.log 2>&1 || { grep -E 'error|\*\*\*' dlls.log | head -20; tail -3 dlls.log; return 1; }; mkdir -p /ours/out/arm64ec-windows; cp -v app/Madeira/arm64ec-windows/ntdll.dll /ours/out/arm64ec-windows/
-  local f x="winegstreamer winevulkan vulkan-1 $(python3 -c "import re; print(*eval(re.search(r'LIBRARIES = (.*)', open('/ours/valve.py').read())[1]))")"
+  local f x="winegstreamer winevulkan vulkan-1 setupapi kernelbase $(python3 -c "import re; print(*eval(re.search(r'LIBRARIES = (.*)', open('/ours/valve.py').read())[1]))")"
   make -k -C $W/build-arm64ec -j$J $(for f in $x; do echo dlls/$f/arm64ec-windows/$f.dll; done) > dlls.log 2>&1 || { grep -E 'error|[*][*][*]' dlls.log | head -20; return 1; }
   for f in $x; do $R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin/llvm-strip --strip-debug -o /ours/out/arm64ec-windows/$f.dll $W/build-arm64ec/dlls/$f/arm64ec-windows/$f.dll; done; }
 # Valve's own connection between a Windows game and Steam, from Proton: lsteamclient.dll with its other half for the phone, and steam.exe.
@@ -117,7 +117,7 @@ wow() {
   [ -f $B/Makefile ] || { mkdir -p $B; (cd $B && ../configure --with-wine-tools=../build-tools --enable-archs=i386 --without-x --without-vulkan --without-freetype --without-gnutls --disable-tests \
     --enable-winegstreamer > configure.log 2>&1) || { tail -20 $B/configure.log; return 1; }; }
   n=$(grep -v '^#' /ours/ours.txt | tr ' ' '\n' | grep -vE '^(wow64|lib|services|steam|d3d|dxgi|winemetal|madeira|winevulkan|vulkan)' | sed 's/\.[^.]*$//')
-  bash build/wine-i386/build.sh $n > $B/ours.log 2>&1 || { tail -20 $B/ours.log; return 1; }
+  bash build/wine-i386/build.sh $n d3d9-wined3d > $B/ours.log 2>&1 || { tail -20 $B/ours.log; return 1; }  # the other Direct3D 9, for PROTON_USE_WINED3D
   direct3d i386 i686 x86 $D $B || return 1
   mkdir -p $TO
   cp app/Madeira/i386-windows/*.* $TO/

@@ -1698,3 +1698,99 @@ swap("build/ntdll-unix/virtual_ios.c", [
                 continue;
 """),
 ])
+
+# win32u's screen DC lasts for the session, but its attributes were in the memory of the program that first asked for it: after that one ended, the next to read
+# the system's metrics crashed (DmC's install script, at the second Visual C++ setup).
+swap("wine/dlls/win32u/dc.c", [
+    ("""static DC_ATTR *alloc_dc_attr(void)
+{
+    struct dc_attr_bucket *bucket;
+    DC_ATTR *dc_attr = NULL;
+""",
+     """__thread int session_dc_wanted;  /* sysparams_ios.c */
+
+static DC_ATTR *alloc_dc_attr(void)
+{
+    struct dc_attr_bucket *bucket;
+    DC_ATTR *dc_attr = NULL;
+    if (session_dc_wanted) return calloc( 1, sizeof(*dc_attr) );  /* in no program's memory; free_dc_attr leaves it */
+"""),
+])
+swap("build/win32u-unix/sysparams_ios.c", [
+    ("""        dc = NtGdiOpenDCW( NULL, NULL, NULL, 0, TRUE, NULL, NULL, NULL );
+""",
+     """        extern __thread int session_dc_wanted;  /* dc.c */
+        session_dc_wanted = 1;
+        dc = NtGdiOpenDCW( NULL, NULL, NULL, 0, TRUE, NULL, NULL, NULL );
+        session_dc_wanted = 0;
+"""),
+])
+
+# Windows finds any installed device by its ID. Wine only found one that the program had already listed, and DmC asks for the graphics adapter until it is found.
+swap("wine/dlls/setupapi/devinst.c", [
+    ("""        *devinst = ret;
+        return CR_SUCCESS;
+    }
+
+    return CR_NO_SUCH_DEVNODE;
+}
+""",
+     """        *devinst = ret;
+        return CR_SUCCESS;
+    }
+    else
+    {
+        HKEY enum_key, key;
+        LSTATUS err = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"System\\\\CurrentControlSet\\\\Enum", 0, KEY_READ, &enum_key);
+        if (!err)
+        {
+            err = RegOpenKeyExW(enum_key, device_id, 0, KEY_READ, &key);
+            RegCloseKey(enum_key);
+        }
+        if (!err)
+        {
+            RegCloseKey(key);
+            *devinst = alloc_devinst_for_device_id(device_id);
+            return CR_SUCCESS;
+        }
+    }
+
+    return CR_NO_SUCH_DEVNODE;
+}
+"""),
+])
+
+# A program's read of its own memory at a bad address has to fail, not fault: the fault was not caught on the stack of the call, and DmC's crash report of a null
+# pointer ended its main thread, which left the last picture on the screen.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("""        __TRY
+        {
+            memmove( buffer, addr, size );
+            status = STATUS_SUCCESS;
+        }
+        __EXCEPT
+        {
+            status = STATUS_PARTIAL_COPY;
+            size = 0;
+        }
+        __ENDTRY
+""",
+     """        mach_vm_size_t got = 0;
+        if (!size || mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)addr, size, (mach_vm_address_t)buffer, &got ) == KERN_SUCCESS)
+            status = STATUS_SUCCESS;
+        else
+        {
+            status = STATUS_PARTIAL_COPY;
+            size = 0;
+        }
+"""),
+])
+
+# As Windows and Proton: a program whose manifest does not name Windows 10 is told 6.2. Madeira left that out for the Windows Steam client, which does not run
+# here, and because programs had no activation context, which they have now (above). DmC knows nothing newer than 6.x and crashed on 10.
+f = ROOT / "wine/dlls/kernelbase/version.c"
+s = f.read_text()
+start = s.find("    /* iOS-Madeira (task #29, 2026-07-10): never apply")
+if start >= 0:
+    end = s.index("    return TRUE;\n", start) + len("    return TRUE;\n")
+    f.write_text(s[:start] + s[end:].lstrip("\n"))
