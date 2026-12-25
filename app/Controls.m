@@ -438,6 +438,12 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
 @end
 
+static void follow_keys(GCKeyboard *keyboard) {
+    keyboard.keyboardInput.keyChangedHandler = ^(GCKeyboardInput *all, GCControllerButtonInput *key, GCKeyCode code, BOOL down) {
+        void (*tell)(unsigned, bool) = dlsym(RTLD_DEFAULT, "hardware_key");  // SteamInput.m, which loads after this
+        if (tell) tell((unsigned)code, down);
+    };
+}
 extern void gamescope_start(UIWindow *controls), gamescope_compose(bool game, int state);  // Gamescope.m
 // Main thread.
 void controls_start(UIWindow *over) {
@@ -451,6 +457,10 @@ void controls_start(UIWindow *over) {
     gamescope_start(window);
     window.hidden = NO;
     for (GCController *c in GCController.controllers) follow(c);
+    if (GCKeyboard.coalescedKeyboard) follow_keys(GCKeyboard.coalescedKeyboard);
+    [NSNotificationCenter.defaultCenter addObserverForName:GCKeyboardDidConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        follow_keys(n.object);
+    }];
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
         follow(n.object);
         [SAVED setBool:NO forKey:@"controlsInGames"];  // a real controller takes over; the button brings the controls back

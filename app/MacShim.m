@@ -167,8 +167,13 @@ EX @interface IOBluetoothDevice : MSAbsorb
 
 // iOS has some Mac classes with fewer methods. A call that would end the app is logged and answered with nil instead.
 static NSMethodSignature *(*sig_of[2])(id, SEL, SEL);
+static void any_call(id self, SEL c, NSInvocation *i);
 static NSMethodSignature *any_sig(id self, SEL c, SEL s) {
-    return sig_of[object_isClass(self)](self, c, s) ?: [NSMethodSignature signatureWithObjCTypes:"@@:"];
+    NSMethodSignature *known = sig_of[object_isClass(self)](self, c, s);
+    // Not for an object that forwards messages itself: it is told what is true, or what it sends on is wrong. UIKit's keyboard forwarders asked here for
+    // what a message takes, and passed on none of it, which ended the app when a keyboard was unplugged.
+    if (known || class_getMethodImplementation(object_getClass(self), @selector(forwardInvocation:)) != (IMP)any_call) return known;
+    return [NSMethodSignature signatureWithObjCTypes:"@@:"];
 }
 static void any_call(id self, SEL c, NSInvocation *i) {
     shim_hit(sel_getName(i.selector));

@@ -216,3 +216,32 @@ EX void CGEventPost(uint32_t where, CFTypeRef e) {
         else if (key) { key(special[i].vk, true); key(special[i].vk, false); }
     }
 }
+
+// A keyboard that is connected to the iPhone or iPad, key by key in USB's numbers. A game gets the keys themselves; Steam's pages get what they would type
+// on a US keyboard.
+static void type_key(unsigned usage, int vk, bool shift, bool caps) {
+    static const char plain[] = "abcdefghijklmnopqrstuvwxyz1234567890", shifted[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()";
+    static const char marks[] = " -=[]\\\\;'`,./", shifted_marks[] = " _+{}||:\"~<>?";  // from the space bar (0x2C) on
+    static const struct { unsigned usage; int vk; const char *name; } named[] = {
+        {0x28, 0x0D, "Enter"}, {0x58, 0x0D, "Enter"}, {0x29, 0x1B, "Escape"}, {0x2A, 0x08, "Backspace"}, {0x2B, 0x09, "Tab"}, {0x4A, 0x24, "Home"},
+        {0x4B, 0x21, "PageUp"}, {0x4C, 0x2E, "Delete"}, {0x4D, 0x23, "End"}, {0x4E, 0x22, "PageDown"}, {0x4F, 0x27, "ArrowRight"},
+        {0x50, 0x25, "ArrowLeft"}, {0x51, 0x28, "ArrowDown"}, {0x52, 0x26, "ArrowUp"}};
+    for (size_t i = 0; i < sizeof named / sizeof *named; i++)
+        if (named[i].usage == usage) { cef_host_type(named[i].vk, named[i].name, NULL); return; }
+    char text[2] = {0};
+    if (usage >= 0x04 && usage <= 0x27) text[0] = (usage < 0x1E && caps != shift) || (usage >= 0x1E && shift) ? shifted[usage - 0x04] : plain[usage - 0x04];
+    else if (usage >= 0x2C && usage <= 0x38) text[0] = (shift ? shifted_marks : marks)[usage - 0x2C];
+    if (text[0]) cef_host_type(0, NULL, text);
+}
+EX void hardware_key(unsigned usage, bool down) {  // main thread
+    static bool in_game[256], shift[2], caps;
+    int vk = usage >= 4 && usage - 4 < sizeof KEYS ? KEYS[usage - 4] : usage >= 0xE0 && usage < 0xE8 ? MODIFIERS[usage - 0xE0] : 0;
+    if (!vk) return;
+    if (usage == 0xE1 || usage == 0xE5) shift[usage == 0xE5] = down;
+    if (usage == 0x39 && down) caps = !caps;
+    if (down ? controls_to_game() : in_game[usage]) {  // a key is let go where it was pressed
+        typeof(game_key) *key = GAME(game_key);
+        if (key) key(vk, down);
+        in_game[usage] = down;
+    } else if (down) type_key(usage, vk, shift[0] || shift[1], caps);
+}

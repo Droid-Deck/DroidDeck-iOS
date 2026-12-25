@@ -53,6 +53,7 @@ static NSColor *color(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
 + (NSColor *)disabledControlTextColor { return color(0, 0, 0, 0.25); }
 + (NSColor *)unemphasizedSelectedContentBackgroundColor { return color(0.863, 0.863, 0.863, 1); }
 + (NSArray *)alternatingContentBackgroundColors { return @[[self whiteColor], color(0.957, 0.961, 0.961, 1)]; }
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)s { return [super methodSignatureForSelector:s] ?: [NSMethodSignature signatureWithObjCTypes:"@@:"]; }
 + (void)forwardInvocation:(NSInvocation *)i {  // any other named colour is a middle grey
     __unsafe_unretained NSColor *grey = nil;
     static NSColor *kept; if (!kept) kept = color(0.5, 0.5, 0.5, 1);
