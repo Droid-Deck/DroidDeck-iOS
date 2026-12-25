@@ -2068,3 +2068,14 @@ swap("wine/dlls/ntdll/loader.c", [
     ("        if ((status = walk_node_dependencies( wm->ldr.DdagNode, context, process_attach )))",
      "#ifdef __arm64ec__\n        ios_eager_delay_resolve( \"start\" );\n#endif\n        if ((status = walk_node_dependencies( wm->ldr.DdagNode, context, process_attach )))"),
 ])
+# The translator's memory of 32-bit programs that have ended goes back (band_reap.c says why).
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("NTSTATUS WINAPI NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *size_ptr, ULONG type,",
+     "static NTSTATUS ios_allocate_ex( HANDLE process, PVOID *ret, SIZE_T *size_ptr, ULONG type,"),
+    ("NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process,", '#include "/ours/band_reap.c"\nNTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process,'),
+    ('    TRACE("%p %p %08lx %x\\n", process, addr, size, type );\n', '    TRACE("%p %p %08lx %x\\n", process, addr, size, type );\n    if (type & MEM_RELEASE) ios_band_forget( addr, 0 );\n'),
+])
+swap("build/ntdll-unix/server_ios.c", [
+    ("        ios_jit_reclaim_process( dead_peb );\n",
+     "        ios_jit_reclaim_process( dead_peb );\n        { extern void ios_band_owner_exited( void *peb ); ios_band_owner_exited( dead_peb ); }\n"),
+])
