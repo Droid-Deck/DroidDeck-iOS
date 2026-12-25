@@ -1967,15 +1967,14 @@ swap("dxmt/src/d3d11/d3d11_context.hpp", [
 InitializeImmediateContext""",
      """extern "C" IMAGE_DOS_HEADER __ImageBase;
 
-// Give a context's COM methods (ID3D11DeviceContext4's 149) the addresses they have in d3d11.dll as it is loaded. The table stays whole.
-inline void NameMethodsInImage(void *object) {
+// A copy of a context's table with its COM methods (ID3D11DeviceContext4's 149) at the addresses they have in d3d11.dll as it is loaded.
+inline char **MethodsInImage(char **table) {
   constexpr size_t kBefore = 2, kMethods = 149, kRoom = 512;  // Itanium keeps two words before the table
   auto *copy_of = reinterpret_cast<char *>(&__ImageBase);
   auto *loaded = reinterpret_cast<char *>(GetModuleHandleW(L"d3d11.dll"));
   if (!loaded || loaded == copy_of)
-    return;
+    return table;
   auto size = reinterpret_cast<IMAGE_NT_HEADERS *>(copy_of + __ImageBase.e_lfanew)->OptionalHeader.SizeOfImage;
-  auto **&table = *reinterpret_cast<char ***>(object);
   auto **named = new char *[kBefore + kRoom]();
   for (size_t i = 0; i < kBefore + kRoom; i++) {
     char **from = table - kBefore + i;
@@ -1985,7 +1984,14 @@ inline void NameMethodsInImage(void *object) {
     if (i >= kBefore && i < kBefore + kMethods && named[i] >= copy_of && named[i] < copy_of + size)
       named[i] = loaded + (named[i] - copy_of);
   }
-  table = named + kBefore;
+  return named + kBefore;
+}
+
+// One copy serves all contexts of a class.
+template <typename Context> void NameMethodsInImage(Context *context) {
+  auto **&table = *reinterpret_cast<char ***>(static_cast<MTLD3D11DeviceContextBase *>(context));
+  static char **named = MethodsInImage(table);
+  table = named;
 }
 
 std::unique_ptr<MTLD3D11DeviceContextBase>
@@ -2003,7 +2009,7 @@ swap("dxmt/src/d3d11/d3d11_context_def.cpp", [
     ("""  return new MTLD3D11DeferredContext(pDevice, ContextFlags);
 """,
      """  auto *context = new MTLD3D11DeferredContext(pDevice, ContextFlags);
-  NameMethodsInImage(static_cast<MTLD3D11DeviceContextBase *>(context));
+  NameMethodsInImage(context);
   return context;
 """),
 ])
