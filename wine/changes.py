@@ -2013,3 +2013,33 @@ swap("dxmt/src/d3d11/d3d11_context_def.cpp", [
   return context;
 """),
 ])
+
+# A system library runs from a copy of its image (the pool) with its own .data, and its code reaches its own variables there. A program that imports
+# one (std::cout, msvcrt's _environ) was given the address in the image, which nothing ever sets up. ntdll's are kept in step by other means.
+swap("wine/dlls/ntdll/loader.c", [
+    ("""        return find_forwarded_export( module, (const char *)proc, load_path, importer, is_dynamic );
+
+    if (TRACE_ON(snoop))""",
+     """        return find_forwarded_export( module, (const char *)proc, load_path, importer, is_dynamic );
+
+#ifdef __arm64ec__
+    {
+        extern void *xlate_ios_jit( void *ptr );
+        extern IMAGE_DOS_HEADER __ImageBase;  /* ntdll's own, in the copy that this runs from */
+        const IMAGE_NT_HEADERS *nt = RtlImageNtHeader( module );
+        const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION( nt );
+        void *copy = xlate_ios_jit( module );
+        DWORD i, rva = functions[ordinal];
+
+        for (i = 0; copy != (void *)module && copy != (void *)&__ImageBase && module != (HMODULE)&__ImageBase
+                    && i < nt->FileHeader.NumberOfSections; i++)
+        {
+            if (rva < sec[i].VirtualAddress || rva - sec[i].VirtualAddress >= sec[i].Misc.VirtualSize) continue;
+            if (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) proc = xlate_ios_jit( proc );
+            break;
+        }
+    }
+#endif
+
+    if (TRACE_ON(snoop))"""),
+])
