@@ -15,7 +15,9 @@ static NSString *pairing_file(void) {
     return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"pairing.plist"];
 }
 static NSBundle *helper(void) { return [NSBundle bundleWithPath:[NSBundle.mainBundle.builtInPlugInsPath stringByAppendingPathComponent:@"Unlock.appex"]]; }
+bool in_livecontainer(void) { return getenv("LC_HOME_PATH"); }
 bool unlock_possible(void) {
+    if (in_livecontainer()) return false;  // iOS does not know the helper of an app that LiveContainer runs
     if (@available(iOS 27, *)) return helper().bundleIdentifier && NSClassFromString(@"NSExtension");
     return false;
 }

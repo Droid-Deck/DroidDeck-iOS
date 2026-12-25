@@ -145,7 +145,8 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.starting; }
 
-- (bool)stikdebug { return can_open(@"stikdebug://"); }
+// LiveContainer may not ask about StikDebug, so there it is taken to be installed, and opening it tells
+- (bool)stikdebug { return in_livecontainer() || can_open(@"stikdebug://"); }
 // Whether the app unlocks itself: what the player chose, or else what is set up already
 - (bool)own {
     NSNumber *chosen = [SAVED objectForKey:@"unlockItself"];
