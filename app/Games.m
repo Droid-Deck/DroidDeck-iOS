@@ -158,6 +158,9 @@ static char *const *with_settings(NSString *script, char *const env[], NSMutable
     NSString *overrides = settings[@"WINEDLLOVERRIDES"] ?: @(value(env, "WINEDLLOVERRIDES") ?: "");
     if (![overrides containsString:@"ddraw"] && [NSFileManager.defaultManager fileExistsAtPath:[beside stringByAppendingPathComponent:@"dgVoodoo.conf"]])
         settings[@"WINEDLLOVERRIDES"] = [overrides stringByAppendingString:@";ddraw,d3dimm=b"];
+    // Bully's streaming thread must not be done with a read at once, or the game can wait for it for ever on its loading screen.
+    const char *app = value(env, "SteamAppId");
+    if (app && !strcmp(app, "12200") && !value(env, "WINE_SIMULATE_ASYNC_READ")) settings[@"WINE_SIMULATE_ASYNC_READ"] = @"1";
     int w, h;
     if (gamescope_size(value(env, "SteamAppId"), &w, &h)) { settings[@"MADEIRA_SCREEN_W"] = @(w).stringValue; settings[@"MADEIRA_SCREEN_H"] = @(h).stringValue; }
     for (NSString *m in more) [arguments appendFormat:@" %@", m];

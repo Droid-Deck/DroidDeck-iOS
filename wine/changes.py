@@ -1667,3 +1667,21 @@ static BOOL ios_ucrt_shadow_refused( HANDLE handle, const struct pe_image_info *
     ("    if (!status && is_image && ios_ucrt_shadow_refused( handle, &image_info ))\n",
      "    if (!status && is_image && (ios_ucrt_shadow_refused( handle, &image_info ) || droiddeck_override_refused( handle, &image_info )))\n"),
 ])
+# As Proton does (there for a few games, under the same name): an overlapped read takes about as long as one from a disk. Games whose streaming code breaks
+# when a read is done at once need it.
+swap("wine/dlls/ntdll/unix/file.c", [
+    ("""        if (offset && offset->QuadPart != FILE_USE_FILE_POINTER_POSITION)
+        {
+            /* async I/O doesn't make sense on regular files */
+            while ((result = virtual_locked_pread(""",
+     """        if (async_read && length && !apc)
+        {
+            const char *slow = getenv( "WINE_SIMULATE_ASYNC_READ" );
+            if (slow && atoi( slow )) usleep( 1000 );
+        }
+
+        if (offset && offset->QuadPart != FILE_USE_FILE_POINTER_POSITION)
+        {
+            /* async I/O doesn't make sense on regular files */
+            while ((result = virtual_locked_pread("""),
+])
