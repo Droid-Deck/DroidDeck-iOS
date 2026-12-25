@@ -144,9 +144,14 @@ impl Debugger {
         self.send(&[body]).await?;
         self.read().await
     }
-    /// Writes to each page, after which iOS lets code run from it.
+    /// Writes to each page, after which iOS lets code run from it. One write to the last byte of a page and the first of the next takes half the time
+    /// of two. New memory only, so nothing is lost.
     async fn approve(&mut self, from: u64, size: u64) -> Result<bool, IdeviceError> {
-        let pages: Vec<String> = (from & !(PAGE - 1)..from + size).step_by(PAGE as usize).map(|p| format!("M{p:x},1:00")).collect();
+        let end = from + size;
+        let pages: Vec<String> = (from & !(PAGE - 1)..end)
+            .step_by(2 * PAGE as usize)
+            .map(|p| if p + PAGE < end { format!("M{:x},2:0000", p + PAGE - 1) } else { format!("M{p:x},1:00") })
+            .collect();
         let mut good = true;
         for part in pages.chunks(BURST) {
             self.send(part).await?;

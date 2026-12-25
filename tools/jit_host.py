@@ -80,7 +80,9 @@ class Remote:
     def approve(self, at: int, size: int) -> bool:
         started = time.time()
         pages = range(at & ~(PAGE - 1), at + size, PAGE)
-        bad = sum(a != "OK" for a in self.ask_all([f"M{p:x},1:00" for p in pages]))
+        # One write to the last byte of a page and the first of the next takes half the time of two. New memory only, so nothing is lost.
+        writes = [f"M{p + PAGE - 1:x},2:0000" if p + PAGE in pages else f"M{p:x},1:00" for p in pages[::2]]
+        bad = sum(a != "OK" for a in self.ask_all(writes))
         if bad or len(pages) > 1000:
             say(f"approved {len(pages) - bad} of {len(pages)} pages at {at:x} in {time.time() - started:.2f} s")
         return not bad

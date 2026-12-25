@@ -147,23 +147,37 @@ static void give_room(void) {
     note("windows: %zu MB of addresses kept for it", all >> 20);
 }
 
-// The debugger approves one range for all the code that Wine and FEX produce, before the first program. It does that by writing to every page (one page a time: iOS does not take back those that were written together). Outside of a
-// game iOS gets the memory back; the pages stay approved, also when they come back empty. Wine takes 130 MB of it, the rest is for what FEX makes of a game.
+// The debugger approves one range for all the code that Wine and FEX produce, before the first program: 1 GB if it is quick and the iPhone has the memory for it,
+// as programs that consist of many (Chromium: RPG Maker games) need more than half of that. It does so by writing to every page. After that iOS gets the memory
+// back; the pages stay approved, also when they come back empty. It takes only pages that are this app's alone, which each becomes with a write from here,
+// and that are in memory: one that was compressed meanwhile counts at both addresses until it is used there.
+// Pages count as memory of the app when they are declared to be in use again, all of them, so that is not done: what is written to them stays, also when iOS runs
+// short of memory.
 // Never MADV_ZERO here: iOS 27.3 may not write to these pages itself and the iPhone restarts.
 // Code runs in these addresses only, not in another view of the same memory, so every program uses them; Madeira's records of the pool stay (changes.py).
-enum { size = 512 << 20 };
 static void *run, *writable;
-static void code_pool_used(bool used) { madvise(writable, size, used ? MADV_FREE_REUSE : MADV_FREE_REUSABLE); }
+static size_t size;
+static void code_pool_empty(void) {
+    enum { PART = 64 << 20 };
+    for (size_t part = 0; part < size; part += PART) {
+        for (size_t at = part; at < part + PART; at += vm_page_size) { (void)((volatile char *)run)[at]; ((volatile char *)writable)[at] = 0; }
+        madvise((char *)writable + part, PART, MADV_FREE_REUSABLE);
+    }
+}
 static bool code_pool(void) {
-    void *(*shell_code)(void *, size_t, bool, void **) = dlsym(RTLD_DEFAULT, "shell_code");
-    if (!run) run = shell_code ? shell_code(START, size, false, &writable) : NULL;
+    void *(*shell_code)(void *, size_t, size_t *, bool, void **) = dlsym(RTLD_DEFAULT, "shell_code_up_to");
+    if (!run) {
+        size = NSProcessInfo.processInfo.physicalMemory > 5 * GB ? GB : GB / 2;
+        run = shell_code ? shell_code(START, GB / 2, &size, false, &writable) : NULL;
+        if (run) code_pool_empty();
+    }
     if (!run) { note("windows: no memory to run code from"); return false; }
     to_writable = (char *)writable - (char *)run;
     char text[32];
     snprintf(text, sizeof text, "%lx", (unsigned long)run); setenv("WINE_IOS_JIT_RX", text, 1);
     snprintf(text, sizeof text, "%lx", (unsigned long)writable); setenv("WINE_IOS_JIT_RW", text, 1);
-    snprintf(text, sizeof text, "%x", size); setenv("WINE_IOS_JIT_SIZE", text, 1);
-    note("windows: %d MB for code at %p, written at %p", size >> 20, run, writable);
+    snprintf(text, sizeof text, "%zx", size); setenv("WINE_IOS_JIT_SIZE", text, 1);
+    note("windows: %zu MB for code at %p, written at %p", size >> 20, run, writable);
     return true;
 }
 
@@ -171,7 +185,6 @@ static bool code_pool(void) {
 __attribute__((visibility("default"))) bool windows_prepare(void (*log)(const char *, ...)) {
     note = log;
     bool good = code_pool();
-    if (good) code_pool_used(false);
     keep_room();
     extern void vulkan_prepare(void (*log)(const char *, ...));  // Vulkan.m
     vulkan_prepare(log);
@@ -207,7 +220,6 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     extern volatile int stop_programs_wanted;  // changes.py
     stop_programs_wanted = 0;
     if (!code_pool()) { restore(); return false; }
-    code_pool_used(true);
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     unlink([documents stringByAppendingPathComponent:@"madeira-log.txt"].fileSystemRepresentation);  // one game at a time
     steam = client;
@@ -253,7 +265,7 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
         int code = bad ? bad : wine_process_exit_code();
         note("windows: ended with %d", code);
         session_end(restore);
-        code_pool_used(false);
+        code_pool_empty();
         keep_room();
         dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
         free(place);

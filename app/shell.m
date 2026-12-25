@@ -64,22 +64,32 @@ static bool has_debugger(void) {
     return !sysctl((int[]){CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()}, 4, &p, &n, NULL, 0) && p.kp_proc.p_flag & P_TRACED;
 }
 // Maps n bytes to run code from. writable is a second view of the same memory, the only one that can be written to; vm_deallocate it when done.
-EX void *shell_code(void *at, size_t n, bool fixed, void **writable) {
+EX void *shell_code_up_to(void *at, size_t n, size_t *most, bool fixed, void **writable) {
     if (!has_debugger()) { note("%zu bytes of code after the debugger left", n); return NULL; }
-    n = (n + vm_page_size - 1) & ~(vm_page_size - 1);
+    size_t step = n = (n + vm_page_size - 1) & ~(vm_page_size - 1);
+    if (most) n = *most;
     void *p = mmap(at, n, PROT_READ | PROT_EXEC, (fixed ? MAP_FIXED : 0) | MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) { note("no memory for %zu bytes of code at %p", n, at); return NULL; }
     vm_address_t other = 0;
-    vm_prot_t now, most;
+    vm_prot_t now, highest;
     kern_return_t r = KERN_FAILURE;
-    if (ask(p, n, NULL, APPROVE) &&
-        !(r = vm_remap(mach_task_self(), &other, n, 0, VM_FLAGS_ANYWHERE, mach_task_self(), (vm_address_t)p, false, &now, &most, VM_INHERIT_NONE)) &&
+    CFTimeInterval began = CFAbsoluteTimeGetCurrent();
+    void *good = ask(p, step, NULL, APPROVE);
+    if (most && good) {  // More of it if the debugger is a quick one; StikDebug takes its time for each page.
+        size_t done = step;
+        while (done < n && (CFAbsoluteTimeGetCurrent() - began) * step < 2.5 * done && ask((char *)p + done, step, NULL, APPROVE)) done += step;
+        if (done < n) munmap((char *)p + done, n - done);
+        *most = n = done;
+    }
+    if (good &&
+        !(r = vm_remap(mach_task_self(), &other, n, 0, VM_FLAGS_ANYWHERE, mach_task_self(), (vm_address_t)p, false, &now, &highest, VM_INHERIT_NONE)) &&
         !(r = vm_protect(mach_task_self(), other, n, false, VM_PROT_READ | VM_PROT_WRITE))) { *writable = (void *)other; return p; }
     note("no permission for %zu bytes of code at %p (%d)", n, p, r);
     if (other) vm_deallocate(mach_task_self(), other, n);
     munmap(p, n);
     return NULL;
 }
+EX void *shell_code(void *at, size_t n, bool fixed, void **writable) { return shell_code_up_to(at, n, NULL, fixed, writable); }
 EX void shell_leave_debugger(void) { if (has_debugger()) ask(NULL, 0, NULL, LEAVE); }
 
 static NSString *const NOT_FOUND = @"DroidDeck can't load Steam on this iOS version yet.", *const NOT_CHANGED = @"The app was not unlocked. StikDebug is the only app known to do that so far. "
