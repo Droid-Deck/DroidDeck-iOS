@@ -253,6 +253,9 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     [NSFileManager.defaultManager createDirectoryAtPath:@(prefix) withIntermediateDirectories:YES attributes:nil error:nil];
     char *place = strdup(prefix);
     if (!getenv("MADEIRA_SCREEN_W")) { setenv("MADEIRA_SCREEN_W", "1280", 1); setenv("MADEIRA_SCREEN_H", "720", 1); }
+    // Windows tells the app about the screen's size only when a program changes it, and the last program may have.
+    void winios_display_mode_changed(int, int);
+    winios_display_mode_changed(atoi(getenv("MADEIRA_SCREEN_W")), atoi(getenv("MADEIRA_SCREEN_H")));
     dispatch_async(dispatch_get_main_queue(), ^{ game_window_show(); });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         madeira_seed_prefix_if_needed(place);
