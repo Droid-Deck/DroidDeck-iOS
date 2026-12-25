@@ -1490,3 +1490,54 @@ swap("build/ntdll-unix/virtual_ios.c", [
 ])
 # Vulkan is always there, as in Proton (Vulkan.m). Its files are with all others (ours.txt), and need no folder of their own.
 swap("app/Madeira/WineProcessBridge.m", [("            madeira_setup_vulkan(fm, prefix, bundlePath, use_arm64ec);", "            (void)madeira_setup_vulkan;")])
+# OpenGL lets a program give an integer vertex input no data (GZDoom's bones): it then reads the current value, which is floats. Vulkan leaves what arrives
+# undefined, but Metal refuses such a pipeline, and nothing that uses it is drawn. So zink reads those floats as integers.
+swap("/work/mesa/src/gallium/drivers/zink/zink_types.h", [
+    ("""   bool has_edgeflags;
+   bool needs_inlining;
+   struct spirv_shader *spirv;
+""", """   bool has_edgeflags;
+   bool needs_inlining;
+   struct spirv_shader *spirv;
+   uint64_t int_inputs, uint_inputs; /* droiddeck: the vertex inputs that are integers */
+"""),
+])
+swap("/work/mesa/src/gallium/drivers/zink/zink_compiler.c", [
+    ("""      nir_sort_variables_by_location(nir, nir_var_shader_out);
+   }
+""", """      nir_sort_variables_by_location(nir, nir_var_shader_out);
+   }
+
+   if (nir->info.stage == MESA_SHADER_VERTEX) { /* droiddeck */
+      nir_foreach_shader_in_variable(var, nir) {
+         enum glsl_base_type type = glsl_get_base_type(glsl_without_array_or_matrix(var->type));
+         uint64_t *mask = type == GLSL_TYPE_INT ? &zs->int_inputs : type == GLSL_TYPE_UINT ? &zs->uint_inputs : NULL;
+         for (unsigned i = 0; mask && i < glsl_count_attribute_slots(var->type, true); i++)
+            if (var->data.driver_location + i < 64) *mask |= BITFIELD64_BIT(var->data.driver_location + i);
+      }
+   }
+"""),
+])
+swap("/work/mesa/src/gallium/drivers/zink/zink_pipeline.c", [
+    ("""   struct zink_rasterizer_hw_state *hw_rast_state = (void*)&state->dyn_state3;
+   VkPipelineVertexInputStateCreateInfo vertex_input_state;
+""", """   struct zink_rasterizer_hw_state *hw_rast_state = (void*)&state->dyn_state3;
+   VkPipelineVertexInputStateCreateInfo vertex_input_state;
+   VkVertexInputAttributeDescription typed[PIPE_MAX_ATTRIBS]; /* droiddeck */
+"""),
+    ("""      vertex_input_state.vertexAttributeDescriptionCount = state->element_state->num_attribs;
+      if (!screen->info.have_EXT_extended_dynamic_state""", """      vertex_input_state.vertexAttributeDescriptionCount = state->element_state->num_attribs;
+      const struct zink_shader *vs = prog->shaders[MESA_SHADER_VERTEX]; /* droiddeck */
+      if (vs->int_inputs | vs->uint_inputs) {
+         for (unsigned i = 0; i < state->element_state->num_attribs; i++) {
+            typed[i] = state->element_state->attribs[i];
+            const VkFormat f = typed[i].format;
+            const uint64_t at = BITFIELD64_BIT(typed[i].location);
+            if ((f == VK_FORMAT_R32_SFLOAT || f == VK_FORMAT_R32G32_SFLOAT || f == VK_FORMAT_R32G32B32_SFLOAT || f == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                (at & (vs->int_inputs | vs->uint_inputs)))
+               typed[i].format = (VkFormat)(f - (at & vs->int_inputs ? 1 : 2)); /* the _SINT and _UINT ones come just before */
+         }
+         vertex_input_state.pVertexAttributeDescriptions = typed;
+      }
+      if (!screen->info.have_EXT_extended_dynamic_state"""),
+])
