@@ -1788,9 +1788,222 @@ swap("build/ntdll-unix/virtual_ios.c", [
 
 # As Windows and Proton: a program whose manifest does not name Windows 10 is told 6.2. Madeira left that out for the Windows Steam client, which does not run
 # here, and because programs had no activation context, which they have now (above). DmC knows nothing newer than 6.x and crashed on 10.
+swap("build/wineserver/mach_ios.c", [
+    ("""/* write data to a process memory space */
+int write_process_memory(""",
+     """/* The one byte that says a program is being debugged: all programs are in this task, which the writes below refuse for the others. */
+int ios_write_peb_byte( struct process *process, client_ptr_t ptr, char data )
+{
+    kern_return_t ret;
+
+    if (process->unix_pid != getpid()) { set_error( STATUS_ACCESS_DENIED ); return 0; }
+    ret = mach_vm_write( mach_task_self(), (mach_vm_address_t)ptr, (vm_offset_t)&data, 1 );
+    mach_set_error( ret );
+    return ret == KERN_SUCCESS;
+}
+
+/* write data to a process memory space */
+int write_process_memory("""),
+])
+# A program may start itself again as its own debugger (Metal Gear Solid V does): the new one's start was refused when its flag could not be set, and it ended.
+swap("wine/server/process.c", [
+    ("""    /* BeingDebugged flag is the byte at offset 2 in the PEB */
+""",
+     """    /* BeingDebugged flag is the byte at offset 2 in the PEB */
+    {
+        extern int ios_write_peb_byte( struct process *process, client_ptr_t ptr, char data );
+        if (peb32 && !ios_write_peb_byte( process, peb32 + 2, data )) return 0;
+        return ios_write_peb_byte( process, process->peb + 2, data );
+    }
+"""),
+])
+# iOS gives a BRK other codes than TRAP_BRKPT, and it then counted as an illegal instruction: DbgBreakPoint, which ntdll runs at the start of a debugged
+# program, was not caught.
+swap("build/ntdll-unix/signal_arm64_ios.c", [
+    ("""    switch (siginfo->si_code)
+    {
+    case TRAP_TRACE:
+        rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
+        break;
+    case TRAP_BRKPT:
+""",
+     """    switch (!(PC_sig( context ) & 3) && (*(ULONG *)PC_sig( context ) & 0xffe0001f) == 0xd4200000 ? TRAP_BRKPT : siginfo->si_code)
+    {
+    case TRAP_TRACE:
+        rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
+        break;
+    case TRAP_BRKPT:
+"""),
+])
+# A trap's address is in the code pool's copy of its module, and was passed on as it was: neither the debugger nor the handlers around it knew it was ntdll's.
+# And the emulator's own traps (how it raises what an x64 program raises) reached a debugger as illegal instructions: Metal Gear Solid V's guard process
+# never saw the program's breakpoint. ntdll tells the debugger instead, once the emulator has made the trap what the program raised, as on Windows.
+swap("build/ntdll-unix/thread_ios.c", [
+    ("""    if (!peb->BeingDebugged) return 0;  /* no debugger present */
+""",
+     """    NtCurrentTeb()->Instrumentation[2] = NULL;  /* nothing left to tell of an emulator trap */
+    if (!peb->BeingDebugged) return 0;  /* no debugger present */
+"""),
+])
+swap("wine/dlls/ntdll/signal_arm64ec.c", [
+    ("""    if (pResetToConsistentState) pResetToConsistentState( rec, &context->AMD64_Context, arm_ctx );
+""",
+     """    if (pResetToConsistentState) pResetToConsistentState( rec, &context->AMD64_Context, arm_ctx );
+    if (NtCurrentTeb()->Instrumentation[2] && NtCurrentTeb()->Peb->BeingDebugged && !RtlIsEcCode( arm_ctx->Pc ))
+    {
+        NtCurrentTeb()->Instrumentation[2] = NULL;
+        NtRaiseException( rec, &context->AMD64_Context, TRUE );
+    }
+"""),
+])
+swap("build/ntdll-unix/signal_arm64_ios.c", [
+    ("""    ios_note_guest_delivery( (uint64_t)pthread_mach_thread_np( pthread_self() ) );   /* restarts [fault-stuck] */
+
+    status = send_debug_event( rec, context, TRUE, TRUE );
+""",
+     """    ios_note_guest_delivery( (uint64_t)pthread_mach_thread_np( pthread_self() ) );   /* restarts [fault-stuck] */
+
+    {
+        extern uint64_t ios_jit_reverse_translate( uint64_t addr, uint64_t *module_base );
+        extern void *ios_jit_rx_base_global;
+        extern size_t ios_jit_pool_size_global;
+        uint64_t pc = (uint64_t)(uintptr_t)rec->ExceptionAddress;
+        uint64_t pe = ios_jit_reverse_translate( pc, NULL );
+
+        if (pe) rec->ExceptionAddress = (void *)(uintptr_t)pe;
+        /* (brk #0xcafe is its suspend check, which its DLL has too) */
+        NtCurrentTeb()->Instrumentation[2] = (void *)(ULONG_PTR)(is_arm64ec() &&
+                                             pc - (uint64_t)(uintptr_t)ios_jit_rx_base_global < ios_jit_pool_size_global &&
+                                             (!pe || *(const unsigned int *)(uintptr_t)pc == 0xd4395fc0));
+    }
+
+    status = NtCurrentTeb()->Instrumentation[2] ? STATUS_SUCCESS : send_debug_event( rec, context, TRUE, TRUE );
+"""),
+])
+# A program that starts itself again (Metal Gear Solid V's guard, which debugs the copy) reads the copy at addresses of its own image: Windows loads an image
+# at the same base in both, which one address space cannot, so it read itself. Those addresses are moved to where the other one has the image.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("""/***********************************************************************
+ *             NtReadVirtualMemory   (NTDLL.@)
+""",
+     """static const void *ios_other_image_address( HANDLE process, const void *addr )
+{
+    const char *own = NtCurrentTeb()->Peb->ImageBaseAddress, *other = NULL;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(own + ((const IMAGE_DOS_HEADER *)own)->e_lfanew);
+    IMAGE_NT_HEADERS theirs;
+    IMAGE_DOS_HEADER dos;
+    PROCESS_BASIC_INFORMATION info;
+    mach_vm_size_t got;
+
+    if (process == GetCurrentProcess()) return addr;
+    if ((const char *)addr < own || (const char *)addr >= own + nt->OptionalHeader.SizeOfImage) return addr;
+    if (NtQueryInformationProcess( process, ProcessBasicInformation, &info, sizeof(info), NULL )) return addr;
+    if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)&info.PebBaseAddress->ImageBaseAddress, sizeof(other),
+                                (mach_vm_address_t)&other, &got ) || other == own) return addr;
+    if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)other, sizeof(dos), (mach_vm_address_t)&dos, &got )) return addr;
+    if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)(other + dos.e_lfanew), sizeof(theirs), (mach_vm_address_t)&theirs, &got )) return addr;
+    if (theirs.FileHeader.TimeDateStamp != nt->FileHeader.TimeDateStamp ||
+        theirs.OptionalHeader.SizeOfImage != nt->OptionalHeader.SizeOfImage) return addr;
+    return other + ((const char *)addr - own);
+}
+
+
+/***********************************************************************
+ *             NtReadVirtualMemory   (NTDLL.@)
+"""),
+    ("""    else
+    {
+        SERVER_START_REQ( read_process_memory )
+        {
+            req->handle = wine_server_obj_handle( process );
+            req->addr   = wine_server_client_ptr( addr );
+""",
+     """    else
+    {
+        addr = ios_other_image_address( process, addr );
+        SERVER_START_REQ( read_process_memory )
+        {
+            req->handle = wine_server_obj_handle( process );
+            req->addr   = wine_server_client_ptr( addr );
+"""),
+    ("""    if (virtual_check_buffer_for_read( buffer, size ))
+    {
+        SERVER_START_REQ( write_process_memory )
+""",
+     """    if (virtual_check_buffer_for_read( buffer, size ) && ios_other_image_address( process, addr ) != addr)
+    {
+        /* Writes into other programs are refused (below); into the other copy of this one's image they are what the guard is for. */
+        if (mach_vm_write( mach_task_self(), (mach_vm_address_t)ios_other_image_address( process, addr ), (vm_offset_t)buffer, size ))
+        {
+            status = STATUS_PARTIAL_COPY;
+            size = 0;
+        }
+        else status = STATUS_SUCCESS;
+    }
+    else if (virtual_check_buffer_for_read( buffer, size ))
+    {
+        SERVER_START_REQ( write_process_memory )
+"""),
+])
+# The handler around the breakpoint a debugged program starts with gets an x64 context here, and stepped over it at the ARM64 offset: it ran again for ever.
+f = ROOT / "wine/dlls/ntdll/signal_arm64ec.c"
+s = f.read_text()
+start = s.index('__ASM_GLOBAL_FUNC( "#process_breakpoint",')
+end = s.index('"ret" )', start)
+old = s[start:end]
+new = old.replace("[x2, #0x108]", "[x2, #0xf8]").replace("context->Pc", "context->Rip")
+if old != new: f.write_text(s[:start] + new + s[end:])
 f = ROOT / "wine/dlls/kernelbase/version.c"
 s = f.read_text()
 start = s.find("    /* iOS-Madeira (task #29, 2026-07-10): never apply")
 if start >= 0:
     end = s.index("    return TRUE;\n", start) + len("    return TRUE;\n")
     f.write_text(s[:start] + s[end:].lstrip("\n"))
+# The Windows half of a graphics library runs from a copy of its image in the code pool, so the methods in its objects' tables are addresses outside the
+# library. Metal Gear Solid V takes a device context like that for a hooked one, and quits without a word. Name them in the image the loader knows:
+# a call there ends up at the same code.
+swap("dxmt/src/d3d11/d3d11_context.hpp", [
+    ("""std::unique_ptr<MTLD3D11DeviceContextBase>
+InitializeImmediateContext""",
+     """extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+// Give a context's COM methods (ID3D11DeviceContext4's 149) the addresses they have in d3d11.dll as it is loaded. The table stays whole.
+inline void NameMethodsInImage(void *object) {
+  constexpr size_t kBefore = 2, kMethods = 149, kRoom = 512;  // Itanium keeps two words before the table
+  auto *copy_of = reinterpret_cast<char *>(&__ImageBase);
+  auto *loaded = reinterpret_cast<char *>(GetModuleHandleW(L"d3d11.dll"));
+  if (!loaded || loaded == copy_of)
+    return;
+  auto size = reinterpret_cast<IMAGE_NT_HEADERS *>(copy_of + __ImageBase.e_lfanew)->OptionalHeader.SizeOfImage;
+  auto **&table = *reinterpret_cast<char ***>(object);
+  auto **named = new char *[kBefore + kRoom]();
+  for (size_t i = 0; i < kBefore + kRoom; i++) {
+    char **from = table - kBefore + i;
+    if (reinterpret_cast<char *>(from + 1) > copy_of + size)
+      break;
+    named[i] = *from;
+    if (i >= kBefore && i < kBefore + kMethods && named[i] >= copy_of && named[i] < copy_of + size)
+      named[i] = loaded + (named[i] - copy_of);
+  }
+  table = named + kBefore;
+}
+
+std::unique_ptr<MTLD3D11DeviceContextBase>
+InitializeImmediateContext"""),
+])
+swap("dxmt/src/d3d11/d3d11_context_imm.cpp", [
+    ("""  return std::make_unique<MTLD3D11ImmediateContext>(pDevice, cmd_queue);
+""",
+     """  auto context = std::make_unique<MTLD3D11ImmediateContext>(pDevice, cmd_queue);
+  NameMethodsInImage(context.get());
+  return context;
+"""),
+])
+swap("dxmt/src/d3d11/d3d11_context_def.cpp", [
+    ("""  return new MTLD3D11DeferredContext(pDevice, ContextFlags);
+""",
+     """  auto *context = new MTLD3D11DeferredContext(pDevice, ContextFlags);
+  NameMethodsInImage(static_cast<MTLD3D11DeviceContextBase *>(context));
+  return context;
+"""),
+])
