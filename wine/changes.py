@@ -2043,3 +2043,28 @@ swap("wine/dlls/ntdll/loader.c", [
 
     if (TRACE_ON(snoop))"""),
 ])
+# The desktop window belongs to whichever program asked for it first: no explorer.exe runs here. That program looked for it among its own windows, found
+# nothing, and so found no top-level window above any control: every click on a button was thrown away (EA's installer, its "Let's go").
+swap("wine/dlls/win32u/window.c", [
+    ("""NTUSER_OBJ_WINDOW )) == WND_OTHER_PROCESS)
+    {
+        if (is_desktop_window( hwnd )) win = WND_DESKTOP;""",
+     """NTUSER_OBJ_WINDOW )) == WND_OTHER_PROCESS || !win)
+    {
+        if (is_desktop_window( hwnd )) win = WND_DESKTOP;"""),
+])
+# A finished overlapped read or write whose thread was busy, with no other thread to hand it to, was thrown away: the event fired and nothing had
+# been read (a pipe or socket then looks closed). Windows' own Linux side interrupts the thread with a signal, which iOS cannot send. It now waits
+# for that thread's next wait, which Madeira can do but had switched off (EA's installer: error 1603; wine/tests/pipetest.c).
+swap("wine/server/thread.c", [
+    ("enabled = e && e[0] == '1';\n        if (enabled)\n            fprintf( stderr, \"[apc-requeue] MADEIRA_APC_BUSY_QUEUE=1:",
+     "enabled = !(e && e[0] == '0');\n        if (enabled)\n            fprintf( stderr, \"[apc-requeue] MADEIRA_APC_BUSY_QUEUE on:"),
+])
+# Variadic calls between Wine's libraries (variadic_imports.c says why).
+swap("wine/dlls/ntdll/loader.c", [
+    ("void ios_eager_delay_resolve( const char *when )\n{", '#include "/ours/variadic_imports.c"\nvoid ios_eager_delay_resolve( const char *when )\n{'),
+    ("    in_progress = 0;\n}", "    ios_bind_variadic_imports();\n    in_progress = 0;\n}"),
+    # and before the program's own code and that of its libraries, not only when a library is loaded later
+    ("        if ((status = walk_node_dependencies( wm->ldr.DdagNode, context, process_attach )))",
+     "#ifdef __arm64ec__\n        ios_eager_delay_resolve( \"start\" );\n#endif\n        if ((status = walk_node_dependencies( wm->ldr.DdagNode, context, process_attach )))"),
+])

@@ -7,3 +7,6 @@ for s in fetch.comp full.vert layers.geom color.frag; do glslangValidator --quie
 ls -l /ours/out/vktest.exe
 /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall crttest.c -o /ours/out/crttest.exe
 /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall htmltest.c -lole32 -o /ours/out/htmltest.exe
+/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall pipetest.c -o /ours/out/pipetest.exe
+/opt/llvm-mingw/bin/i686-w64-mingw32-clang -O1 -Wall pipetest.c -o /ours/out/pipetest32.exe
+/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall -municode starter.c -o /ours/out/starter.exe

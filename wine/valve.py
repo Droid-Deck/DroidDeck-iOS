@@ -164,6 +164,8 @@ swap("wine/dlls/ntdll/unix/file.c", [
      "        const ULONG ec = ARRAY_SIZE(ecW) - 1, plain = ARRAY_SIZE(plainW) - 1;\n\n"
      "        status = STATUS_NO_SUCH_FILE;\n"
      "        if (is_arm64ec() && !attr->RootDirectory && lenW > ec && !wcsnicmp( orig->Buffer, ecW, ec ) && !ios_is_arm64ec_cur() &&\n"
+     "            /* a program it starts is the session's own kind: the ARM one is refused */\n"
+     "            (lenW < 4 || wcsnicmp( orig->Buffer + lenW - 4, u\".exe\", 4 )) &&\n"
      "            (nt_name->Buffer = malloc( lenW * sizeof(WCHAR) )))\n        {\n"
      "            memcpy( nt_name->Buffer, plainW, plain * sizeof(WCHAR) );\n"
      "            memcpy( nt_name->Buffer + plain, orig->Buffer + ec, (lenW - ec) * sizeof(WCHAR) );\n"

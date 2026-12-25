@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs in the container (see make.sh). Builds the iPhone half of Wine: headers, wineserver, ntdll and win32u, as static libraries in app/Madeira.
-#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | vulkan | x64 | wow | fex | steam | lua | link, or pack
+#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | vulkan | x64 | wow | fex | steam | programs | lua | link, or pack
 set -e
 R=/work/Madeira W=$R/wine J=$(nproc)
 export JOBS=$J
@@ -94,6 +94,31 @@ steam() {
   rm -f $O/lib.a; xcrun ar rcs $O/lib.a $O/*.o
   mkdir -p /ours/out/arm64ec-windows; cp $T/lsteamclient.dll $T/steam.exe /ours/out/arm64ec-windows/
   ls -la $T/lsteamclient.dll $T/steam.exe $O/lib.a
+}
+# Windows programs that installers and launchers start, as ARM64EC. Wine's build makes programs for ARM only, and in the app's sessions, which begin with an x64
+# program (steam.exe), those are refused: no Windows service ran, and neither did msiexec, cmd or reg. These take the others' names in system32.
+programs() {
+  local B=$W/build-arm64ec S="$R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin/llvm-strip --strip-debug" n
+  local names="services svchost rpcss winedevice plugplay msiexec rundll32 regsvr32 cmd reg sc net taskkill tasklist schtasks start cscript wscript expand find findstr where timeout xcopy attrib icacls ping ipconfig certutil"
+  local these=$(for n in $names; do printf 'programs/%s,*|' $n; done) line
+  line="          ${these%|}) ;;  # installers and launchers start them"
+  if ! grep -qF "$line" $W/configure; then
+    sed -i '/# installers and launchers start them$/d' $W/configure
+    sed -i "s@^ *programs/\*,\*.* arm64ec@$line\n&@" $W/configure
+    sed -i 's,^enable_services=.*,enable_services=yes,; s,^enable_rpcss=.*,enable_rpcss=yes,; s,^enable_plugplay=.*,enable_plugplay=yes,' $W/configure  # those three are for the computer's own kind only otherwise
+    (cd $B && ./config.status --recheck && ./config.status) > $B/programs.log 2>&1 || { tail -20 $B/programs.log; return 1; }
+  fi
+  make -C $B -j$J dlls/stdole2.tlb/arm64ec-windows/stdole2.tlb > $B/programs.log 2>&1 || return 1
+  mkdir -p $B/dlls/stdole2.tlb/aarch64-windows; cp $B/dlls/stdole2.tlb/arm64ec-windows/stdole2.tlb $B/dlls/stdole2.tlb/aarch64-windows/  # where widl looks, for cscript
+  make -C $B -j$J $(for n in $names; do echo programs/$n/arm64ec-windows/$n.exe; done) > $B/programs.log 2>&1 || { grep -E 'error|\*\*\*' $B/programs.log | head -30; return 1; }
+  mkdir -p /ours/out/arm64ec-windows
+  for n in $names; do $S -o /ours/out/arm64ec-windows/$n.exe $B/programs/$n/arm64ec-windows/$n.exe || return 1; done
+  du -ch $(for n in $names; do echo /ours/out/arm64ec-windows/$n.exe; done) | tail -1
+  # The two drivers' libraries that ask the wine server themselves: Proton's own number the requests as Proton's server does, not as ours does
+  for n in ntoskrnl.exe nsiproxy.sys; do
+    make -C $B -j$J dlls/$n/arm64ec-windows/$n > $B/programs.log 2>&1 || { grep -E 'error|\*\*\*' $B/programs.log | head -30; return 1; }
+    $S -o /ours/out/arm64ec-windows/$n $B/dlls/$n/arm64ec-windows/$n || return 1
+  done
 }
 
 # Direct3D's Windows half, for one kind of program: direct3d <Wine's name> <the compiler's name> <Meson's name> <where to> <Wine's build>

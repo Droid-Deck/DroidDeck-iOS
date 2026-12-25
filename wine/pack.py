@@ -12,7 +12,8 @@ for root, names in (("/madeira", ("arm64ec-windows", "aarch64-windows")),
         top = os.path.join(root, name)
         found = [top] if os.path.isfile(top) else [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs]
         for f in found:
-            if name.endswith("-windows") and os.path.basename(f) not in wanted:
+            # the programs and driver libraries that inside.sh builds as ARM64EC go in by where they are: their names would take Madeira's 32-bit ones along
+            if name.endswith("-windows") and os.path.basename(f) not in wanted and not (f.startswith("/ours/out/arm64ec-windows/") and f.endswith((".exe", ".sys"))):
                 continue
             files[os.path.relpath(f, root)] = f
 to = "/to/dev.zip" if dev else "/to/windows.zip"
