@@ -41,7 +41,7 @@ on-screen one as a Steam Deck's controls and a real one as what it is, up to fou
 In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
 
 Steam Input works as on a Steam Deck too: every game has its layout, which you can change in Steam, and a game made for a mouse and keyboard gets them from
-the controller. Steam's pages and games also take touches, and Steam's own keyboard opens for typing. A keyboard
+the controller. Steam's pages and games also take touches, and Steam's own keyboard opens for typing, also over a game: hold STEAM and press X, as on a Steam Deck. A keyboard
 that is connected to the iPhone or iPad works too: games get its keys, and Steam's pages what they type on a US keyboard.
 
 The Performance tab of the "..." menu does what it does on SteamOS, for all games or for one: frame limit, scaling mode and filter, sharpness, and the

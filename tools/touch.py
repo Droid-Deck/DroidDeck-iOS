@@ -4,6 +4,7 @@ Places are points of the 430 x 932 screen held upright; names stand for the on-s
   a b x y l1 r1 l2 r2 steam quick menu view up down left right pad game    tap that control; a:2 holds it for 2 s
   tap:X,Y[,SECONDS]          tap another place
   drag:X,Y,X2,Y2[,SECONDS]
+  chord:NAME,NAME[,SECONDS]  two controls at once, as two fingers (chord:steam,x)
   wait:SECONDS
   type:TEXT                  types it on a keyboard that is plugged into the phone for the run (US layout)
   key:USAGE[,SECONDS]        one key by its USB number (40 is Enter, 41 Escape, 79 to 82 the arrows)
@@ -53,7 +54,7 @@ async def main():
 
         for step in sys.argv[1:]:
             name, _, rest = step.partition(":")
-            numbers = [float(n) for n in rest.split(",")] if rest and name not in ("shot", "type") else []
+            numbers = [float(n) for n in rest.split(",")] if rest and name not in ("shot", "type", "chord") else []
             if name in ("type", "key"):
                 await in_front()
                 if keys is None:
@@ -85,6 +86,12 @@ async def main():
                 if image.width > image.height or not (red < 130 < green < 200 and blue > 220):
                     sys.exit("the app's icon is not there; nothing was touched")
                 await hand.tap(numbers[0] / 430, numbers[1] / 932, 0.12)
+            elif name == "chord":
+                await in_front()
+                first, second, *seconds = rest.split(",")
+                (x, y), (x2, y2) = PLACES[first], PLACES[second]
+                await hand.drag(x / 430, y / 932, x / 430, y / 932, 5, float(seconds[0]) if seconds else 0.3, second=(x2 / 430, y2 / 932, x2 / 430, y2 / 932))
+                await asyncio.sleep(0.25)
             elif name == "drag":
                 await in_front()
                 x, y, x2, y2, *seconds = numbers
