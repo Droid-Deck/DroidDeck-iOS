@@ -1044,6 +1044,65 @@ swap("wine/dlls/ntdll/signal_arm64ec.c", [
         if (*area->SuspendDoorbell) NtContinue( &ctx, FALSE );
     }
 """),
+    # RtlCaptureContext as in current Wine and Proton: the caller's registers, and those of the caller's caller only for emulated code. With the latter always, a
+    # thread suspended during a system call went on after the call without its result: ReadFile failed although it had read, and memory was given out as an error.
+    ("/* capture context information; helper for RtlCaptureContext */\n", """static void __attribute__((used)) unwind_entry_thunk( CONTEXT *context )
+{
+    CONTEXT unwind_context = *context;
+
+    /* if the caller is emulated, we're in an entry thunk, so use the caller's context instead */
+    if (unwind_one_frame( &unwind_context ) && !RtlIsEcCode( unwind_context.Rip ))
+        memcpy( &context->Rax, &unwind_context.Rax, offsetof(CONTEXT,FltSave) - offsetof(CONTEXT,Rax) );
+}
+
+/* capture context information; helper for RtlCaptureContext */
+"""),
+    ("""UINT fpsr )
+{
+    CONTEXT unwind_context;
+
+    context->ContextFlags""", """UINT fpsr )
+{
+    context->ContextFlags"""),
+    ("""    /* unwind one level to get register values from caller function */
+    unwind_context = *context;
+    unwind_one_frame( &unwind_context );
+    memcpy( &context->Rax, &unwind_context.Rax, offsetof(CONTEXT,FltSave) - offsetof(CONTEXT,Rax) );
+""", """    unwind_entry_thunk( context );
+"""),
+    (r"""         "add x1, sp, #0x20\n\t"       /* context pointer */
+         "ldr x0, [sp, #0x10]\n\t"     /* rec */
+         "ldr x2, [x1, #0xf8]\n\t"     /* context->Rip */
+         "str x2, [x0, #0x10]\n\t"     /* rec->ExceptionAddress */
+         "ldr w2, [x1, #0x30]\n\t"     /* context->ContextFlags */
+         "orr w2, w2, #0x20000000\n\t" /* CONTEXT_UNWOUND_TO_CALL */
+         "str w2, [x1, #0x30]\n\t"
+""", r"""         "add x0, sp, #0x20\n\t"       /* context pointer */
+         "add x1, x0, #0x4d0\n\t"      /* orig stack pointer */
+         "str x1, [x0, #0x98]\n\t"     /* context->Rsp */
+         "ldr x1, [sp, #0x10]\n\t"     /* rec */
+         "str x1, [x0, #0x80]\n\t"     /* context->Rcx */
+         "ldr x1, [sp, #0x08]\n\t"     /* return address */
+         "str x1, [x0, #0xf8]\n\t"     /* context->Rip */
+         "ldr w1, [x0, #0x30]\n\t"     /* context->ContextFlags */
+         "orr w1, w1, #0x20000000\n\t" /* CONTEXT_UNWOUND_TO_CALL */
+         "str w1, [x0, #0x30]\n\t"
+         "bl \"#unwind_entry_thunk\"\n\t"
+         "ldr x0, [sp, #0x10]\n\t"     /* rec */
+         "add x1, sp, #0x20\n\t"       /* context pointer */
+         "ldr x2, [x1, #0xf8]\n\t"     /* ctx->Rip */
+         "str x2, [x0, #0x10]\n\t"     /* rec->ExceptionAddress */
+"""),
+    # The first functions are this library's own, whose code runs elsewhere than its unwind information says.
+    ("""        if ((context.ContextFlags & CONTEXT_UNWOUND_TO_CALL) && RtlIsEcCode( pc )) pc -= 4;
+        func = RtlLookupFunctionEntry( pc, &base, &table );
+        if (RtlVirtualUnwind2(""", """        if ((context.ContextFlags & CONTEXT_UNWOUND_TO_CALL) && RtlIsEcCode( pc )) pc -= 4;
+        {
+            extern void *xlate_ios_jit_rev( void *ptr );
+            pc = (ULONG_PTR)xlate_ios_jit_rev( (void *)pc );
+        }
+        func = RtlLookupFunctionEntry( pc, &base, &table );
+        if (RtlVirtualUnwind2("""),
 ])
 # A 32-bit game's Direct3D 9 buffers are copied for the graphics chip, a vertex buffer whole before every draw after a lock. Unity and others keep one
 # of some MB, and lock a bit of it for each draw. As with Madeira's index buffers, only what the draw reads is copied, told by its indices.
