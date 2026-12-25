@@ -33,12 +33,16 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
 If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
 Your Steam login name and number are taken out of it.
 
+Windows games that are not from Steam: "Add a game" on the same screen copies a game's folder from the Files app, which also shows connected drives. The game
+is in your Steam library at the next start, and "Remove" deletes it again.
+
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees the
 on-screen one as a Steam Deck's controls and a real one as what it is, up to four together. A real controller is player 1 before the on-screen one.
 In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
 
 Steam Input works as on a Steam Deck too: every game has its layout, which you can change in Steam, and a game made for a mouse and keyboard gets them from
-the controller. Steam's pages and games also take touches, and Steam's own keyboard opens for typing.
+the controller. Steam's pages and games also take touches, and Steam's own keyboard opens for typing, also over a game: hold STEAM and press X, as on a Steam Deck. A keyboard
+that is connected to the iPhone or iPad works too: games get its keys, and Steam's pages what they type on a US keyboard.
 
 The Performance tab of the "..." menu does what it does on SteamOS, for all games or for one: frame limit, scaling mode and filter, sharpness, and the
 performance overlay, which is [MangoHud](https://github.com/flightlessmango/MangoHud) itself. An iPhone tells no app its temperatures, clock speeds and watts, so
@@ -81,20 +85,21 @@ Wine, FEX and DXMT come from [Madeira](https://github.com/willfaust/Madeira), wh
 downloaded them, except those in `wine/ours.txt`, which are tied to the lower half and come from this build, and those in `wine/without.txt`, which need
 a Linux program that is not here. Its Windows folder begins as a copy of Proton's too, under the same path and user as on a Steam Deck, so Steam finds the
 saves for its cloud. Valve's fixes for single games, and what `PROTON_...` in a game's launch options changes, are read from Proton's own script.
-Direct3D goes through DXMT to Metal; OpenGL through [Mesa](https://mesa3d.org) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK).
+Direct3D 9 to 11 go through DXMT to Metal. Direct3D 12 is Proton's own vkd3d-proton on KosmicKrisp, [Mesa](https://mesa3d.org)'s Vulkan driver for
+Metal 4 (iOS 26, A14 or newer), which games that use Vulkan get too. OpenGL goes through Mesa and [MoltenVK](https://github.com/KhronosGroup/MoltenVK).
 
 ## Building
 
 `build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and elsewhere with LLVM and an iPhoneOS SDK in `src/sdks`. It needs Rust with
 the target `aarch64-apple-ios`. GitHub Actions builds it for every push; a tag such as `v0.1.0` makes a release.
 
-`wine/make.sh` builds Wine in Docker, and `wine/pack.py` packs our part of it for the app. The zip goes into a release named after it, where `build.sh`
-gets it from, and `app/windows-pack.json`, which says where it is, into a commit.
+`wine/make.sh` builds Wine in Docker and packs our part of it. The zip goes into a release named after it, where the app downloads it
+when it is set up, and `app/windows-pack.json`, which says where it is and what its hash is, into a commit.
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources
-bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa steam x64 wow fex link
-python wine/pack.py
+bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa vulkan steam x64 wow fex lua link
+bash wine/make.sh pack
 ```
 
 ## Working on it

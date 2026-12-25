@@ -1,6 +1,7 @@
 // Unlocking the app without StikDebug, on iOS 27 and later: Unlock.m, with the helper in unlock/.
 #import <UIKit/UIKit.h>
 #include "../unlock/unlock.h"
+bool in_livecontainer(void);
 bool unlock_possible(void);  // this iOS can do it, and the helper came along when the app was installed
 bool unlock_paired(void);
 void unlock_forget(void);

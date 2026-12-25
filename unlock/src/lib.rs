@@ -25,6 +25,8 @@ use tokio::{
 const NAME: &str = "DroidDeck";
 const PAGE: u64 = 0x4000;
 const BURST: usize = 256; // requests sent before their answers are read
+const FIRST: u16 = 49152;
+const PORTS: u16 = 48;
 
 type Socket = Box<dyn ReadWrite>;
 
@@ -65,6 +67,28 @@ async fn greet(address: SocketAddr, pairing: &mut RpPairingFile) -> Result<Remot
         at(if refused { Outcome::NotPaired } else { Outcome::Failed }, "pairing")(e)
     })?;
     Ok(client)
+}
+
+/// The pairing service takes the first free port from 49152 on when the iPhone starts, so it is sometimes a later one.
+/// Looked for only when the VPN app took the connection but nobody answered: without the VPN there is nothing to find.
+async fn find(address: SocketAddr, pairing: &[u8]) -> Result<SocketAddr, Problem> {
+    let file = || RpPairingFile::from_bytes(pairing).map_err(at(Outcome::NotPaired, "pairing file"));
+    let first = match greet(address, &mut file()?).await {
+        Err(Problem(Outcome::NotReached, why)) if why.contains("greeting") => Problem(Outcome::NotReached, why),
+        other => return other.map(|_| address),
+    };
+    let mut tries = tokio::task::JoinSet::new();
+    for port in (FIRST..FIRST + PORTS).filter(|&p| p != address.port()) {
+        let (at, mut file) = (SocketAddr::new(address.ip(), port), file()?);
+        tries.spawn(async move { greet(at, &mut file).await.map(|_| at) });
+    }
+    while let Some(done) = tries.join_next().await {
+        match done {
+            Ok(Err(Problem(Outcome::NotReached, _))) | Err(_) => (),
+            Ok(answer) => return answer,
+        }
+    }
+    Err(first)
 }
 
 async fn tunnel(address: SocketAddr, pairing: &mut RpPairingFile) -> Result<Tunnel, Problem> {
@@ -120,9 +144,14 @@ impl Debugger {
         self.send(&[body]).await?;
         self.read().await
     }
-    /// Writes to each page, after which iOS lets code run from it.
+    /// Writes to each page, after which iOS lets code run from it. One write to the last byte of a page and the first of the next takes half the time
+    /// of two. New memory only, so nothing is lost.
     async fn approve(&mut self, from: u64, size: u64) -> Result<bool, IdeviceError> {
-        let pages: Vec<String> = (from & !(PAGE - 1)..from + size).step_by(PAGE as usize).map(|p| format!("M{p:x},1:00")).collect();
+        let end = from + size;
+        let pages: Vec<String> = (from & !(PAGE - 1)..end)
+            .step_by(2 * PAGE as usize)
+            .map(|p| if p + PAGE < end { format!("M{:x},2:0000", p + PAGE - 1) } else { format!("M{p:x},1:00") })
+            .collect();
         let mut good = true;
         for part in pages.chunks(BURST) {
             self.send(part).await?;
@@ -196,9 +225,26 @@ async fn serve(d: &mut Debugger, pid: i32, say: &(dyn Fn(&str) + Sync)) -> Resul
 
 /// images: a folder with Apple's developer image, which holds the debug service. The iPhone keeps it until it restarts.
 pub async fn unlock(address: SocketAddr, pairing: &[u8], images: &Path, pid: i32, say: &(dyn Fn(&str) + Sync)) -> Result<(), Problem> {
-    let mut pairing = RpPairingFile::from_bytes(pairing).map_err(at(Outcome::NotPaired, "pairing file"))?;
-    let mut t = tunnel(address, &mut pairing).await?;
-    say("connected");
+    let bytes = pairing;
+    let mut pairing = RpPairingFile::from_bytes(bytes).map_err(at(Outcome::NotPaired, "pairing file"))?;
+    let mut tries = 0;
+    let (address, mut t) = loop {
+        let went = match find(address, bytes).await {
+            Ok(at) => tunnel(at, &mut pairing).await.map(|t| (at, t)),
+            Err(e) => Err(e),
+        };
+        match went {
+            Ok(done) => break done,
+            // Right after the VPN or the network has changed, the first connections often lead nowhere.
+            Err(Problem(Outcome::NotReached | Outcome::Failed, why)) if tries < 2 => {
+                tries += 1;
+                say(&format!("{why}, trying again"));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    say(&format!("connected at port {}", address.port()));
     let service = DebugProxyClient::<Socket>::rsd_service_name().to_string();
     if !t.services.services.contains_key(&service) {
         let assets = Cryptex1Assets::load(images).await.map_err(at(Outcome::NeedsImage, "developer image"))?;
@@ -246,8 +292,7 @@ pub unsafe extern "C" fn unlock_run(
 pub unsafe extern "C" fn unlock_check(address: *const c_char, port: u16, pairing: *const u8, size: usize) -> c_int {
     let (address, pairing) = unsafe { (text(address), std::slice::from_raw_parts(pairing, size)) };
     let Ok(ip) = address.parse::<IpAddr>() else { return Outcome::NotReached as c_int };
-    let Ok(mut file) = RpPairingFile::from_bytes(pairing) else { return Outcome::NotPaired as c_int };
-    match wait(|| async move { greet(SocketAddr::new(ip, port), &mut file).await.map(|_| ()) }) {
+    match wait(|| async move { find(SocketAddr::new(ip, port), pairing).await.map(|_| ()) }) {
         Ok(()) => Outcome::Done as c_int,
         Err(Problem(outcome, _)) => outcome as c_int,
     }

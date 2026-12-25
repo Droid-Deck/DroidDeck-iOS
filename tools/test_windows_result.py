@@ -28,7 +28,7 @@ void probe_log(const char *fmt, ...) {
         finished++;
     } else unexpected++;
 }
-static char *const *with_settings(NSString *s,char *const e[],NSMutableString *a){return e;}
+static char *const *with_settings(NSString *s,char *const e[],NSMutableString *a,NSString *beside){return e;}
 static bool game_start(NSString *p,NSString *exe,NSString *a,NSString *dir,char *const e[],void *client,void (*over)(int)){
     calls++;
     done=accept?over:NULL;

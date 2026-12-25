@@ -4,7 +4,7 @@
 #   dev.sh [secs]        build, copy, start, wait secs (default 8)
 #   dev.sh run [secs]    start again without building
 #   dev.sh wait          unlock the app when it is opened on the iPhone
-#   dev.sh windows       copy Wine (wine/make.sh) and its files to the iPhone
+#   dev.sh windows [zip] copy Wine (wine/make.sh) and its files to the iPhone
 #   dev.sh login         once: sign in with an Apple ID for signing; the password is typed there and kept in the system's credential store
 #   dev.sh install [ipa] sign the app (built now, or the IPA given) and install it on the iPhone over USB
 #   dev.sh clean        remove both from the iPhone, so that the app uses what it came with
@@ -35,8 +35,8 @@ case $1 in
   run) start "$2" ;;
   wait) $PY tools/jit_host.py "$B" wait ;;
   windows)
-    $PY wine/pack.py --folder "${MADEIRA_SRC:-D:/dd-ios-wine/Madeira}/app/Madeira" && (cd wine/out/pack && find . -type f | cut -c3-) > logs/files.txt
-    $PY tools/push_tree.py "$B" wine/out/pack logs/files.txt Documents/windows only ;;
+    [ -n "$2" ] || bash wine/make.sh pack dev || exit 1
+    $PY tools/push_tree.py "$B" "${2:-wine/out/dev.zip}" - Documents/windows only ;;
   clean) for f in dev/app.dylib dev/libMacShim.dylib dev/angle.metal windows/version; do $PY tools/rm.py Documents/$f 2>/dev/null; done ;;
   *)
     bash build.sh code || { echo "build failed"; exit 1; }

@@ -4,11 +4,13 @@
 #import "Unlock.h"
 
 typedef void (^Tell)(double part);
-extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_install(void);
+extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_download(Tell);
 extern void valve_forget(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
 extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_debugger(void);
 extern const char *shell_last_note(void);
+extern NSArray<NSString *> *own_games(void);  // OwnGames.m
+extern void own_game_add(UIViewController *on, void (^said)(NSString *what, bool busy)), own_game_remove(NSString *name);
 extern NSString *shell_device(void);
 
 #define SAVED NSUserDefaults.standardUserDefaults
@@ -132,18 +134,22 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 @property(nonatomic) UIView *splash;
 @property(nonatomic) UILabel *doing, *amount;  // what is being done while Steam starts, and how far the download is
 @property(nonatomic) UIProgressView *bar;
-@property(nonatomic) NSString *problem, *drawn;
+@property(nonatomic) NSString *problem, *drawn, *copied;
 @property(nonatomic) NSTimer *watch;
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
-@property(nonatomic) bool busy, started, starting, asking, broken, looking;
+@property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
 @end
 @implementation Setup
-// Upright, as the apps it leads to are, and lying down like Steam while Steam starts
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return self.starting ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait; }
+// On a phone upright, as the apps it leads to are, and on an iPad however it is held. Lying down like Steam while Steam starts.
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    if (self.starting) return UIInterfaceOrientationMaskLandscape;
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? UIInterfaceOrientationMaskAll : UIInterfaceOrientationMaskPortrait;
+}
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.starting; }
 
-- (bool)stikdebug { return can_open(@"stikdebug://"); }
+// LiveContainer may not ask about StikDebug, so there it is taken to be installed, and opening it tells
+- (bool)stikdebug { return in_livecontainer() || can_open(@"stikdebug://"); }
 // Whether the app unlocks itself: what the player chose, or else what is set up already
 - (bool)own {
     NSNumber *chosen = [SAVED objectForKey:@"unlockItself"];
@@ -287,7 +293,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     Page page = [self page];
     bool vpnApp = can_open(@"clashmi://"), profile = [SAVED boolForKey:@"vpnProfile"];
     // Drawn anew only when something is different, so that an open menu stays
-    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.problem];
+    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %d %@ %@ %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.copying, self.problem, self.copied, own_games()];
     if ([now isEqual:self.drawn]) return;
     self.drawn = now;
     for (UIStackView *s in @[self.content, self.bottom]) for (UIView *v in s.arrangedSubviews) [v removeFromSuperview];
@@ -308,7 +314,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
            why:update ? @"This version of DroidDeck brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
     if (self.busy) {
         self.bar = [UIProgressView new]; self.bar.progressTintColor = BLUE; self.bar.trackTintColor = [UIColor colorWithWhite:1 alpha:.12];
-        self.amount = text(update ? @"Unpacking" : @"Starting the download", 14, UIFontWeightRegular, SOFT);
+        self.amount = text(@"Starting the download", 14, UIFontWeightRegular, SOFT);
         self.amount.textAlignment = NSTextAlignmentCenter;
         [self add:self.bar space:12];
         [self add:self.amount space:12];
@@ -373,6 +379,22 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"DroidDeck", true), way(@"StikDebug", false)]))];
     }
     [self add:card(start) space:12];
+
+    [self add:[self title:@"Windows games that are not from Steam"] space:8];
+    NSMutableArray *games = [NSMutableArray new];
+    for (NSString *name in own_games()) {
+        UIButton *off = [self link:@"Remove" does:^{}];
+        UIButtonConfiguration *look = off.configuration; look.contentInsets = NSDirectionalEdgeInsetsZero; off.configuration = look;
+        UIAction *sure = [UIAction actionWithTitle:@"Delete the game and its files" image:nil identifier:nil handler:^(UIAction *a) { own_game_remove(name); [self refresh]; }];
+        sure.attributes = UIMenuElementAttributesDestructive;
+        off.menu = [UIMenu menuWithChildren:@[sure]]; off.showsMenuAsPrimaryAction = YES;
+        [games addObject:row(nil, name, nil, off)];
+    }
+    UIButton *more = [self link:@"Choose" does:^{ own_game_add(self, ^(NSString *what, bool busy) { self.copied = what; self.copying = busy; [self refresh]; }); }];
+    UIButtonConfiguration *look = more.configuration; look.contentInsets = NSDirectionalEdgeInsetsZero; more.configuration = look;
+    more.enabled = !self.copying;
+    [games addObject:row(nil, @"Add a game", self.copied ?: @"Its folder, from the Files app", more)];
+    [self add:card(games) space:12];
 
     [self add:[self title:@"On-screen controls"] space:8];
     [self add:card(@[row(nil, @"Size", nil, pick(@"controlsSize", @[@"Small", @"Medium", @"Large"], @[@.85, @1, @1.15])),
@@ -449,15 +471,17 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self refresh];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        bool windows = windows_here() || windows_install();
-        bool steam = valve_here() || (windows && valve_download(^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
+        const double wine = windows_here() ? 0 : valve_here() ? 1 : .14;  // its part of all that is to come
+        Tell tell = ^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
             [self.bar setProgress:part animated:YES];
             self.amount.text = part < .999 ? [NSString stringWithFormat:@"Downloading, %.0f%%", part * 100] : @"Unpacking";
-        }); }));
+        }); };
+        bool windows = windows_here() || windows_download(^(double part) { tell(part * wine); });
+        bool steam = valve_here() || (windows && valve_download(^(double part) { tell(wine + part * (1 - wine)); }));
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = false;
             UIApplication.sharedApplication.idleTimerDisabled = NO;
-            self.problem = !windows ? @"Wine could not be unpacked. There may be too little space on this iPhone."
+            self.problem = !windows ? @"Wine could not be downloaded. Check the internet connection and the free space, and try again."
                 : !steam ? @"Steam could not be downloaded. Check the internet connection and try again; what is there already is kept." : nil;
             [self refresh];
         });
@@ -520,6 +544,8 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     }
     UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
     a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    a.popoverPresentationController.permittedArrowDirections = 0;
     [self presentViewController:a animated:YES completion:nil];
 }
 @end

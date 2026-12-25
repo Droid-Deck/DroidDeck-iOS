@@ -21,7 +21,6 @@ jobs:
       - name: Build
         env:
           BUILD_NUMBER: ${{ github.run_number }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           case $GITHUB_REF in refs/tags/v*) export VERSION=${GITHUB_REF_NAME#v} ;; esac
           bash build.sh

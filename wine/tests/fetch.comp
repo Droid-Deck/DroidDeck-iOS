@@ -1,0 +1,8 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D tex;
+layout(set = 0, binding = 1) buffer Out { vec4 got[]; };
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = textureSize(tex, 0);
+    if (at.x < size.x && at.y < size.y) got[at.y * size.x + at.x] = texelFetch(tex, at, 0);
+}

@@ -190,7 +190,6 @@ static void game_window_compose(int now) {
     state = now;
     window.hidden = now == 3;
     if (now < 2) [window makeKeyAndVisible]; else [before makeKeyAndVisible];
-    winios_compositor_set_hidden(now == 3);
     tell_controls();
 }
 
@@ -199,6 +198,7 @@ __attribute__((visibility("default"))) void gamescope_set(int fps, int filter, i
     gamescope_wants = (GamescopeWants){fps, filter, scaler, sharpness};
     [window.rootViewController.view setNeedsLayout];
 }
+UIWindow *game_window(void) { return window; }  // for Windows' own dialogs, see changes.py
 void game_window_show(void) {
     if (!window) {
         for (UIScene *s in UIApplication.sharedApplication.connectedScenes)

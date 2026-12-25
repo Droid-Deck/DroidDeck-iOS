@@ -1,0 +1,426 @@
+kk: fixes from Mesa after 26.3
+
+Each as on Mesa's main branch (the second line of some titles is left out):
+  8372b9c3  kk: Don't add MTLTextureUsageShaderWrite for Vulkan
+  3c96cae2  kk: Extend E5B9G9R9 compression workaround to other GPUs
+  bb172922  kk: Report VK_ERROR_OUT_OF_DEVICE_MEMORY when Metal fails
+  181fc89c  kk: only create input attachment view if usage states it
+  1d396c40  kk: Fix input attachment descriptor assert
+  bd583379  kk,wsi/metal: Fix stencil and swapchain image usage
+  32f57beb  kk: Fix texel compatible views of compressed 3D images
+  d9acd7d9  kk: Fix input attachment view creation to handle base
+  88c65221  kk: Declare variables without initial value 0 in SSA
+  0db4e290  kk: Avoid kernel panic due to out of device memory in Metal
+
+diff -ruN a/docs/drivers/kosmickrisp.rst b/docs/drivers/kosmickrisp.rst
+--- a/docs/drivers/kosmickrisp.rst	2026-12-21 22:04:18.000000000 +0000
++++ b/docs/drivers/kosmickrisp.rst	2026-12-25 15:51:18.874890029 +0000
+@@ -82,7 +82,7 @@
+ - ``MESA_KK_EXPERIMENTAL``: Enables advertising experimental features which may not provide full correctness or may negatively impact performance when enabled. Provide ``all`` to advertise all listed features.
+   - ``custom_border`` to advertise ``VK_EXT_custom_border_color`` and ``VK_EXT_border_color_swizzle``.
+   - ``image_view_min_lod`` to advertise ``VK_EXT_image_view_min_lod``.
+-  - ``m5_optimize_e5r9g9b9`` to use allowGPUOptimizedContents on M5 with this format, which causes some CTS tests for vkCmdCopyImage() to fail
++  - ``optimize_e5r9g9b9`` to use allowGPUOptimizedContents with this format, which causes some CTS tests for vkCmdCopyImage() to fail
+ 
+ Metal workarounds
+ *****************
+diff -ruN a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
+--- a/src/kosmickrisp/compiler/msl_private.h	2026-12-21 22:04:18.000000000 +0000
++++ b/src/kosmickrisp/compiler/msl_private.h	2026-12-25 15:51:18.914849788 +0000
+@@ -81,7 +81,6 @@
+                                    uint32_t location);
+ 
+ bool msl_src_is_float(struct nir_to_msl_ctx *ctx, nir_src *src);
+-bool msl_def_is_sampler(struct nir_to_msl_ctx *ctx, nir_def *def);
+ bool msl_def_is_texture(struct nir_to_msl_ctx *ctx, nir_def *def);
+ 
+ void msl_nir_lower_subgroups(nir_shader *nir);
+diff -ruN a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
+--- a/src/kosmickrisp/compiler/msl_type_inference.c	2026-12-21 22:04:18.000000000 +0000
++++ b/src/kosmickrisp/compiler/msl_type_inference.c	2026-12-25 15:51:18.914849788 +0000
+@@ -889,12 +889,6 @@
+ }
+ 
+ bool
+-msl_def_is_sampler(struct nir_to_msl_ctx *ctx, nir_def *def)
+-{
+-   return get_type(ctx->types, def) == TYPE_SAMPLER;
+-}
+-
+-bool
+ msl_def_is_texture(struct nir_to_msl_ctx *ctx, nir_def *def)
+ {
+    return get_type(ctx->types, def) == TYPE_TEXTURE;
+diff -ruN a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+--- a/src/kosmickrisp/compiler/nir_to_msl.c	2026-12-25 15:50:36.438253254 +0000
++++ b/src/kosmickrisp/compiler/nir_to_msl.c	2026-12-25 15:51:18.918845764 +0000
+@@ -2522,10 +2522,7 @@
+             const char *type = msl_type_for_def(ctx->types, def);
+             if (!type)
+                continue;
+-            if (msl_def_is_sampler(ctx, def)) {
+-               P_IND(ctx, "%s t%u;\n", type, def->index);
+-            } else
+-               P_IND(ctx, "%s t%u = %s(0);\n", type, def->index, type);
++            P_IND(ctx, "%s t%u;\n", type, def->index);
+          }
+       }
+    }
+diff -ruN a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+--- a/src/kosmickrisp/vulkan/kk_bo.c	2026-12-21 22:04:18.000000000 +0000
++++ b/src/kosmickrisp/vulkan/kk_bo.c	2026-12-25 15:51:18.922841740 +0000
+@@ -23,6 +23,7 @@
+             uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out)
+ {
+    VkResult result = VK_SUCCESS;
++   struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
+    // TODO_KOSMICKRISP: Probably requires handling the buffer maximum 256MB
+    uint64_t minimum_alignment = 0u;
+@@ -32,13 +33,26 @@
+ 
+ #if DETECT_ARCH_X86_64
+    /* KK_WORKAROUND_8 */
+-   struct kk_physical_device *pdev = kk_device_physical(dev);
+    if (!(pdev->settings.disabled_workarounds & BITFIELD64_BIT(8))) {
+       minimum_alignment = MAX2(minimum_alignment, 16384);
+    }
+ #endif
+ 
+    size_B = align64(size_B, minimum_alignment);
++
++   /* KK_WORKAROUND_20 */
++   if (!(pdev->settings.disabled_workarounds & BITFIELD64_BIT(20))) {
++      uint64_t budget =
++         mtl_device_recommended_max_working_set_size(dev->mtl_handle);
++      uint64_t used = mtl_device_current_allocated_size(dev->mtl_handle);
++      /* Only allow 95% */
++      uint64_t limit = (budget / 100) * 95;
++      if (size_B > limit - used)
++         return vk_errorf(
++            log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY,
++            "Allocation could potentially trigger a known kernel panic");
++   }
++
+    mtl_heap *handle =
+       mtl_new_heap(dev->mtl_handle, size_B, KK_MTL_RESOURCE_OPTIONS);
+    if (handle == NULL) {
+diff -ruN a/src/kosmickrisp/vulkan/kk_debug.c b/src/kosmickrisp/vulkan/kk_debug.c
+--- a/src/kosmickrisp/vulkan/kk_debug.c	2026-12-21 22:04:18.000000000 +0000
++++ b/src/kosmickrisp/vulkan/kk_debug.c	2026-12-25 15:51:18.874890029 +0000
+@@ -22,7 +22,7 @@
+    {"all", UINT64_MAX},
+    {"custom_border", KK_EXPERIMENTAL_CUSTOM_BORDER},
+    {"image_view_min_lod", KK_EXPERIMENTAL_IMAGE_VIEW_MIN_LOD},
+-   {"m5_optimize_e5b9g9r9", KK_EXPERIMENTAL_M5_OPTIMIZE_E5B9G9R9},
++   {"optimize_e5b9g9r9", KK_EXPERIMENTAL_OPTIMIZE_E5B9G9R9},
+    {NULL, 0},
+ };
+ 
+diff -ruN a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
+--- a/src/kosmickrisp/vulkan/kk_debug.h	2026-12-21 22:04:18.000000000 +0000
++++ b/src/kosmickrisp/vulkan/kk_debug.h	2026-12-25 15:51:18.874890029 +0000
+@@ -23,9 +23,9 @@
+    KK_EXPERIMENTAL_CUSTOM_BORDER = 1ull << 0,
+    /* Advertise image view min LOD feature */
+    KK_EXPERIMENTAL_IMAGE_VIEW_MIN_LOD = 1ull << 1,
+-   /* Using allowGPUOptimizedContents on M5 for this format causes
++   /* Using allowGPUOptimizedContents for this format causes
+     * vkCmdCopyImage() tests in CTS to fail, but it is otherwise usable */
+-   KK_EXPERIMENTAL_M5_OPTIMIZE_E5B9G9R9 = 1ull << 2,
++   KK_EXPERIMENTAL_OPTIMIZE_E5B9G9R9 = 1ull << 2,
+ };
+ 
+ extern enum kk_experimental kk_mesa_experimental_flags;
+diff -ruN a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+--- a/src/kosmickrisp/vulkan/kk_descriptor_set.c	2026-12-25 15:50:36.418237891 +0000
++++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c	2026-12-25 15:51:18.894869909 +0000
+@@ -68,7 +68,7 @@
+       plane_count = view->plane_count;
+       for (uint8_t plane = 0; plane < plane_count; plane++) {
+          if (is_input_attachment) {
+-            assert(view->planes[plane].sampled_gpu_resource_id);
++            assert(view->planes[plane].input_gpu_resource_id);
+             desc[plane].image_gpu_resource_id =
+                view->planes[plane].input_gpu_resource_id;
+             desc[plane].flat_gpu_resource_id =
+diff -ruN a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+--- a/src/kosmickrisp/vulkan/kk_image.c	2026-12-25 15:50:36.434250180 +0000
++++ b/src/kosmickrisp/vulkan/kk_image.c	2026-12-25 15:51:18.882881981 +0000
+@@ -858,6 +858,9 @@
+    plane->mem = mem;
+    plane->mem_offset_B = *offset_B;
+    plane->mtl_handle = kk_image_plane_create_texture(plane, &plane->layout, 0u);
++   if (plane->mtl_handle == NULL)
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
+    if (image->vk.base.object_name)
+       mtl_resource_set_label(plane->mtl_handle, image->vk.base.object_name);
+ 
+@@ -875,6 +878,8 @@
+       array_layout.depth_px = 1u;
+       plane->mtl_handle_array = mtl_new_texture_with_descriptor(
+          mem->bo->mtl_handle, &array_layout, *offset_B);
++      if (plane->mtl_handle_array == NULL)
++         return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+       if (image->vk.base.object_name)
+          mtl_resource_set_label(plane->mtl_handle_array,
+                                 image->vk.base.object_name);
+@@ -958,7 +963,7 @@
+       const VkBindMemoryStatusKHR *status =
+          vk_find_struct_const(pBindInfos[i].pNext, BIND_MEMORY_STATUS_KHR);
+       if (status != NULL && status->pResult != NULL)
+-         *status->pResult = VK_SUCCESS;
++         *status->pResult = result;
+ 
+       if (first_error_or_success == VK_SUCCESS)
+          first_error_or_success = result;
+diff -ruN a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
+--- a/src/kosmickrisp/vulkan/kk_image_layout.c	2026-12-21 22:04:18.000000000 +0000
++++ b/src/kosmickrisp/vulkan/kk_image_layout.c	2026-12-25 15:51:18.906857836 +0000
+@@ -17,7 +17,8 @@
+ #include "util/format/u_format.h"
+ 
+ static enum mtl_texture_type
+-vk_image_to_mtl_texture_type(const struct vk_image *image)
++vk_image_to_mtl_texture_type(const struct vk_image *image,
++                             VkImageUsageFlags usage)
+ {
+    uint32_t array_layers = image->array_layers;
+    uint32_t samples = image->samples;
+@@ -25,8 +26,7 @@
+    case VK_IMAGE_TYPE_1D:
+    case VK_IMAGE_TYPE_2D:
+       /* We require input attachments to be arrays */
+-      if (array_layers > 1 ||
+-          (image->usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
++      if (array_layers > 1 || (usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
+          return samples > 1u ? MTL_TEXTURE_TYPE_2D_ARRAY_MULTISAMPLE
+                              : MTL_TEXTURE_TYPE_2D_ARRAY;
+       return samples > 1u ? MTL_TEXTURE_TYPE_2D_MULTISAMPLE
+@@ -46,9 +46,7 @@
+ {
+    enum mtl_texture_usage usage = 0u;
+ 
+-   const VkImageUsageFlags shader_write =
+-      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+-   if (usage_flags & shader_write)
++   if (usage_flags & VK_IMAGE_USAGE_STORAGE_BIT)
+       usage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
+ 
+    const VkImageUsageFlags shader_read =
+@@ -94,8 +92,7 @@
+        !util_format_is_compressed(format))
+       return false;
+ 
+-   if (!KK_EXPERIMENTAL(M5_OPTIMIZE_E5B9G9R9) &&
+-       pdev->info.gpu_apple_family >= 10 &&
++   if (!KK_EXPERIMENTAL(OPTIMIZE_E5B9G9R9) &&
+        format == PIPE_FORMAT_R9G9B9E5_FLOAT &&
+        (usage &
+         (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)))
+@@ -145,19 +142,23 @@
+    if (!kk_image_layout_layer_stride_defined(layout))
+       return;
+ 
+-   if (layout->layers != 1) {
+-      uint32_t old_layers = layout->layers;
++   uint32_t layer_count = layout->layers;
++   if (layout->type == MTL_TEXTURE_TYPE_3D) {
++      /* 3D texture are laid out as 2D array textures */
++      layer_count = layout->depth_px;
++      layout->layer_stride_B = layout->size_B / layer_count;
++   } else if (layout->layers != 1) {
+       layout->layers = 1;
+       mtl_heap_texture_size_and_align_with_descriptor(
+          dev->mtl_handle, layout, &layout->layer_stride_B, NULL);
+-      layout->layers = old_layers;
++      layout->layers = layer_count;
+    } else {
+       /* For one layer, stride is same as image size */
+       layout->layer_stride_B = layout->size_B;
+    }
+ 
+    /* Layer stride times number of layers should equal total size. */
+-   assert(layout->layer_stride_B * layout->layers == layout->size_B);
++   assert(layout->layer_stride_B * layer_count == layout->size_B);
+ }
+ 
+ static void
+@@ -179,6 +180,12 @@
+    calc_layout.layers = 1;
+    calc_layout.levels = 1;
+ 
++   /* 3D texture are laid out as 2D array textures */
++   if (calc_layout.type == MTL_TEXTURE_TYPE_3D) {
++      calc_layout.type = MTL_TEXTURE_TYPE_2D;
++      calc_layout.depth_px = 1u;
++   }
++
+    /* Default sparse tile size follows regular tile size */
+    uint32_t tile_size_B = mtl_sparse_tile_size_in_bytes(dev->mtl_handle);
+    struct mtl_size tile_size_el =
+@@ -223,7 +230,6 @@
+    for (uint8_t level = 0; level < layout->levels; ++level) {
+       calc_layout.width_px = u_minify(layout->width_px, level);
+       calc_layout.height_px = u_minify(layout->height_px, level);
+-      calc_layout.depth_px = u_minify(layout->depth_px, level);
+ 
+       uint64_t level_size;
+       mtl_heap_texture_size_and_align_with_descriptor(
+@@ -258,7 +264,8 @@
+ {
+    const struct kk_physical_device *pdev = kk_device_physical(dev);
+    const struct kk_va_format *supported_format = kk_get_va_format(format);
+-   layout->type = vk_image_to_mtl_texture_type(image);
++   VkImageUsageFlags usage = vk_image_usage(image, image->aspects);
++   layout->type = vk_image_to_mtl_texture_type(image, usage);
+    layout->width_px = image->extent.width / width_scale;
+    layout->height_px = image->extent.height / height_scale;
+    layout->depth_px = image->extent.depth;
+@@ -266,9 +273,9 @@
+    layout->levels = image->mip_levels;
+    layout->linear = image->tiling != VK_IMAGE_TILING_OPTIMAL;
+    layout->optimized_layout = kk_image_layout_can_optimize(
+-      pdev, image->usage, image->tiling, image->create_flags, format);
++      pdev, usage, image->tiling, image->create_flags, format);
+    layout->usage = vk_image_usage_flags_to_mtl_texture_usage(
+-      image->usage, image->create_flags, supported_format->atomic);
++      usage, image->create_flags, supported_format->atomic);
+    layout->create_flags = image->create_flags;
+    layout->format.pipe = format;
+    layout->format.mtl = supported_format->mtl_pixel_format;
+diff -ruN a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
+--- a/src/kosmickrisp/vulkan/kk_image_view.c	2026-12-25 15:50:36.418237891 +0000
++++ b/src/kosmickrisp/vulkan/kk_image_view.c	2026-12-25 15:51:18.910853811 +0000
+@@ -145,9 +145,6 @@
+       }
+ 
+       mtl_texture *mtl_handle = image->planes[image_plane].mtl_handle;
+-      if (image->vk.image_type == VK_IMAGE_TYPE_3D &&
+-          view->vk.view_type != VK_IMAGE_VIEW_TYPE_3D)
+-         mtl_handle = image->planes[image_plane].mtl_handle_array;
+ 
+       /* Block texel view requires subresource aliasing. We do it here to avoid
+        * having to create a texture for every possible subresource up-front */
+@@ -167,6 +164,12 @@
+          subres_layout.format.pipe = view_layout.format.pipe;
+          subres_layout.format.mtl = view_layout.format.mtl;
+ 
++         if (image->vk.image_type == VK_IMAGE_TYPE_3D &&
++             view->vk.view_type != VK_IMAGE_VIEW_TYPE_3D) {
++            subres_layout.type = MTL_TEXTURE_TYPE_2D_ARRAY;
++            subres_layout.depth_px = 1u;
++         }
++
+          mtl_handle = kk_image_plane_create_texture(plane, &subres_layout,
+                                                     subres_offset_B);
+          view->planes[view_plane].mtl_handle_subres = mtl_handle;
+@@ -176,10 +179,12 @@
+          view_layout.num_levels = subres_layout.levels;
+          view_layout.base_array_layer = 0u;
+          view_layout.array_len = subres_layout.layers;
++      } else if (image->vk.image_type == VK_IMAGE_TYPE_3D &&
++                 view->vk.view_type != VK_IMAGE_VIEW_TYPE_3D) {
++         mtl_handle = image->planes[image_plane].mtl_handle_array;
+       }
+ 
+-      if (view->vk.usage &
+-          (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) {
++      if (view->vk.usage & VK_IMAGE_USAGE_SAMPLED_BIT) {
+          view->planes[view_plane].mtl_handle_sampled =
+             mtl_new_texture_view_with(mtl_handle, &view_layout);
+          view->planes[view_plane].sampled_gpu_resource_id =
+@@ -224,38 +229,50 @@
+          }
+       }
+ 
+-      if (view->vk.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++      if (view->vk.usage & (VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
++                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+          bool requires_type_change =
+             view_layout.view_type != VK_IMAGE_VIEW_TYPE_3D &&
+             view_layout.view_type != VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+          bool requires_format_change = view->vk.format != image->vk.format;
+-         VkImageViewType original_type = view_layout.view_type;
+ 
+          /* Required so sampling from input attachments actually return (d, 0,
+           * 0, 1) for d/s attachments and render targets cannot have swizzle
+           * according to Metal...
+           */
+-         if (requires_type_change || requires_format_change) {
+-            view_layout.view_type = requires_type_change
+-                                       ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+-                                       : original_type;
+-            view->planes[view_plane].mtl_handle_input =
+-               mtl_new_texture_view_with(mtl_handle, &view_layout);
+-         } else
+-            view->planes[view_plane].mtl_handle_input = mtl_retain(mtl_handle);
+-         view->planes[view_plane].input_gpu_resource_id =
+-            mtl_texture_get_gpu_resource_id(
+-               view->planes[view_plane].mtl_handle_input);
++         if (view->vk.usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) {
++            VkImageViewType original_type = view_layout.view_type;
++            bool requires_subresource =
++               view_layout.base_array_layer != 0 || view_layout.base_level != 0;
++            if (requires_type_change || requires_format_change ||
++                requires_subresource) {
++               view_layout.view_type = requires_type_change
++                                          ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
++                                          : original_type;
++               view->planes[view_plane].mtl_handle_input =
++                  mtl_new_texture_view_with(mtl_handle, &view_layout);
++            } else
++               view->planes[view_plane].mtl_handle_input =
++                  mtl_retain(mtl_handle);
++            view->planes[view_plane].input_gpu_resource_id =
++               mtl_texture_get_gpu_resource_id(
++                  view->planes[view_plane].mtl_handle_input);
++            view_layout.view_type = original_type;
++         }
+ 
+          /* Handle mutable formats */
+-         view->planes[view_plane].render_is_view = requires_format_change;
+-         if (requires_format_change) {
+-            view_layout.view_type = original_type;
+-            view->planes[view_plane].mtl_handle_render =
+-               mtl_new_texture_view_with_no_swizzle(mtl_handle, &view_layout);
+-         } else /* Subresource indices will be set in attachment descriptor */
+-            view->planes[view_plane].mtl_handle_render = mtl_retain(mtl_handle);
++         if (view->vk.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++                               VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
++            view->planes[view_plane].render_is_view = requires_format_change;
++            if (requires_format_change) {
++               view->planes[view_plane].mtl_handle_render =
++                  mtl_new_texture_view_with_no_swizzle(mtl_handle,
++                                                       &view_layout);
++            } else /* Subresource indices will be set in attachment descriptor */
++               view->planes[view_plane].mtl_handle_render =
++                  mtl_retain(mtl_handle);
++         }
+       }
+    }
+ 
+diff -ruN a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c	2026-12-25 15:50:36.450262471 +0000
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c	2026-12-25 15:51:18.922841740 +0000
+@@ -1121,6 +1121,7 @@
+       settings->disabled_workarounds |= BITFIELD64_BIT(11);
+       settings->disabled_workarounds |= BITFIELD64_BIT(12);
+       settings->disabled_workarounds |= BITFIELD64_BIT(18);
++      settings->disabled_workarounds |= BITFIELD64_BIT(20);
+    }
+    /* M5 only workarounds */
+    if (pdev->info.gpu_apple_family >= 10) {
+diff -ruN a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+--- a/src/vulkan/wsi/wsi_common_metal.c	2026-12-21 22:04:18.000000000 +0000
++++ b/src/vulkan/wsi/wsi_common_metal.c	2026-12-25 15:51:18.898865884 +0000
+@@ -1135,6 +1135,7 @@
+ 
+    if (chain->blit.type != WSI_SWAPCHAIN_NO_BLIT) {
+       info->create.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++      info->usage2.usage |= VK_IMAGE_USAGE_2_TRANSFER_SRC_BIT_KHR;
+       info->wsi.blit_src = true;
+       info->finish_create = wsi_metal_allocate_command_buffer;
+       info->select_image_memory_type = wsi_select_device_memory_type;

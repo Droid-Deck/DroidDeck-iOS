@@ -2,11 +2,13 @@
 // Documents/windows holds libwindows.dylib and the folders it needs (dev.sh windows).
 #import <sys/stat.h>
 #import <UIKit/UIKit.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach/mach.h>
 #include <os/proc.h>
+#include <sys/clonefile.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -29,6 +31,11 @@ static bool load(void) {
     return lib;
 }
 __attribute__((visibility("default"))) void *windows_function(const char *name) { return lib ? dlsym(lib, name) : NULL; }
+// Proton's Direct3D 12 needs a Vulkan driver that is only there from iOS 26 on (wine/Vulkan.m).
+static bool has_direct3d12(void) {
+    bool (*has)(void) = load() ? dlsym(lib, "windows_direct3d12") : NULL;
+    return has && has();
+}
 // Windows itself: Valve's files from the Proton that Steam downloaded (its script is given), and over them the few that have to be ours (wine/ours.txt).
 // All of them are links in one folder, which looks to Wine as if it had been installed there.
 static NSString *put_together(NSString *proton) {
@@ -41,12 +48,16 @@ static NSString *put_together(NSString *proton) {
     NSString *list = [NSString stringWithContentsOfFile:[own stringByAppendingPathComponent:@"without.txt"] encoding:NSUTF8StringEncoding error:nil];
     NSSet *without = [NSSet setWithArray:[list componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] ?: @[]];
     [fm createSymbolicLinkAtPath:[to stringByAppendingPathComponent:@"nls"] withDestinationPath:[files stringByAppendingPathComponent:@"share/wine/nls"] error:nil];
+    // Wine's HTML engine, which installers and launchers use. Without it Wine tries to download it, and the program waits for that.
+    [fm createSymbolicLinkAtPath:[to stringByAppendingPathComponent:@"gecko"] withDestinationPath:[files stringByAppendingPathComponent:@"share/wine/gecko"] error:nil];
     int valve = 0, ours = 0;
     for (NSString *n in [fm contentsOfDirectoryAtPath:own error:nil]) {
         NSString *from = [own stringByAppendingPathComponent:n], *here = [to stringByAppendingPathComponent:n];
         if (![n hasSuffix:@"-windows"]) { [fm createSymbolicLinkAtPath:here withDestinationPath:from error:nil]; continue; }
         [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
         NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
+        NSString *direct3d12 = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/vkd3d-proton/i386-windows" : @"lib/wine/vkd3d-proton/aarch64-windows"];
+        for (NSString *f in has_direct3d12() ? [fm contentsOfDirectoryAtPath:direct3d12 error:nil] : nil) valve += !symlink([direct3d12 stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         for (NSString *f in mine) ours += !symlink([from stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         // Each file of Valve's holds the code for ARM programs and that for x64 ones. Those for 32-bit programs are apart.
         NSString *valves = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/i386-windows" : @"lib/wine/aarch64-windows"];
@@ -73,6 +84,15 @@ static void link_proton(NSString *proton, NSString *prefix) {
         link_files([files stringByAppendingPathComponent:from], [to stringByAppendingPathComponent:@"Fonts"], @[@"ttf", @"ttc", @"otf", @"fon"]);
     link_files([files stringByAppendingPathComponent:@"lib/wine/icu/aarch64-windows"], [to stringByAppendingPathComponent:@"system32"], @[@"dll"]);
     link_files([files stringByAppendingPathComponent:@"lib/wine/icu/i386-windows"], [to stringByAppendingPathComponent:@"syswow64"], @[@"dll"]);
+    // Proton's Mono, for .NET programs, where Madeira looks for one
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *monos = [files stringByAppendingPathComponent:@"share/wine/mono"], *here = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"WineMono"];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:monos error:nil]) {
+        if (![n hasPrefix:@"wine-mono-"]) continue;
+        [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm removeItemAtPath:[here stringByAppendingPathComponent:@"wine-mono"] error:nil];
+        [fm createSymbolicLinkAtPath:[here stringByAppendingPathComponent:@"wine-mono"] withDestinationPath:[monos stringByAppendingPathComponent:n] error:nil];
+    }
 }
 // A game's Windows folder begins as a copy of the one that comes with Proton. Steam may have put saves from its cloud there before, which stay.
 static void fill(NSString *from, NSString *to) {
@@ -84,7 +104,7 @@ static void fill(NSString *from, NSString *to) {
         else if (![fm attributesOfItemAtPath:at error:nil] && [fm copyItemAtPath:source toPath:at error:nil]) chmod(at.fileSystemRepresentation, 0644);
     }
 }
-static void make_prefix(NSString *proton, NSString *prefix) {
+static void make_prefix(NSString *proton, NSString *prefix, NSString *library) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *share = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files/share"], *made = [prefix stringByAppendingPathComponent:@"version"];
     for (NSString *n in @[@"default_pfx_arm64", @"default_pfx"]) {
@@ -93,6 +113,16 @@ static void make_prefix(NSString *proton, NSString *prefix) {
         fill(from, prefix);
         [@"1" writeToFile:made atomically:YES encoding:NSUTF8StringEncoding error:nil];
         probe_log("windows: new folder from Proton's %s", n.UTF8String);
+    }
+    // The drives that Proton makes: everything, and the game's Steam library. Without them, a program that is started by its path here, like an installer,
+    // gets a name for itself that few understand; the second keeps it short.
+    NSString *drives = [prefix stringByAppendingPathComponent:@"dosdevices"];
+    [fm createDirectoryAtPath:drives withIntermediateDirectories:YES attributes:nil error:nil];
+    symlink("/", [drives stringByAppendingPathComponent:@"z:"].fileSystemRepresentation);
+    if (library) {
+        const char *s = [drives stringByAppendingPathComponent:@"s:"].fileSystemRepresentation;
+        unlink(s);
+        symlink(library.fileSystemRepresentation, s);
     }
     // Steam knows the folders for saves by the names of Windows XP. What it left under those goes to the real ones, except where a game has its own already.
     NSString *user = [prefix stringByAppendingPathComponent:@"drive_c/users/steamuser"];
@@ -118,9 +148,21 @@ bool game_start(NSString *prefix, NSString *program, NSString *arguments, NSStri
 extern NSDictionary *proton_settings(NSString *script, char *const given[], NSMutableArray *arguments);  // Proton.m
 static const char *value(char *const env[], const char *name);
 extern bool gamescope_size(const char *app, int *w, int *h);  // Gamescope.m
-static char *const *with_settings(NSString *script, char *const env[], NSMutableString *arguments) {
+static char *const *with_settings(NSString *script, char *const env[], NSMutableString *arguments, NSString *beside) {
     NSMutableArray *more = [NSMutableArray new];
     NSMutableDictionary *settings = [proton_settings(script, env, more) mutableCopy];
+    if (has_direct3d12()) {
+        NSString *others = settings[@"WINEDLLOVERRIDES"] ?: @(value(env, "WINEDLLOVERRIDES") ?: "");
+        settings[@"WINEDLLOVERRIDES"] = [others stringByAppendingString:@";d3d12,d3d12core=n"];
+        if (!settings[@"VKD3D_FEATURE_LEVEL"] && !value(env, "VKD3D_FEATURE_LEVEL")) settings[@"VKD3D_FEATURE_LEVEL"] = @"12_0";  // all but tiled resources, which are asked for apart
+    }
+    // A game that ships dgVoodoo for DirectDraw (Syberia) crashes in it on our Direct3D 11, and Wine's own DirectDraw runs it. A choice in the launch options stays.
+    NSString *overrides = settings[@"WINEDLLOVERRIDES"] ?: @(value(env, "WINEDLLOVERRIDES") ?: "");
+    if (![overrides containsString:@"ddraw"] && [NSFileManager.defaultManager fileExistsAtPath:[beside stringByAppendingPathComponent:@"dgVoodoo.conf"]])
+        settings[@"WINEDLLOVERRIDES"] = [overrides stringByAppendingString:@";ddraw,d3dimm=b"];
+    // Bully's streaming thread must not be done with a read at once, or the game can wait for it for ever on its loading screen.
+    const char *app = value(env, "SteamAppId");
+    if (app && !strcmp(app, "12200") && !value(env, "WINE_SIMULATE_ASYNC_READ")) settings[@"WINE_SIMULATE_ASYNC_READ"] = @"1";
     int w, h;
     if (gamescope_size(value(env, "SteamAppId"), &w, &h)) { settings[@"MADEIRA_SCREEN_W"] = @(w).stringValue; settings[@"MADEIRA_SCREEN_H"] = @(h).stringValue; }
     for (NSString *m in more) [arguments appendFormat:@" %@", m];
@@ -191,8 +233,8 @@ bool game_test(void) {
     for (NSUInteger i = 3; i < line.count; i++) if ([line[i] containsString:@"="]) given[n++] = strdup(line[i].UTF8String);
     given[n] = NULL;
     NSMutableString *arguments = [line[1] mutableCopy];
-    if (proton) make_prefix(proton, prefix);
-    if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1);
+    if (proton) { make_prefix(proton, prefix, nil); link_proton(proton, prefix); }
+    if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "2", 1);
     // As when Steam runs: with a debugger every exception and signal stops the whole app.
     bool prepared = prepare_windows();
     finish_test_setup(documents);
@@ -200,7 +242,7 @@ bool game_test(void) {
         for (int i = 0; i < n; ++i) free(given[i]);
         return true;
     }
-    if (!game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments) : given, NULL, test_ended))
+    if (!game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments, nil) : given, NULL, test_ended))
         probe_log("windows: test launch request rejected");
     return true;
 }
@@ -212,8 +254,8 @@ static const char *value(char *const env[], const char *name) {
     return NULL;
 }
 static NSString *windows_path(NSString *path, NSString *library) {
-    if (![path hasPrefix:library]) return nil;
-    return [@"C:\\Program Files (x86)\\Steam" stringByAppendingString:[[path substringFromIndex:library.length] stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
+    bool in = [path hasPrefix:[library stringByAppendingString:@"/"]];  // a game that is not Steam's can be anywhere: Proton's drive for everything
+    return [in ? @"C:\\Program Files (x86)\\Steam" : @"Z:" stringByAppendingString:[in ? [path substringFromIndex:library.length] : path stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
 }
 // A game's own Steam library (ValveLoad.m). On a Mac it is in the game's process and reaches Steam through shared memory; so it does here.
 extern void *valve_load(const char *name);
@@ -256,6 +298,15 @@ static void set_numbers(uint32_t app, uint32_t process) {
 }
 // What a game needs is loaded when Steam starts, while a debugger is there to approve code (App.m).
 void game_prepare(void) {
+    // Steam has the install scripts of Windows games run by a program of its own from this folder, and writes what it is to do beside it.
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *legacy = valve_for_windows(), *to = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Steam/legacycompat"];
+    [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *f in [fm contentsOfDirectoryAtPath:legacy error:nil]) {
+        const char *at = [to stringByAppendingPathComponent:f].fileSystemRepresentation;
+        unlink(at);
+        clonefile([legacy stringByAppendingPathComponent:f].fileSystemRepresentation, at, CLONE_NOFOLLOW);
+    }
     prepare_windows();
     load_steam();
 }
@@ -265,6 +316,18 @@ extern void leaks_game(bool starts);
 // Steam keeps for a user points to what it keeps for the connection, and the next game would be given what is left.
 static void (*game_over)(int code);
 static void ended_early(int code);
+static volatile bool asked_to_stop;
+static bool evaluator;  // this is Steam's program for install scripts, not a game
+// Steam runs it before each start of a game. For a script that has run in the game's Windows folder, Windows does not have to start: its hash is kept there.
+static NSString *script_mark, *script_hash;
+static bool ran_before(NSString *script, NSString *prefix) {
+    NSData *d = [NSData dataWithContentsOfFile:script];
+    uint8_t h[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(d.bytes, (CC_LONG)d.length, h);
+    script_hash = d.length ? [[NSData dataWithBytes:h length:sizeof h] base64EncodedStringWithOptions:0] : nil;
+    script_mark = [prefix stringByAppendingPathComponent:@"install-script"];
+    return script_hash && [script_hash isEqual:[NSString stringWithContentsOfFile:script_mark encoding:NSUTF8StringEncoding error:nil]];
+}
 static volatile bool steam_is_stuck;
 static NSString *login_name;
 static void close_connections(void) {
@@ -281,6 +344,7 @@ static void close_connections(void) {
 }
 static void ended(int code) {
     leaks_game(false);
+    if (evaluator && !code && !asked_to_stop) [script_hash writeToFile:script_mark atomically:YES encoding:NSUTF8StringEncoding error:nil];
     // A game that crashed inside Steam's library may have left it locked. Steam has to hear of the end all the same.
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     steam_is_stuck = true;
@@ -291,7 +355,7 @@ static void ended(int code) {
     });
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC))) probe_log("game: Steam's library does not let go of the game");
     // Steam gives the next game all of the app's settings
-    for (NSString *n in @[@"MADEIRA_STEAM_APPID", @"MADEIRA_STEAM_APPPATH", @"MADEIRA_WOW_HOLD_WINDOWS"]) unsetenv(n.UTF8String);
+    for (NSString *n in @[@"MADEIRA_STEAM_APPID", @"MADEIRA_STEAM_APPPATH", @"MADEIRA_NO_STEAM_IDENTITY", @"MADEIRA_WOW_HOLD_WINDOWS"]) unsetenv(n.UTF8String);
     if (game_over) game_over(code);
     ended_early(code);
 }
@@ -323,17 +387,37 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     if (n < 3) return false;
     NSString *program = @(argv[2]);
     NSRange at = [program rangeOfString:@"/steamapps/"];
+    evaluator = [program hasSuffix:@"/legacycompat/iscriptevaluator.exe"];
+    if (evaluator) at = [program rangeOfString:@"/legacycompat/"];
     const char *id = value(env, "SteamAppId") ?: value(env, "STEAM_COMPAT_APP_ID"), *data = value(env, "STEAM_COMPAT_DATA_PATH");
-    if (at.location == NSNotFound || !id) { probe_log("game: no library or number for %s", argv[2]); return false; }
-    NSString *library = [program substringToIndex:at.location];
+    // EA's games are started by a link, which Proton's steam.exe hands to the EA app: there is no file, and the game's folder is what Steam says it is.
+    bool link = [program rangeOfString:@"://"].location != NSNotFound;
+    // One that was added to Steam by hand has its Windows folder in Steam's own library and no number. The app's folder may have moved since.
+    bool own = !link && at.location == NSNotFound && data;
+    NSRange in = own || (link && data) ? [@(data) rangeOfString:@"/steamapps/compatdata/"] : at;
+    if (in.location == NSNotFound || !(id || own)) { probe_log("game: no library or number for %s", argv[2]); return false; }
+    NSString *library = [own || (link && data) ? @(data) : program substringToIndex:in.location];
+    if (own) {
+        NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+        NSRange d = [program rangeOfString:@"/Documents/"];
+        if (d.location != NSNotFound && ![NSFileManager.defaultManager fileExistsAtPath:program]) program = [documents stringByAppendingPathComponent:[program substringFromIndex:NSMaxRange(d)]];
+        id = "0"; folder = NULL;
+        probe_log("game: %s is not from Steam", program.lastPathComponent.UTF8String);
+    }
     NSString *prefix = [data ? @(data) : [NSString stringWithFormat:@"%@/steamapps/compatdata/%s", library, id] stringByAppendingPathComponent:@"pfx"];
     NSString *steam = [prefix stringByAppendingPathComponent:@"drive_c/Program Files (x86)/Steam"], *apps = [steam stringByAppendingPathComponent:@"steamapps"];
-    make_prefix(@(argv[0]), prefix);
+    make_prefix(@(argv[0]), prefix, library);
+    if (evaluator && ran_before([NSString stringWithFormat:@"%@/legacycompat/evaluatorscript_%s.vdf", library, id], prefix)) {
+        probe_log("game: its install script has run already");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ over(0); });
+        return true;
+    }
     NSFileManager *fm = NSFileManager.defaultManager;
     if ([fm destinationOfSymbolicLinkAtPath:apps error:nil]) [fm removeItemAtPath:apps error:nil];
     [fm createDirectoryAtPath:apps withIntermediateDirectories:YES attributes:nil error:nil];  // steam.exe writes a library list of its own there
     NSMutableDictionary *links = [@{[apps stringByAppendingPathComponent:@"common"]: [library stringByAppendingPathComponent:@"steamapps/common"],
-                            [apps stringByAppendingPathComponent:@"workshop"]: [library stringByAppendingPathComponent:@"steamapps/workshop"]} mutableCopy];
+                            [apps stringByAppendingPathComponent:@"workshop"]: [library stringByAppendingPathComponent:@"steamapps/workshop"],
+                            [steam stringByAppendingPathComponent:@"legacycompat"]: [library stringByAppendingPathComponent:@"legacycompat"]} mutableCopy];
     // Valve's Windows files for this, from the Linux client. Games check that they are genuine; Wine loads lsteamclient in the place of steamclient (Windows.m).
     NSString *legacy = valve_for_windows();
     for (NSString *f in [fm contentsOfDirectoryAtPath:legacy error:nil]) links[[steam stringByAppendingPathComponent:f]] = [legacy stringByAppendingPathComponent:f];
@@ -342,11 +426,13 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
         [fm createSymbolicLinkAtPath:link withDestinationPath:links[link] error:nil];
     }
     // As Proton does: Valve's steam.exe prepares what a game expects of a running Steam, starts the game and ends with it.
-    NSMutableString *arguments = [NSMutableString stringWithFormat:@"\"%@\"", windows_path(program, library)];
+    NSMutableString *arguments = [NSMutableString stringWithFormat:@"\"%@\"", link ? program : windows_path(program, library)];
     for (int i = 3; i < n; i++) [arguments appendFormat:strpbrk(argv[i], " \t") || !*argv[i] ? @" \"%s\"" : @" %s", argv[i]];
-    env = with_settings(@(argv[0]), env, arguments);
-    NSArray *parts = [[program substringFromIndex:at.location + 11] pathComponents];  // common/<game>/...
-    NSString *game = parts.count > 2 ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
+    const char *installed = value(env, "STEAM_COMPAT_INSTALL_PATH");
+    NSString *beside = link ? (installed ? @(installed) : library) : program.stringByDeletingLastPathComponent;
+    env = with_settings(@(argv[0]), env, arguments, beside);
+    NSArray *parts = own || link ? nil : [[program substringFromIndex:NSMaxRange(at)] pathComponents];  // common/<game>/...
+    NSString *game = parts.count > 2 && !evaluator ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : beside;
     game_over = over;
     const char *name = value(env, "SteamUser") ?: value(env, "SteamAppUser");
     login_name = name ? @(name) : nil;
@@ -354,14 +440,18 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     if (!(windows = put_together(@(argv[0])))) return false;
     link_proton(@(argv[0]), prefix);
     pid_t (*number)(void) = dlsym(RTLD_DEFAULT, "running_game");
-    set_numbers((uint32_t)strtoul(id, NULL, 10), number ? number() : getpid());
+    set_numbers(evaluator ? 0 : (uint32_t)strtoul(id, NULL, 10), number ? number() : getpid());
     void (*order)(void) = dlsym(RTLD_DEFAULT, "steam_input_order");
     if (order) dispatch_async(dispatch_get_main_queue(), ^{ order(); });
-    setenv("MADEIRA_STEAM_APPID", id, 1);
+    // Madeira gives the program this number, or that of a game of its own if there is none and it is not told that this is no game
+    if (evaluator || own) setenv("MADEIRA_NO_STEAM_IDENTITY", "1", 1); else setenv("MADEIRA_STEAM_APPID", id, 1);
     // A 32-bit program needs 4 GB of addresses in one place, which has to be taken before anything else of the game is there
-    if (is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
+    // for each that runs: often a launcher and the game. The program for install scripts has a service that starts an installer, which may start
+    // Windows Installer, that a helper, and that a program of the installer's.
+    // The EA app is several programs and services before the game, like an install script.
+    if (evaluator || link || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator || link ? "5" : "2", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
-    return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, folder && *folder ? windows_path(@(folder), library) ?: @"" : @"", env, steamclient, ended);
+    return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, evaluator ? @"C:\\Program Files (x86)\\Steam" : windows_path(folder && *folder ? @(folder) : beside, library), env, steamclient, ended);
 }
 // Steam itself says nothing when a game does not start or ends at once.
 static UIWindow *telling;
@@ -427,11 +517,10 @@ static bool has_room(void) {
     return false;
 }
 void game_stop(void);
-static volatile bool asked_to_stop;
 static uint64_t pictures_before;
 extern uint64_t game_pictures(void);
 static void ended_early(int code) {
-    if (asked_to_stop || game_pictures() != pictures_before) return;
+    if (evaluator || asked_to_stop || game_pictures() != pictures_before) return;
     probe_log("game: ended with %d before it drew anything", code);
     tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitHub.", @"Share the log", ^{ share_logs(); });
 }
@@ -444,6 +533,7 @@ uint64_t game_pictures(void) {
 }
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
+        dispatch_async(dispatch_get_main_queue(), ^{ told(); });  // about the game before
         if (!has_room()) return false;
         asked_to_stop = false;
         pictures_before = game_pictures();

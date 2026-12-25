@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 extern void (*note)(const char *fmt, ...);  // Windows.m
+extern void session_stop_loop(pthread_t thread);  // Session.m
 enum { ROOM = 512, PATIENCE = 100 };
 static struct { volatile unsigned id; mach_port_t port; pthread_t thread; int tries; } killed[ROOM];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -23,29 +24,31 @@ int may_end_here(unsigned id, int inside) {
     for (int i = 0; i < ROOM && !found; i++) found = id && killed[i].id == id;
     return found && (!inside || pthread_getspecific(waiting));
 }
-// Where a thread is that does not end, as places in this library (stacks.py knows their names)
+// Where a thread is, as places in this library (stacks.py knows their names)
 extern const char __dso_handle;
-static void where(unsigned id, mach_port_t port) {
+void thread_where(const char *what, unsigned id, mach_port_t port) {
     arm_thread_state64_t t;
     mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
     char text[400];
     int at = 0;
     kern_return_t bad = thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&t, &n);
-    if (bad) { note("windows: thread %04x is still there (%d)", id, bad); return; }
+    if (bad) { note("windows: thread %04x %s (%d)", id, what, bad); return; }
     uint64_t frame = t.__fp, pair[2] = {0, t.__lr};
     vm_size_t size;
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 16; i++) {
         at += snprintf(text + at, sizeof text - at, " %llx", (pair[1] & 0xFFFFFFFFFF) - (uint64_t)&__dso_handle);
         if (vm_read_overwrite(mach_task_self(), frame, 16, (vm_address_t)pair, &size) || pair[0] <= frame) break;
         frame = pair[0];
     }
-    note("windows: thread %04x is still there:%s", id, text);
+    note("windows: thread %04x %s:%s", id, what, text);
 }
+// One that the system stopped for a mistake (changes.py)
+void thread_trapped(mach_port_t port) { thread_where("was stopped by the system", port, port); }
 // Before the app's own signal handlers are put back: a later SIGQUIT would end the app.
 void stop_ending_threads(void) {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < ROOM; i++) {
-        if (killed[i].id && pthread_from_mach_thread_np(killed[i].port) == killed[i].thread) where(killed[i].id, killed[i].port);
+        if (killed[i].id && pthread_from_mach_thread_np(killed[i].port) == killed[i].thread) thread_where("is still there", killed[i].id, killed[i].port);
         killed[i].id = 0;
     }
     pthread_mutex_unlock(&lock);
@@ -72,6 +75,7 @@ static void *repeat(void *unused) {
                 continue;
             }
             if (killed[i].tries > 10) go_on(killed[i].port);
+            session_stop_loop(killed[i].thread);
             if (pthread_kill(killed[i].thread, SIGQUIT)) { killed[i].id = 0; continue; }  // ended, but nothing has joined it
             n++;
         }

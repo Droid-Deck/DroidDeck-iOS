@@ -19,7 +19,7 @@ case $name in
       args=(); for a in "$@"; do [ "$a" = -isysroot ] || [ "$a" = /this-computer ] || args+=("$a"); done
       exec /usr/bin/$name-19 "${args[@]}"
     fi
-    exec /usr/bin/$name-19 --target=arm64-apple-ios17.0 -isysroot "$IPHONE_SDK" -fuse-ld=lld -Qunused-arguments "$@" ;;
+    exec /usr/bin/$name-19 --target=arm64-apple-ios${IPHONE_MIN:-17.0} -isysroot "$IPHONE_SDK" -fuse-ld=lld -Qunused-arguments "$@" ;;
   ar|ranlib|nm|strip|objcopy|lipo|otool) exec /usr/bin/llvm-$name-19 "$@" ;;
   libtool) exec /usr/bin/llvm-libtool-darwin-19 "$@" ;;
   # Apple's shader compiler is not here: shaders.py has what it makes of DXMT's one file

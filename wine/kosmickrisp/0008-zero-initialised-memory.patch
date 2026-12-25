@@ -1,0 +1,24 @@
+kk: memory is zero when it is new (VK_EXT_zero_initialize_device_memory)
+
+vkd3d-proton clears every heap itself for a driver that does not say so, which makes all of it resident: Unreal Engine's pools are mostly
+room not yet used, hundreds of MB of it. Metal hands out zeroed memory (1.3 GB of heaps read on an A16: no word set).
+
+diff -ru a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c	2026-12-25 15:09:38.224148305 +0000
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c	2026-12-25 15:09:38.228149820 +0000
+@@ -190,6 +190,7 @@
+       .EXT_load_store_op_none = true,
+       .EXT_map_memory_placed = true,
+       .EXT_memory_budget = true,
++      .EXT_zero_initialize_device_memory = true,
+       .EXT_multi_draw = true,
+       .EXT_mutable_descriptor_type = true,
+       .EXT_nested_command_buffer = true,
+@@ -236,6 +237,7 @@
+       .fragmentStoresAndAtomics = true,
+       .fullDrawIndexUint32 = true,
+       .geometryShader = true,
++      .zeroInitializeDeviceMemory = true,
+       .imageCubeArray = true,
+       .independentBlend = true,
+       .inheritedQueries = true,

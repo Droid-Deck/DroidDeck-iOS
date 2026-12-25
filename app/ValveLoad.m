@@ -20,13 +20,13 @@ enum { FLAT = 0xFE };
 static const char *const spare[] = {"bz2.1.0", "sqlite3", "xml2.2", "resolv.9", "xslt.1", "compression", "charset.1", "edit.3", "archive.2", "network",
                                     "iconv.2", "exslt.0", "form.5.4", "panel.5.4", "ncurses.5.4", "lzma.5", "tidy.A", "ffi", "mecab", "icucore.A", "objc.A", "z.1"};
 // Denied to iOS apps, or answered by this app: the import is renamed to start with Z, which libMacShim supplies.
-static const char owned[] = " semget semctl semop sem_open sem_close sem_unlink sem_post sem_wait sem_trywait shm_open shm_unlink fork system popen pclose"
-    " execv execvp posix_spawn posix_spawn_file_actions_addchdir_np kevent kill waitpid waitid sysctl dlopen dladdr _NSGetExecutablePath mmap munmap dlsym exit _exit CreateSimpleProcess bind connect IONotificationPortGetRunLoopSource"
+static const char owned[] = " semget semctl semop sem_open sem_close sem_unlink sem_post sem_wait sem_trywait shm_open shm_unlink fork dup2 system popen pclose"
+    " execv execvp posix_spawn posix_spawn_file_actions_addchdir_np kevent kill waitpid waitid usleep nanosleep sysctl dlopen dladdr _NSGetExecutablePath mmap munmap dlsym exit _exit CreateSimpleProcess bind connect IONotificationPortGetRunLoopSource"
     " bootstrap_check_in bootstrap_look_up malloc_zone_register malloc_zone_unregister malloc_get_all_zones AudioObjectHasProperty AudioObjectGetPropertyData AudioObjectGetPropertyDataSize"
     " AudioObjectSetPropertyData AudioObjectIsPropertySettable AudioObjectAddPropertyListener AudioObjectRemovePropertyListener"
     " AudioObjectAddPropertyListenerBlock AudioObjectRemovePropertyListenerBlock AudioDeviceCreateIOProcID AudioDeviceDestroyIOProcID AudioDeviceStart"
     " AudioDeviceStop AudioDeviceDuck AudioHardwareAddPropertyListener AudioHardwareRemovePropertyListener AudioHardwareCreateAggregateDevice"
-    " AudioHardwareDestroyAggregateDevice AudioComponentFindNext AudioUnitSetProperty AudioUnitGetProperty AudioUnitInitialize AudioOutputUnitStart AudioOutputUnitStop Plat_IsSteamOS ";
+    " AudioHardwareDestroyAggregateDevice AudioComponentFindNext AudioUnitSetProperty AudioUnitGetProperty AudioUnitInitialize AudioOutputUnitStart AudioOutputUnitStop Plat_IsSteamOS GetPlatformName _Z9V_stristrPKcS0_ ";
 static const char owned_by_game[] = " getpid getenv ";  // a game's own instance also has its own process number and environment
 static bool for_game;
 static const char owned_by_browser[] = " free realloc malloc_size ";

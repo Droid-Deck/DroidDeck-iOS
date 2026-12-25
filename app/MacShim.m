@@ -121,7 +121,7 @@ EX @interface NSApplication : MSAbsorb
 }
 @end
 // The one other program that Steam asks about is the game: to quit it (MacIpc.m), and whether it is in front, for its controller layout.
-extern pid_t running_game(void) __attribute__((weak_import));
+extern pid_t running_game(void) __attribute__((weak_import)), game_launch(NSArray<NSString *> *words, NSDictionary<NSString *, NSString *> *env);  // MacIpc.m
 extern void game_stop(void) __attribute__((weak_import));
 extern bool controls_to_game(void) __attribute__((weak_import));  // Controls.m
 EX @interface NSRunningApplication : MSAbsorb
@@ -143,6 +143,12 @@ EX @interface NSWorkspace : MSAbsorb
 + (NSWorkspace *)sharedWorkspace { static NSWorkspace *w; static dispatch_once_t o; dispatch_once(&o, ^{ w = [NSWorkspace new]; }); return w; }
 - (NSNotificationCenter *)notificationCenter { return NSNotificationCenter.defaultCenter; }
 - (NSArray *)runningApplications { return @[]; }
+// Steam has the system open a command that does not begin with a file: a game whose launch options are "NAME=value %command%", as SteamOS's shell takes them.
+- (NSRunningApplication *)openURL:(NSURL *)url options:(NSUInteger)options configuration:(NSDictionary *)how error:(NSError **)error {
+    NSArray<NSString *> *words = [@[url.relativePath ?: @""] arrayByAddingObjectsFromArray:how[NSWorkspaceLaunchConfigurationArguments] ?: @[]];
+    pid_t pid = game_launch(words, how[NSWorkspaceLaunchConfigurationEnvironment]);
+    return pid ? [NSRunningApplication of:pid] : nil;
+}
 @end
 // Main thread, whenever that may have changed. Without it Steam finds out seconds later, and the game has the controller while a menu is open.
 extern NSString *const NSWorkspaceDidActivateApplicationNotification;
@@ -161,8 +167,13 @@ EX @interface IOBluetoothDevice : MSAbsorb
 
 // iOS has some Mac classes with fewer methods. A call that would end the app is logged and answered with nil instead.
 static NSMethodSignature *(*sig_of[2])(id, SEL, SEL);
+static void any_call(id self, SEL c, NSInvocation *i);
 static NSMethodSignature *any_sig(id self, SEL c, SEL s) {
-    return sig_of[object_isClass(self)](self, c, s) ?: [NSMethodSignature signatureWithObjCTypes:"@@:"];
+    NSMethodSignature *known = sig_of[object_isClass(self)](self, c, s);
+    // Not for an object that forwards messages itself: it is told what is true, or what it sends on is wrong. UIKit's keyboard forwarders asked here for
+    // what a message takes, and passed on none of it, which ended the app when a keyboard was unplugged.
+    if (known || class_getMethodImplementation(object_getClass(self), @selector(forwardInvocation:)) != (IMP)any_call) return known;
+    return [NSMethodSignature signatureWithObjCTypes:"@@:"];
 }
 static void any_call(id self, SEL c, NSInvocation *i) {
     shim_hit(sel_getName(i.selector));

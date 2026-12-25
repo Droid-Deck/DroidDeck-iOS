@@ -82,9 +82,20 @@ void *mmap(void *at, size_t size, int protection, int flags, int fd, off_t offse
     return got;
 }
 // Addresses of the browser's that it does not use (app/MacIpc.m). They are never free, only empty.
-static uint64_t lent, lent_end;
+static uint64_t lent, lent_end, windows, windows_end;
+// And the place of programs that cannot be moved (app/shell.m). To Wine it is free where Wine has nothing, to everybody else never.
+static uint64_t fixed, fixed_end;
+static bool session_is_lent(uint64_t at) { return (at >= lent && at < lent_end) || (at >= windows && at < windows_end) || (at >= fixed && at < fixed_end); }
+static int flags_there(uint64_t at, uint64_t size, int flags) {
+    if (flags & VM_FLAGS_ANYWHERE || at < fixed || at + size > fixed_end) return flags;
+    bool taken = false;
+    os_unfair_lock_lock(&places_lock);
+    for (int i = 0; i < places && !taken; i++) taken = place[i].from < at + size && place[i].to > at;
+    os_unfair_lock_unlock(&places_lock);
+    return taken ? flags : flags | VM_FLAGS_OVERWRITE;
+}
 static int give_back(uint64_t at, uint64_t size) {
-    if (at < lent || at + size > lent_end) return REAL(munmap)((void *)at, size);
+    if (!session_is_lent(at) || !session_is_lent(at + size - 1)) return REAL(munmap)((void *)at, size);
     return REAL(mmap)((void *)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED ? -1 : 0;
 }
 void *session_lent(size_t *size) {
@@ -93,10 +104,19 @@ void *session_lent(size_t *size) {
     if (lent) note("windows: %llu MB more at 0x%llx", (lent_end - lent) >> 20, lent);
     return (void *)lent;
 }
+void *session_lent_window(void) {
+    void *(*lend)(void) = dlsym(RTLD_DEFAULT, "lend_window");
+    uint64_t at = lend ? (uint64_t)lend() : 0;
+    if (!at) return NULL;
+    note("windows: room for one more 32-bit program at 0x%llx", at);
+    if (!windows_end) windows_end = at + (4ull << 30);
+    windows = at;  // each is right below the one before
+    return (void *)at;
+}
 static void return_lent(void) {
     void (*back)(void) = dlsym(RTLD_DEFAULT, "game_gave_back");
-    if (lent && back) back();
-    lent = lent_end = 0;
+    if ((lent || windows) && back) back();
+    lent = lent_end = windows = windows_end = 0;
 }
 int munmap(void *at, size_t size) {
     mark((uint64_t)at, size, false);  // first: once it is free, another thread may get it
@@ -111,7 +131,7 @@ kern_return_t vm_map(vm_map_t task, vm_address_t *at, vm_size_t size, vm_address
 }
 kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit);
 kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit) {
-    AND_MARK(REAL(mach_vm_map)(task, at, size, mask, flags, object, offset, copy, now, most, inherit), at, size);
+    AND_MARK(REAL(mach_vm_map)(task, at, size, mask, flags_there(*at, size, flags), object, offset, copy, now, most, inherit), at, size);
 }
 kern_return_t vm_remap(vm_map_t task, vm_address_t *at, vm_size_t size, vm_address_t mask, int flags, vm_map_t from, vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
     AND_MARK(REAL(vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
@@ -120,9 +140,9 @@ kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t
 kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
     AND_MARK(REAL(mach_vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
 }
-kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return at >= lent && at < lent_end ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
+kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return session_is_lent(at) ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
 kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
-kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return at >= lent && at < lent_end ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
+kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return session_is_lent(at) ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
 // A place that was given back where it does not show here belongs to somebody else by now: the system's malloc says so in the kind of the memory.
 static bool somebody_elses(int kind) { return (kind >= 2 && kind <= 12) || kind == VM_MEMORY_STACK; }
 static void check_places(void) {
@@ -139,11 +159,25 @@ static void check_places(void) {
     }
     note("windows: %d places with %d parts, %d not the program's", places, parts, foreign);
 }
+static void let_go(uint64_t from, uint64_t to) {
+    extern bool keep_addresses(uint64_t at, size_t size);  // Windows.m
+    uint64_t first = MAX(from, 0x7100000000), last = MIN(to, 0x7400000000);
+    if (first < last && keep_addresses(first, last - first)) {
+        if (from < first) give_back(from, first - from);
+        if (last < to) give_back(last, to - last);
+    } else give_back(from, to - from);
+}
 static uint64_t free_places(void) {
     uint64_t all = 0;
     check_places();
-    for (int i = 0; i < places; i++) { all += place[i].to - place[i].from; give_back(place[i].from, place[i].to - place[i].from); }
+    os_unfair_lock_lock(&places_lock);  // letting go changes the list
+    int n = places;
+    __typeof__(&place[0]) gone = REAL(malloc)(n * sizeof place[0]);
+    memcpy(gone, place, n * sizeof place[0]);
     places = 0;
+    os_unfair_lock_unlock(&places_lock);
+    for (int i = 0; i < n; i++) { all += gone[i].to - gone[i].from; let_go(gone[i].from, gone[i].to); }
+    REAL(free)(gone);
     return_lent();
     return all;
 }
@@ -312,7 +346,16 @@ static void *begin(void *given) {
     free(given);
     change(NULL, pthread_self());
     pthread_setspecific(living, (void *)1);
-    return b.function(b.argument);
+    void *result = b.function(b.argument);
+    pthread_self()->__cleanup_stack = NULL;
+    return result;
+}
+// A fault that Wine takes out of a call of the system's, such as pthread_once, leaves that call's record of what to do when the thread ends, in a stack
+// that has other things in it by then. Nothing here has such records of its own.
+void pthread_exit(void *result) {
+    pthread_self()->__cleanup_stack = NULL;
+    REAL(pthread_exit)(result);
+    __builtin_unreachable();
 }
 int pthread_create(pthread_t *thread, const pthread_attr_t *how, void *(*function)(void *), void *argument) {
     struct begin *b = malloc(sizeof *b);
@@ -362,9 +405,9 @@ static void wake_waits(void) {
         if (tries <= 100) pthread_mutex_unlock(w.mutex);
     }
 }
-static bool threads_left(int wanted, int patience) {
-    for (int i = 0; i < patience / 5 && count > wanted; i++) usleep(5000);
-    return count > wanted;
+static bool threads_left(bool helpers_too, int patience) {  // some helpers start only now
+    for (int i = 0; i < patience / 5 && count > (helpers_too ? 0 : helpers); i++) usleep(5000);
+    return count > (helpers_too ? 0 : helpers);
 }
 
 // Thread keys: a process has only 512.
@@ -398,12 +441,22 @@ OSStatus AudioComponentInstanceDispose(AudioComponentInstance old) {
 
 // DXMT waits for the graphics chip in a run loop. It is kept: the chip may finish something later.
 enum { LOOPS = 32 };
-static CFRunLoopRef loop[LOOPS];
-static int loops;
+static struct { pthread_t thread; CFRunLoopRef loop; } loops[LOOPS];
+static void swap_loop(pthread_t from, pthread_t to, CFRunLoopRef loop) {
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < LOOPS; i++) if (loops[i].thread == from) { loops[i].thread = to; loops[i].loop = loop; break; }
+    pthread_mutex_unlock(&lock);
+}
 void session_run_loop(void) {
-    int i = __atomic_fetch_add(&loops, 1, __ATOMIC_RELAXED);
-    if (i < LOOPS) loop[i] = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+    swap_loop(NULL, pthread_self(), CFRunLoopGetCurrent());
     if (!over) CFRunLoopRun();
+    swap_loop(pthread_self(), NULL, NULL);
+}
+// thread: NULL for all. The loop ends, and with it the thread, or it gets to where Killed.m can end it.
+void session_stop_loop(pthread_t thread) {
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < LOOPS; i++) if (loops[i].thread && (!thread || loops[i].thread == thread)) CFRunLoopStop(loops[i].loop);
+    pthread_mutex_unlock(&lock);
 }
 
 // Variables. windows.state, made with the library, says where those of Wine are; Metal's, the codecs' and our own stay.
@@ -452,27 +505,45 @@ bool session_begin(NSString *folder) {
         pthread_key_create(&living, leaving);
         save_variables([folder stringByAppendingPathComponent:@"windows.state"]);
         started = true;
+        size_t (*place)(uint64_t *) = dlsym(RTLD_DEFAULT, "fixed_place"), size = place ? place(&fixed) : 0;
+        char text[40];
+        snprintf(text, sizeof text, "%llx:%zx", fixed, size);
+        if (size) { fixed_end = fixed + size; setenv("WINE_IOS_EXE_WINDOW", text, 1); }
     }
     if (unclean) { note("windows: the last program left something behind; the app has to be started again"); return false; }
-    over = false; helpers = loops = 0;
+    over = false; helpers = 0;
+    memset(loops, 0, sizeof loops);
     files_before = open_files();
     for (int i = 0; i < 3; i++) standard[i] = REAL(dup)(i);
     heap = malloc_create_zone(0, 0);
     malloc_set_zone_name(heap, "Windows");
     return true;
 }
+extern void thread_where(const char *what, unsigned id, mach_port_t port);  // Killed.m
+static void name_threads(const char *what) {
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < THREADS; i++) {
+        char name[64] = "";
+        if (!threads[i]) continue;
+        pthread_getname_np(threads[i], name, sizeof name);
+        note("windows: thread %x (%s) %s", pthread_mach_thread_np(threads[i]), name, what);
+        if (!*name) thread_where(what, pthread_mach_thread_np(threads[i]), pthread_mach_thread_np(threads[i]));
+    }
+    pthread_mutex_unlock(&lock);
+}
 // After Wine's first thread has ended. signals: puts the app's signal handlers back.
 void session_end(void (*signals)(void)) {
     extern void stop_ending_threads(void), ios_end_exception_port(void), ios_pool_end_session(void);  // Killed.m, changes.py
-    extern int vulkan_end(void);  // vulkan_end.h
+    extern int vulkan_end(void);  // Vulkan.m
     double began = CFAbsoluteTimeGetCurrent();
     for (int i = 0; i < UNITS; i++) {
         AudioComponentInstance u = unit[i];
         if (!u) continue;
         AudioOutputUnitStop(u); AudioUnitUninitialize(u); AudioComponentInstanceDispose(u);
     }
-    for (int i = 0; i < loops && i < LOOPS; i++) CFRunLoopStop(loop[i]);
-    bool left = threads_left(helpers, 5000);  // while faults are still answered
+    session_stop_loop(NULL);
+    bool left = threads_left(false, 5000);  // while faults are still answered
+    if (left) name_threads("takes long to end");
     stop_ending_threads();
     pthread_mutex_lock(&lock);
     over = true;
@@ -481,19 +552,10 @@ void session_end(void (*signals)(void)) {
     wake_waits();
     task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_BREAKPOINT, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
     ios_end_exception_port();
-    left |= threads_left(0, 5000);
+    left = threads_left(true, 5000);
     signals();
     put_back_standard();
-    if (left) {
-        unclean = true;
-        for (int i = 0; i < THREADS; i++) {
-            char name[64] = "";
-            if (!threads[i]) continue;
-            pthread_getname_np(threads[i], name, sizeof name);
-            note("windows: thread %x (%s) did not end", pthread_mach_thread_np(threads[i]), name);
-        }
-        return;
-    }
+    if (left) { unclean = true; name_threads("did not end"); return; }
     ios_pool_end_session();
     int metal = vulkan_end() + release_objects(), files = close_files();
     uint64_t freed = free_places();

@@ -1,0 +1,34 @@
+msl: a position is a float4 also where the shader writes integers
+
+Unreal Engine 4 through vkd3d-proton has vertex shaders that store the position's bits as uint. The Metal library failed to build.
+
+diff -ru a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+--- a/src/kosmickrisp/compiler/nir_to_msl.c	2026-12-25 14:01:21.124784998 +0000
++++ b/src/kosmickrisp/compiler/nir_to_msl.c	2026-12-25 14:01:21.140810509 +0000
+@@ -2421,10 +2421,26 @@
+    }
+ }
+ 
++/* Metal has only floats for a position. A shader may write its bits as integers,
++ * and the library was then refused. */
++static bool
++float_position(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   if (intr->intrinsic != nir_intrinsic_store_output ||
++       nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_POS)
++      return false;
++
++   nir_intrinsic_set_src_type(intr, nir_type_float32);
++   return true;
++}
++
+ static void
+ msl_gather_info(struct nir_to_msl_ctx *ctx, struct nir_to_msl_options *options)
+ {
+    nir_function_impl *impl = nir_shader_get_entrypoint(ctx->shader);
++   if (ctx->shader->info.stage == MESA_SHADER_VERTEX)
++      nir_shader_intrinsics_pass(ctx->shader, float_position, nir_metadata_all,
++                                 NULL);
+    ctx->types = msl_infer_types(ctx->shader);
+    ctx->uses_per_draw_data = msl_gather_uses_per_draw_data(ctx->shader);
+ 

@@ -16,10 +16,10 @@ fi
 FLAGS=(--target=arm64-apple-ios16.0 -fobjc-arc -O1 -g0 -Wall -Wno-incompatible-library-redeclaration -Wno-arc-performSelector-leaks -Wno-unused-command-line-argument -Iapp -Iapp/cef)
 LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loader_path -Wl,-rpath,@loader_path/links)
 FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework QuartzCore -framework Metal
-  -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox)
+  -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox -framework UniformTypeIdentifiers)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacFiles MacDraw MacAudio)   # what a Mac has and an iPhone lacks
 APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope)
-SHELL_PARTS=(shell Setup ValveUpdate Unlock)                                 # the signed program
+SHELL_PARTS=(shell Setup OwnGames ValveUpdate Unlock)                                 # the signed program
 mkdir -p build
 rm -f build/failed
 
@@ -58,8 +58,4 @@ RUST=(build/unlock-ios/aarch64-apple-ios/release/libunlock.a -framework Security
 "${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
 # Tools that install the app ask Apple for the rights that they find here. Only a Mac can write them; iloader gives this one by itself.
 if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck; fi
-# Our part of Wine, unless wine/pack.py has just made it
-url=$(grep -o 'https://[^"]*' app/windows-pack.json) zip=wine/out/$(basename "$url")
-mkdir -p wine/out
-[ -s "$zip" ] || curl -fsSL -o "$zip" "$url" || gh release download "$(basename "$zip" .zip)" -R Droid-Deck/DroidDeck-iOS -D wine/out
 $PY app/pack.py build/DroidDeck.ipa "${VERSION:-0.0.0}"

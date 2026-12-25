@@ -1,6 +1,6 @@
 """gaps.py: functions that Proton's Windows files want from ours (wine/ours.txt) and that ours do not have. A game that gets to one of them ends.
-Needs wine/out/pack (wine/pack.py --folder) and Proton's files/lib/wine. gaps.py <that folder>"""
-import struct, sys
+Needs wine/out/dev.zip (wine/make.sh pack dev) and Proton's files/lib/wine. gaps.py <that folder>"""
+import struct, sys, zipfile
 from pathlib import Path
 
 
@@ -49,7 +49,7 @@ class Pe:
 
 
 here = Path(__file__).resolve().parent.parent
-pack, proton = here / "wine/out/pack", Path(sys.argv[1])
+pack, proton = zipfile.Path(here / "wine/out/dev.zip"), Path(sys.argv[1])
 without = set((pack / "without.txt").read_text().split())
 for ours, theirs in (("arm64ec-windows", "aarch64-windows"), ("aarch64-windows", "aarch64-windows"), ("i386-windows", "i386-windows")):
     if not (proton / theirs).exists():

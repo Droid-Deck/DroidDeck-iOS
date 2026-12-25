@@ -43,6 +43,9 @@ int gamescope_frames(double *times, int max) {
     return have;
 }
 
+// How bright the game wants the screen (SetDeviceGammaRamp), which win32u keeps
+extern int get_float_gamma_ramp(float *ramp, int *serial);
+
 static NSString *const SHADERS = @R"metal(
 #include <metal_stdlib>
 using namespace metal;
@@ -99,6 +102,12 @@ fragment float4 rcas(At in [[stage_in]], texture2d<float> t [[texture(0)]], cons
     float lobe = max(-0.1875f, min(max3(k.r, k.g, k.b), 0.0f)) * sharpness;
     return float4((lobe * (b + d + f + h) + e) / (4 * lobe + 1), 1);
 }
+fragment float4 bright(At in [[stage_in]], texture2d<float> t [[texture(0)]], constant ushort4 *ramp [[buffer(0)]]) {
+    float3 c = saturate(t.read(uint2(in.position.xy)).rgb) * 255, part = fract(c);
+    uint3 low = uint3(c), high = min(low + 1, 255);
+    float3 a = float3(ramp[low.r].r, ramp[low.g].g, ramp[low.b].b), b = float3(ramp[high.r].r, ramp[high.g].g, ramp[high.b].b);
+    return float4(mix(a, b, part) / 65535, 1);
+}
 )metal";
 
 // The same bytes without the conversion from sRGB, as the filters want them. Nothing for the formats of HDR.
@@ -120,11 +129,13 @@ static MTLPixelFormat plain(MTLPixelFormat f) {
 @implementation GameLayer {
     CGSize _size;
     MTLPixelFormat _format;
-    bool _filtered;
+    bool _filtered, _scaled, _bright;
     uint64_t _output;
     NSMutableArray<id<MTLTexture>> *_free;
-    id<MTLTexture> _larger;
-    id<MTLRenderPipelineState> _sgsr, _rcas;
+    id<MTLTexture> _larger, _brighter;
+    id<MTLRenderPipelineState> _sgsr, _rcas, _ramped;
+    uint16_t _ramp[256][4];
+    int _serial;
     MTLPixelFormat _made;
 }
 - (void)setDrawableSize:(CGSize)s { _size = s; if (!_filtered) super.drawableSize = s; }
@@ -143,21 +154,38 @@ static MTLPixelFormat plain(MTLPixelFormat f) {
     _sgsr = d.fragmentFunction ? [self.device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
     d.fragmentFunction = [all newFunctionWithName:@"rcas"];
     _rcas = _sgsr ? [self.device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
+    d.fragmentFunction = [all newFunctionWithName:@"bright"];
+    _ramped = _rcas ? [self.device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
+    if (!_ramped) _rcas = nil;
     if (!_rcas) fprintf(stderr, "gamescope: no filter: %s\n", e.description.UTF8String);
     return _rcas != nil;
+}
+- (bool)wants_ramp {
+    float ramp[256][4];
+    int serial;
+    if (!get_float_gamma_ramp(ramp[0], &serial)) return false;
+    if (serial == _serial) return _bright;
+    bool other = false;
+    for (int i = 0; i < 256; i++) for (int c = 0; c < 3; c++) {
+        _ramp[i][c] = (uint16_t)lroundf(ramp[i][c] * 65535);
+        other |= abs(_ramp[i][c] - i * 257) > 257;
+    }
+    _serial = serial;
+    return _bright = other;
 }
 - (id<CAMetalDrawable>)nextDrawable {
     wait_for_turn();
     uint64_t to = output;
     CGSize large = CGSizeMake(to >> 32, (uint32_t)to), from = self.drawableSize;
     MTLPixelFormat format = plain(self.pixelFormat);
-    bool filter = gamescope_wants.filter == 5 && format && from.width > 1 && from.width < large.width * .999 && from.height < large.height * .999 && [self make:format];
-    if (filter != _filtered || (filter && to != _output)) {
+    bool scale = gamescope_wants.filter == 5 && format && from.width > 1 && from.width < large.width * .999 && from.height < large.height * .999;
+    bool bright = [self wants_ramp] && format && from.width > 1, filter = (scale || bright) && [self make:format];
+    if (filter != _filtered || (filter && (to != _output || scale != _scaled || (!scale && !CGSizeEqualToSize(super.drawableSize, from))))) {
         MTLPixelFormat asked = self.pixelFormat;
-        _size = from; _format = asked; _filtered = filter; _output = to;
-        super.drawableSize = filter ? large : from;
+        _size = from; _format = asked; _filtered = filter; _output = to; _scaled = scale;
+        super.drawableSize = filter && scale ? large : from;
         super.pixelFormat = filter ? format : asked;
-        _larger = nil;
+        _larger = _brighter = nil;
         if (!filter) @synchronized(self) { _free = nil; }
     }
     if (!filter) return [super nextDrawable];
@@ -188,22 +216,34 @@ static MTLPixelFormat plain(MTLPixelFormat f) {
     float sharpness = exp2f(-gamescope_wants.sharpness / 10.f);
     [e setRenderPipelineState:how];
     [e setFragmentTexture:from atIndex:0];
-    [e setFragmentBytes:&sharpness length:sizeof sharpness atIndex:0];
+    if (how == _ramped) [e setFragmentBytes:_ramp length:sizeof _ramp atIndex:0];
+    else [e setFragmentBytes:&sharpness length:sizeof sharpness atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
+}
+- (id<MTLTexture>)like:(id<MTLTexture>)size old:(id<MTLTexture>)old as:(MTLPixelFormat)format {
+    if (old && old.width == size.width && old.height == size.height && old.pixelFormat == format) return old;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:size.width height:size.height mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    d.storageMode = MTLStorageModePrivate;
+    return [self.device newTextureWithDescriptor:d];
 }
 - (id<CAMetalDrawable>)filter:(GameFrame *)f in:(id<MTLCommandBuffer>)commands {
     if (!_filtered) return nil;  // changed since: this one picture is left out
     id<CAMetalDrawable> to = [super nextDrawable];
     if (!to || plain(to.texture.pixelFormat) != to.texture.pixelFormat || ![self make:to.texture.pixelFormat]) return nil;
-    if (_larger.width != to.texture.width || _larger.height != to.texture.height || _larger.pixelFormat != to.texture.pixelFormat) {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:to.texture.pixelFormat width:to.texture.width height:to.texture.height mipmapped:NO];
-        d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        d.storageMode = MTLStorageModePrivate;
-        _larger = [self.device newTextureWithDescriptor:d];
+    id<MTLTexture> from = [f.texture newTextureViewWithPixelFormat:plain(f.texture.pixelFormat)];
+    if (!_scaled) [self draw:from to:to.texture with:_ramped in:commands];
+    else {
+        _larger = [self like:to.texture old:_larger as:to.texture.pixelFormat];
+        if (_bright) {
+            _brighter = [self like:from old:_brighter as:to.texture.pixelFormat];
+            [self draw:from to:_brighter with:_ramped in:commands];
+            from = _brighter;
+        }
+        [self draw:from to:_larger with:_sgsr in:commands];
+        [self draw:_larger to:to.texture with:_rcas in:commands];
     }
-    [self draw:[f.texture newTextureViewWithPixelFormat:plain(f.texture.pixelFormat)] to:_larger with:_sgsr in:commands];
-    [self draw:_larger to:to.texture with:_rcas in:commands];
     [commands addCompletedHandler:^(id<MTLCommandBuffer> b) { (void)f; }];  // the game's picture is free again after this
     return to;
 }

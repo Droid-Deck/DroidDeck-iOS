@@ -248,29 +248,32 @@ NSString *valve_use(NSString *steam) {
     return at(use, @"");
 }
 
-// Our part of Wine, which runs Windows games: windows.zip in the app, unpacked once for every new one. windows-pack.json has its hash.
+// Our part of Wine, which runs Windows games: windows-pack.json says where it is and what its hash is. It is downloaded once for every new one. In the app itself
+// it made virus scanners on PCs, which know few of Wine's files, take the whole app away from those who install it from there.
 static NSString *windows_folder(void) { return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"windows"]; }
-static NSString *pack_hash(void) {
+static NSString *pack(NSString *what) {
     NSData *d = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"windows-pack" ofType:@"json"]];
-    return d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil][@"sha256"] : nil;
+    return d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil][what] : nil;
 }
 bool windows_here(void) {
     NSString *mark = [NSString stringWithContentsOfFile:[windows_folder() stringByAppendingPathComponent:@"version"] encoding:NSUTF8StringEncoding error:nil];
-    return [mark isEqual:pack_hash()] || [mark isEqual:@"dev"];  // dev.sh windows
+    return [mark isEqual:pack(@"sha256")] || [mark isEqual:@"dev"];  // dev.sh windows
 }
-bool windows_install(void) {
+bool windows_download(Tell tell) {
     NSString *fresh = [windows_folder() stringByAppendingString:@".new"];
-    NSString *zip = [NSBundle.mainBundle pathForResource:@"windows" ofType:@"zip"];
-    NSData *d = zip ? [NSData dataWithContentsOfFile:zip options:NSDataReadingMappedAlways error:nil] : nil;
+    NSString *zip = [windows_folder() stringByAppendingPathExtension:@"zip"];
+    NSData *d = fetch(pack(@"url"), zip, tell);
+    if (d && ![sha256(d) isEqual:pack(@"sha256")]) { probe_log("windows: Wine does not match its hash"); d = nil; }
     [FM removeItemAtPath:fresh error:nil];
     [FM createDirectoryAtPath:fresh withIntermediateDirectories:YES attributes:nil error:nil];
-    bool ok = d && unpack(d, fresh, nil) && [pack_hash() writeToFile:[fresh stringByAppendingPathComponent:@"version"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    bool ok = d && unpack(d, fresh, nil) && [pack(@"sha256") writeToFile:[fresh stringByAppendingPathComponent:@"version"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     if (ok) {
         [FM removeItemAtPath:windows_folder() error:nil];
         ok = [FM moveItemAtPath:fresh toPath:windows_folder() error:nil];
         [[NSURL fileURLWithPath:windows_folder() isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     }
-    probe_log("windows: Wine is %s", ok ? "unpacked" : "NOT unpacked");
+    [FM removeItemAtPath:zip error:nil];
+    probe_log("windows: Wine is %s", ok ? "here" : "NOT here");
     return ok;
 }
 

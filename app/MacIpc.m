@@ -1,6 +1,7 @@
 // In-process versions of the system calls iOS denies to apps (System V semaphores end the app with SIGSYS).
 // macport.py renames the imports: the first letter becomes Z, so the system's own versions are never picked.
-#include <CoreFoundation/CoreFoundation.h>
+#import <Foundation/Foundation.h>
+#include <crt_externs.h>
 #include <dlfcn.h>
 #include <sys/param.h>
 #include <errno.h>
@@ -225,13 +226,46 @@ EX int Zhm_unlink(const char *name) { char p[PATH_MAX]; shm_path(name, p); retur
 
 // Steam starts its web helper as a process; HtmlHost.mm plays that part inside this one, so the start "succeeds".
 // Any other start is refused, or Steam waits ten seconds for its answer.
-EX pid_t Zork(void) {
+// The program for a game's install script is started with fork and exec. As after vfork, the thread goes on as the child up to there; then the program is
+// started inside this app like a game, and fork returns a second time, as the parent, with the registers and the caller's part of the stack as they were.
+static struct { pthread_t thread; double wanted; uint64_t registers[20], sp; size_t kept; int folder; char **environment; char stack[16384]; } child;
+static bool start_game(pid_t *pid, char *const v[], char *const e[], const char *folder);
+static bool in_child(void) { return child.thread && pthread_equal(child.thread, pthread_self()); }
+__attribute__((naked, noreturn)) static void return_again(int64_t result, const uint64_t *registers, uint64_t sp) {
+    __asm__("ldp x19, x20, [x1]\n ldp x21, x22, [x1, #16]\n ldp x23, x24, [x1, #32]\n ldp x25, x26, [x1, #48]\n ldp x27, x28, [x1, #64]\n"
+            "ldp x29, x30, [x1, #80]\n ldp d8, d9, [x1, #96]\n ldp d10, d11, [x1, #112]\n ldp d12, d13, [x1, #128]\n ldp d14, d15, [x1, #144]\n"
+            "mov sp, x2\n ret");
+}
+__attribute__((noinline, noreturn)) static void end_child(pid_t result) {
+    child.thread = NULL;
+    if (child.environment) *_NSGetEnviron() = child.environment;
+    if (child.folder >= 0) { fchdir(child.folder); close(child.folder); }
+    memcpy((void *)child.sp, child.stack, child.kept);
+    if (result < 0) errno = EPERM;
+    return_again(result, child.registers, child.sp);
+}
+__attribute__((used)) static pid_t fork_asked(const uint64_t *registers, uint64_t sp) {
     void *at[24];
     Dl_info i;
     for (int n = backtrace(at, 24); n-- > 0;)
         if (dladdr(at[n], &i) && i.dli_fname && strstr(i.dli_fname, "/chromehtml.dylib")) return getpid();
-    return denied("fork", NULL);
+    uint64_t end = registers[10] + 16;  // of the caller's frame
+    if (child.thread || CFAbsoluteTimeGetCurrent() - child.wanted > 10 || end < sp || end - sp > sizeof child.stack) return denied("fork", NULL);
+    child.wanted = 0;
+    memcpy(child.registers, registers, sizeof child.registers);
+    memcpy(child.stack, (void *)sp, child.kept = end - sp);
+    child.sp = sp;
+    child.environment = *_NSGetEnviron();
+    child.folder = open(".", O_RDONLY);
+    child.thread = pthread_self();
+    return 0;
 }
+EX __attribute__((naked)) pid_t Zork(void) {
+    __asm__("sub sp, sp, #160\n stp x19, x20, [sp]\n stp x21, x22, [sp, #16]\n stp x23, x24, [sp, #32]\n stp x25, x26, [sp, #48]\n stp x27, x28, [sp, #64]\n"
+            "stp x29, x30, [sp, #80]\n stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
+            "mov x0, sp\n add x1, sp, #160\n bl _fork_asked\n ldr x30, [sp, #88]\n add sp, sp, #160\n ret");
+}
+EX int Zup2(int from, int to) { return in_child() ? to : dup2(from, to); }
 // Steam loads its libraries by several paths; all of them are this app's own copy.
 EX void *Zlopen(const char *path, int mode) {
     static void *(*original)(const char *, int);
@@ -277,6 +311,7 @@ EX void *Zlsym(void *lib, const char *name) {
 }
 // The helper may end; the app must not.
 static void ended(int code, void *from, void (*really)(int)) {
+    if (in_child()) end_child(-1);
     if (probe_log) probe_log("exit(%d) called from %s", code, in_helper(from) ? "the web helper" : "Steam");
     Dl_info i;
     if (dladdr(from, &i) && strstr(i.dli_fname, "/ipcserver")) for (;;) pause();
@@ -290,6 +325,18 @@ static void ended(int code, void *from, void (*really)(int)) {
 }
 // Valve's libraries for the Mac know SteamOS too and ask one function whether they are on it. Yes, as on a Steam Deck: its boot video, menus and settings.
 EX int Zlat_IsSteamOS(void) { return 1; }
+// Before a game starts, Steam looks for its compatibility tool's target, "linux", in the name of the platform. If it is there, the game's install script
+// (DirectX, Visual C++ and so on) runs in the tool. Only that question gets a yes: all others about the platform still hear that this is a Mac.
+static char platform[32];
+EX const char *ZetPlatformName(bool *is_64bit) {
+    const char *(*real)(bool *) = dlsym(RTLD_DEFAULT, "GetPlatformName");
+    strlcpy(platform, real ? real(is_64bit) : "macos", sizeof platform);
+    return platform;
+}
+EX const char *ZZ9V_stristrPKcS0_(const char *in, const char *what) {
+    if (in == platform && what && !strcmp(what, "linux")) { child.wanted = CFAbsoluteTimeGetCurrent(); return in; }
+    return in && what ? strcasestr(in, what) : NULL;
+}
 EX void Zxit(int code) { ended(code, __builtin_return_address(0), exit); }
 EX void Zexit(int code) { ended(code, __builtin_return_address(0), _exit); }
 // Steam's own way of starting a program: with flag 8 the command is an argument list.
@@ -326,63 +373,125 @@ EX int Zladdr(const void *at, Dl_info *i) {
     }
     return r;
 }
-// Address space. An app gets 63 GB of it; Chromium reserves two pools of 16 GB, and each of its script engines three tables of 512 MB, of which
-// only the start is ever used. When nothing else is free, tables go to the end of a pool: the pool would need 4 GB of real memory, more than an
-// app may use, to get there. What is given back there stays reserved, so that nothing else lands inside a pool.
+// Address space. An app gets 63 GB of it; Chromium reserves two pools of 16 GB, and each of its script engines three tables of 512 MB. It fills those from
+// the start and uses less than 1 MB of each, so they get 64 MB (8 million entries), and what would be the rest of a table is there for all: Steam starts
+// another engine for a page now and then, and programs for Windows need whole pieces of 4 GB. When nothing else is free, tables go to the end of a pool:
+// the pool would need 4 GB of real memory, more than an app may use, to get there. What is given back there stays reserved, so that nothing else lands
+// inside a pool.
 #define GB ((size_t)1 << 30)
-enum { TABLE = 513 << 20, TABLES = 23 };
+enum { TABLE = 64 << 20, TABLES = 192 };
 static struct { uintptr_t from; int count; bool lent[TABLES]; } pools[2];
 static int pool_count;
 static struct { uintptr_t at; size_t size; } oversize;  // a reservation larger than a pool, of which the aligned part is kept
 static pthread_mutex_t lending = PTHREAD_MUTEX_INITIALIZER;
+static struct { uintptr_t at; size_t more; } tables[256];  // more: what was asked for beyond 512 MB, to cut an aligned piece from, and is given back at once
 
+// The end of the second pool, which is no whole 4 GB (lend_window), is for the browser itself.
+static int own_end(void) { return pool_count > 1 ? (int)(((pools[1].from + (size_t)pools[1].count * TABLE) / (4 * GB) * (4 * GB) - pools[1].from + TABLE - 1) / TABLE) : TABLES; }
 static void *lend(void) {
     void *p = MAP_FAILED;
     pthread_mutex_lock(&lending);
+    for (int i = own_end(); pool_count > 1 && i < pools[1].count && p == MAP_FAILED; i++)
+        if (!pools[1].lent[i]) { pools[1].lent[i] = true; p = (void *)(pools[1].from + (size_t)i * TABLE); }
     for (int k = 0; k < pool_count; k++) for (int i = 0; i < pools[k].count && p == MAP_FAILED; i++)
-        if (!pools[k].lent[i]) { pools[k].lent[i] = true; p = (void *)(pools[k].from + (size_t)i * TABLE); }
+        if (!pools[k].lent[pools[k].count - 1 - i]) { pools[k].lent[pools[k].count - 1 - i] = true; p = (void *)(pools[k].from + (size_t)(pools[k].count - 1 - i) * TABLE); }
     pthread_mutex_unlock(&lending);
     return p;
 }
-// A game gets the end of the first pool as long as it runs (wine/Session.m). It stays reserved, so that nothing of the system's comes to lie in it.
+static void *new_table(size_t size) {
+    void *p = mmap(NULL, 2 * TABLE, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, VM_MAKE_TAG(255), 0);  // Chromium's own label
+    if (p != MAP_FAILED) {
+        uintptr_t from = (uintptr_t)p, at = (from + TABLE - 1) / TABLE * TABLE;
+        if (at > from) munmap(p, at - from);
+        if (from + 2 * TABLE > at + TABLE) munmap((void *)(at + TABLE), from + TABLE - at);
+        p = (void *)at;
+    } else p = lend();
+    if (p == MAP_FAILED) return p;
+    pthread_mutex_lock(&lending);
+    int i = 0;
+    while (i < 256 && tables[i].at) i++;
+    if (i < 256) { tables[i].at = (uintptr_t)p; tables[i].more = size - GB / 2; }
+    pthread_mutex_unlock(&lending);
+    return i < 256 ? p : MAP_FAILED;
+}
+// Whether this belongs to a table; then *size becomes what is really there of it.
+static bool table_goes(uintptr_t at, size_t *size) {
+    bool is = false;
+    pthread_mutex_lock(&lending);
+    for (int i = 0; i < 256 && !is; i++) {
+        if (!tables[i].at) continue;
+        if (tables[i].more && at == tables[i].at + GB / 2 && *size == tables[i].more) { tables[i].more = 0; *size = 0; is = true; }
+        else if (at == tables[i].at && *size >= GB / 2) { tables[i].at = 0; *size = TABLE; is = true; }
+    }
+    pthread_mutex_unlock(&lending);
+    return is;
+}
+// A game gets the start of what is not used of the first pool as long as it runs (wine/Session.m). It stays reserved, so that nothing of the system's comes to lie in it.
 static int game_first = -1, game_last;
 EX void *lend_to_game(size_t *size) {
-    enum { FOR_BROWSER = 6 };  // it may start another script engine meanwhile
+    int for_browser = 12;  // it may start other script engines meanwhile
     void *p = NULL;
     pthread_mutex_lock(&lending);
+    for (int i = own_end(); pool_count > 1 && i < pools[1].count; i++) for_browser -= !pools[1].lent[i];
     if (pool_count && game_first < 0) {
-        int i = game_last = pools[0].count;
-        while (i > FOR_BROWSER && !pools[0].lent[i - 1]) i--;
-        if (i < game_last) {
-            game_first = i;
-            for (int j = i; j < game_last; j++) pools[0].lent[j] = true;
+        int n = 0;
+        while (n < pools[0].count - MAX(for_browser, 0) && !pools[0].lent[n]) n++;
+        if (n) {
+            game_first = 0; game_last = n;
+            for (int j = 0; j < n; j++) pools[0].lent[j] = true;
         }
     }
     if (game_first >= 0) { p = (void *)(pools[0].from + (size_t)game_first * TABLE); *size = (size_t)(game_last - game_first) * TABLE; }
     pthread_mutex_unlock(&lending);
     return p;
 }
+// And each further 32-bit program needs 4 GB more, at a multiple of 4 GB. They are taken from the end of the second pool.
+static uintptr_t window_at;
+static int window_first, window_last;
+EX void *lend_window(void) {
+    void *p = NULL;
+    pthread_mutex_lock(&lending);
+    if (pool_count > 1) {
+        uintptr_t from = pools[1].from, at = (window_at ?: (from + (size_t)pools[1].count * TABLE) / (4 * GB) * (4 * GB)) - 4 * GB;
+        int first = (int)((at - from) / TABLE), last = window_at ? window_first : (int)((at + 4 * GB - 1 - from) / TABLE) + 1, i = first;
+        while (at >= from && i < last && !pools[1].lent[i]) i++;
+        if (at >= from && i == last) {
+            for (i = first; i < last; i++) pools[1].lent[i] = true;
+            if (!window_at) window_last = last;
+            window_at = at; window_first = first;
+            p = (void *)at;
+        }
+    }
+    pthread_mutex_unlock(&lending);
+    return p;
+}
 EX void game_gave_back(void) {
     pthread_mutex_lock(&lending);
     for (int j = game_first; j >= 0 && j < game_last; j++) pools[0].lent[j] = false;
+    for (int j = window_first; window_at && j < window_last; j++) pools[1].lent[j] = false;
     game_first = -1;
+    window_at = 0;
     pthread_mutex_unlock(&lending);
+}
+static void pool_there(uintptr_t start, uintptr_t end) {
+    if (pool_count > 1 || end <= start + 5 * GB) return;
+    pools[pool_count].from = start + 4 * GB;
+    pools[pool_count].count = (int)MIN((end - start - 4 * GB) / TABLE, TABLES);
+    pool_count++;
 }
 EX int Zunmap(void *at, size_t size) {
     uintptr_t p = (uintptr_t)at;
-    if (p == oversize.at && size < oversize.size && pool_count < 2) {
+    if (p == oversize.at && size < oversize.size) {
         uintptr_t start = (p + size + 16 * GB - 1) / (16 * GB) * (16 * GB), end = MIN(start + 16 * GB, oversize.at + oversize.size);
-        if (end > start + 5 * GB) {
-            pools[pool_count].from = start + 4 * GB;
-            pools[pool_count].count = (int)MIN((end - start - 4 * GB) / TABLE, TABLES);
-            pool_count++;
-        }
+        pool_there(start, end);
         oversize.at = 0;
     }
+    bool table = table_goes(p, &size);
+    if (table && !size) return 0;
     for (int k = 0; k < pool_count; k++) {
         if (p < pools[k].from || p >= pools[k].from + (size_t)pools[k].count * TABLE) continue;
         if (mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED) return -1;
-        if (size >= GB / 2) { pthread_mutex_lock(&lending); pools[k].lent[(p - pools[k].from) / TABLE] = false; pthread_mutex_unlock(&lending); }
+        if (table) { pthread_mutex_lock(&lending); pools[k].lent[(p - pools[k].from) / TABLE] = false; pthread_mutex_unlock(&lending); }
         return 0;
     }
     return munmap(at, size);
@@ -396,9 +505,9 @@ EX void *Zmap(void *at, size_t size, int prot, int flags, int fd, off_t offset) 
         if (p == (void *)place) { oversize.at = place; oversize.size = top - place; return p; }
         if (p != MAP_FAILED) munmap(p, top - place);
     }
-    void *p = mmap(at, size, prot, flags, fd, offset);
+    void *p = reserve && size >= GB / 2 && size <= GB / 2 + (1 << 20) ? new_table(size) : mmap(at, size, prot, flags, fd, offset);
     if (p != MAP_FAILED && reserve && size > 16 * GB) { oversize.at = (uintptr_t)p; oversize.size = size; }
-    if (p == MAP_FAILED && reserve && size >= GB / 2 && size <= TABLE) p = lend();
+    if (p != MAP_FAILED && reserve && size == 16 * GB && !((uintptr_t)p % size)) pool_there((uintptr_t)p, (uintptr_t)p + size);  // it lay right at once
     if (p == MAP_FAILED && probe_log) { int e = errno; probe_log("memory: %zu MB refused (protection %x, flags %x): %d", size >> 20, prot, flags, e); errno = e; }
     return p;
 }
@@ -447,7 +556,33 @@ EX FILE *Zopen(const char *c, const char *m) {
 }
 EX int Zclose(FILE *f) { return fclose(f); }
 EX int Zxecv(const char *p, char *const v[]) { return denied("execv", p); }
-EX int Zxecvp(const char *p, char *const v[]) { return denied("execvp", p); }
+// Steam's command for a shell, as the arguments that the shell would make of it. Steam only quotes.
+static char **arguments(const char *command) {
+    char **all = calloc(strlen(command) / 2 + 2, sizeof *all), *out = malloc(strlen(command) + 1), quote = 0;  // never freed: a few hundred bytes for each script
+    int n = 0;
+    for (const char *c = command; *c;) {
+        while (*c == ' ') c++;
+        if (!*c) break;
+        for (all[n++] = out; *c && (quote || *c != ' '); c++) {
+            if (quote ? *c == quote : *c == '\'' || *c == '"') quote = quote ? 0 : *c;
+            else if (*c == '\\' && quote != '\'' && c[1]) *out++ = *++c;
+            else *out++ = *c;
+        }
+        *out++ = 0;
+    }
+    return all;
+}
+EX int Zxecvp(const char *p, char *const v[]) {
+    if (!in_child()) return denied("execvp", p);
+    char folder[PATH_MAX] = "";
+    pid_t pid = -1;
+    if (!strcmp(p, "/bin/sh") && v[1] && !strcmp(v[1], "-c") && v[2]) v = arguments(v[2]);
+    char **e = *_NSGetEnviron();  // the program's; this app keeps its own
+    *_NSGetEnviron() = child.environment;
+    child.environment = NULL;  // the list moves when variables are added
+    if (!start_game(&pid, v, e, getcwd(folder, sizeof folder))) denied("execvp", p);
+    end_child(pid);
+}
 // A game runs inside this app (Games.m), but Steam keeps track of it as a program of its own. So it gets a process number, and what Steam asks the
 // system about that number is answered here.
 extern bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) __attribute__((weak_import));
@@ -479,29 +614,61 @@ static void game_over(int code) {
 }
 static __thread char spawn_folder[PATH_MAX];
 EX int Zosix_spawn_file_actions_addchdir_np(void *actions, const char *folder) { strlcpy(spawn_folder, folder, sizeof spawn_folder); return 0; }
+static bool start_game(pid_t *pid, char *const v[], char *const e[], const char *folder) {
+    // Proton's own command is "proton <verb> <program> <arguments>". Before it there may be Valve's Linux runtime or tools that are not here,
+    // and what the game's launch options add to its environment.
+    char *more[64];
+    int added = 0;
+    for (; *v && !(strlen(*v) > 7 && !strcmp(*v + strlen(*v) - 7, "/proton")); v++) {
+        size_t name = strspn(*v, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+        if (name && (*v)[name] == '=' && (**v < '0' || **v > '9') && added < 63) more[added++] = *v;
+    }
+    if (!*v || !game_run || game.running) return false;
+    int had = 0;
+    while (e && e[had]) had++;
+    char *all[had + added + 1], **to = all;
+    for (int i = 0; i < had + added; i++) {
+        char *one = i < had ? e[i] : more[i - had];
+        size_t name = strcspn(one, "=") + 1;
+        bool again = false;  // the last one counts
+        for (int k = i < had ? 0 : i - had + 1; k < added; k++) again |= !strncmp(more[k], one, name);
+        if (!again) *to++ = one;
+    }
+    *to = NULL;
+    e = all;
+    pthread_mutex_lock(&game_lock);
+    static int last = 90000;  // above any number the system gives out in practice
+    game.pid = ++last;
+    game.running = true;
+    game.collected = false;
+    int n = 0;
+    while (e && e[n]) n++;
+    game_env = calloc(n + 1, sizeof *game_env);  // never freed: the game's library may still read the last one
+    for (int i = 0; i < n; i++) game_env[i] = strdup(e[i]);
+    game.count = 0;
+    pthread_mutex_unlock(&game_lock);
+    bool ok = game_run(v, e, folder, game_over);
+    if (probe_log) probe_log("game %d %s", game.pid, ok ? "started" : "did not start");
+    if (!ok) game.running = false;
+    else if (pid) *pid = game.pid;
+    return ok;
+}
+pid_t game_launch(NSArray<NSString *> *words, NSDictionary<NSString *, NSString *> *env) {
+    char *v[words.count + 1], *e[env.count + 1];
+    pid_t pid = 0;
+    int n = 0;
+    for (NSString *w in words) v[n++] = (char *)w.UTF8String;
+    v[n] = NULL;
+    n = 0;
+    for (NSString *name in env) e[n++] = strdup([NSString stringWithFormat:@"%@=%@", name, env[name]].UTF8String);  // never freed: a few KB for a game
+    e[n] = NULL;
+    return start_game(&pid, v, e, NULL) ? pid : 0;
+}
 EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, char *const v[], char *const e[]) {
     if (strstr(p, "Steam Helper")) { if (pid) *pid = getpid(); return 0; }
-    // Proton's own command is "proton <verb> <program> <arguments>", perhaps with Valve's Linux runtime before it, which has no use here.
-    while (*v && !(strlen(*v) > 7 && !strcmp(*v + strlen(*v) - 7, "/proton"))) v++;
-    if (*v && game_run && !game.running) {
-        pthread_mutex_lock(&game_lock);
-        static int last = 90000;  // above any number the system gives out in practice
-        game.pid = ++last;
-        game.running = true;
-        game.collected = false;
-        int n = 0;
-        while (e && e[n]) n++;
-        game_env = calloc(n + 1, sizeof *game_env);  // never freed: the game's library may still read the last one
-        for (int i = 0; i < n; i++) game_env[i] = strdup(e[i]);
-        game.count = 0;
-        pthread_mutex_unlock(&game_lock);
-        bool ok = game_run(v, e, spawn_folder, game_over);
-        spawn_folder[0] = 0;
-        if (probe_log) probe_log("game %d %s", game.pid, ok ? "started" : "did not start");
-        if (!ok) { game.running = false; return ENOEXEC; }
-        if (pid) *pid = game.pid;
-        return 0;
-    }
+    bool ok = start_game(pid, v, e, spawn_folder);
+    spawn_folder[0] = 0;
+    if (ok) return 0;
     denied("posix_spawn", p);
     return EPERM;
 }
@@ -556,6 +723,10 @@ EX int Zaitid(idtype_t kind, id_t id, siginfo_t *info, int options) {
     if (!(options & WNOWAIT)) game.collected = true;
     return 0;
 }
+// Steam's threads sleep through these.
+EX void (*before_sleep)(void);  // CefHost.m
+EX int Zsleep(useconds_t us) { if (before_sleep) before_sleep(); return usleep(us); }
+EX int Zanosleep(const struct timespec *t, struct timespec *left) { if (before_sleep) before_sleep(); return nanosleep(t, left); }
 EX int Zysctl(int *name, u_int count, void *out, size_t *size, void *in, size_t in_size) {
     if (count != 4 || name[0] != CTL_KERN || name[1] != KERN_PROC || name[2] != KERN_PROC_PID || !is_game(name[3])) return sysctl(name, count, out, size, in, in_size);
     if (!game.running) { if (size) *size = 0; return 0; }

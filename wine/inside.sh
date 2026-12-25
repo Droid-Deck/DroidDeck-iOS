@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs in the container (see make.sh). Builds the iPhone half of Wine: headers, wineserver, ntdll and win32u, as static libraries in app/Madeira.
-#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | x64 | wow | fex | steam | link
+#   inside.sh setup | headers | libs | server | ntdll | win32u | dlls | llvm | dxmt | mesa | vulkan | x64 | wow | fex | steam | lua | link, or pack
 set -e
 R=/work/Madeira W=$R/wine J=$(nproc)
 export JOBS=$J
@@ -8,6 +8,7 @@ ln -sfn /work/sdk /work/iPhoneOS.sdk; export IPHONE_SDK=/work/iPhoneOS.sdk  # CM
 cd $R
 
 setup() {
+  grep -q refreshRange dxmt/src/d3d9/d3d9_buffer.hpp || bash build/dxmt-patches/apply.sh  # Madeira's own, which changes.py builds on
   python3 /ours/valve.py; python3 /ours/changes.py
   mkdir -p toolchains
   ln -sfn /opt/llvm-mingw toolchains/llvm-mingw-20260421-ucrt-macos-universal
@@ -39,7 +40,7 @@ libs() {
 server() { [ -f build/wineserver/obj/libwineserver.a ] || bash build/wineserver/bootstrap-base.sh; bash build/wineserver/build.sh; }
 # The names in libgnutls.a are read with nm, and only the one for the iPhone can
 ntdll()  { PATH=/opt/iphone/bin:$PATH bash build/ntdll-unix/build.sh; grep -q gnutls_alert_get build/crypto-unix/gnutls_symtab_ios.c; }
-win32u() { bash build/win32u-unix/build.sh; }
+win32u() { MADEIRA_MOLTENVK=1 bash build/win32u-unix/build.sh; }  # with Vulkan, see Vulkan.m
 # Direct3D. LLVM 15 is part of its shader compiler and takes long the first time.
 llvm()   {  # build/llvm-ios/build.sh, with the iPhone's compiler for the second half only
   local T=$R/toolchains B=/opt/iphone/bin
@@ -56,8 +57,8 @@ llvm()   {  # build/llvm-ios/build.sh, with the iPhone's compiler for the second
 dxmt()   { python3 /ours/shaders.py && cp /ours/include/format build/dxmt-ios/shader-headers/ && MADEIRA_ALLOW_NO_D3D12=1 bash build/dxmt-ios/build.sh; }
 # Wine's Windows files that Valve's changes are in
 dlls() { bash build/wine-pe/build-ntdll.sh > dlls.log 2>&1 || { grep -E 'error|\*\*\*' dlls.log | head -20; tail -3 dlls.log; return 1; }; mkdir -p /ours/out/arm64ec-windows; cp -v app/Madeira/arm64ec-windows/ntdll.dll /ours/out/arm64ec-windows/
-  local f x=winegstreamer
-  make -C $W/build-arm64ec -j$J $(for f in $x; do echo dlls/$f/arm64ec-windows/$f.dll; done) > dlls.log 2>&1 || { grep -E 'error|[*][*][*]' dlls.log | head -20; return 1; }
+  local f x="winegstreamer winevulkan vulkan-1 setupapi kernelbase $(python3 -c "import re; print(*eval(re.search(r'LIBRARIES = (.*)', open('/ours/valve.py').read())[1]))")"
+  make -k -C $W/build-arm64ec -j$J $(for f in $x; do echo dlls/$f/arm64ec-windows/$f.dll; done) > dlls.log 2>&1 || { grep -E 'error|[*][*][*]' dlls.log | head -20; return 1; }
   for f in $x; do $R/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin/llvm-strip --strip-debug -o /ours/out/arm64ec-windows/$f.dll $W/build-arm64ec/dlls/$f/arm64ec-windows/$f.dll; done; }
 # Valve's own connection between a Windows game and Steam, from Proton: lsteamclient.dll with its other half for the phone, and steam.exe.
 steam() {
@@ -116,10 +117,12 @@ wow() {
   [ -f $B/Makefile ] || { mkdir -p $B; (cd $B && ../configure --with-wine-tools=../build-tools --enable-archs=i386 --without-x --without-vulkan --without-freetype --without-gnutls --disable-tests \
     --enable-winegstreamer > configure.log 2>&1) || { tail -20 $B/configure.log; return 1; }; }
   n=$(grep -v '^#' /ours/ours.txt | tr ' ' '\n' | grep -vE '^(wow64|lib|services|steam|d3d|dxgi|winemetal|madeira|winevulkan|vulkan)' | sed 's/\.[^.]*$//')
-  bash build/wine-i386/build.sh $n > $B/ours.log 2>&1 || { tail -20 $B/ours.log; return 1; }
+  bash build/wine-i386/build.sh $n d3d9-wined3d > $B/ours.log 2>&1 || { tail -20 $B/ours.log; return 1; }  # the other Direct3D 9, for PROTON_USE_WINED3D
   direct3d i386 i686 x86 $D $B || return 1
   mkdir -p $TO
   cp app/Madeira/i386-windows/*.* $TO/
+  make -C $W/build-tools -j$J dlls/wow64/aarch64-windows/wow64.dll > wow64.log 2>&1 || { tail -20 wow64.log; return 1; }  # what is between them and Wine
+  mkdir -p /ours/out/aarch64-windows; $T/llvm-strip --strip-debug -o /ours/out/aarch64-windows/wow64.dll $W/build-tools/dlls/wow64/aarch64-windows/wow64.dll
   ls $TO | wc -l
 }
 # FEX, which translates the programs: one for 64-bit ones, one for 32-bit ones
@@ -131,6 +134,13 @@ fex() {
     mkdir -p /ours/out/$to; /opt/llvm-mingw/bin/llvm-strip -o /ours/out/$to/$name FEX/build-$kind/Bin/$name; ls -la /ours/out/$to/$name
   done
 }
+# LuaJIT for games whose own needs memory below 2 GB, which an iPhone does not have (those made with LOVE). The server maps it in the place of theirs, see
+# luajit_compat.c. As Madeira builds it: with 64-bit references, and without its compiler, whose code would change under FEX all the time.
+lua() {
+  (cd /work/luajit/src && make clean > /dev/null && PATH=/opt/llvm-mingw/bin:$PATH make -j$J HOST_CC=cc CROSS=x86_64-w64-mingw32- TARGET_SYS=Windows BUILDMODE=dynamic \
+    XCFLAGS='-DLUAJIT_DISABLE_JIT -DLUAJIT_NO_UNWIND' TARGET_SHLDFLAGS=-Wl,--no-insert-timestamp lua51.dll) > lua.log 2>&1 || { tail -20 lua.log; return 1; }
+  mkdir -p /ours/out/compat/love; /opt/llvm-mingw/bin/x86_64-w64-mingw32-strip -o /ours/out/compat/love/lua51.dll /work/luajit/src/lua51.dll; ls -la /ours/out/compat/love
+}
 # OpenGL as a PC has it: Mesa, which makes Vulkan of it, and MoltenVK, which makes Metal of that
 mesa() {
   mkdir -p venv/bin && ln -sf /usr/bin/meson /usr/bin/ninja venv/bin/
@@ -138,5 +148,8 @@ mesa() {
   MESA_SRC=/work/mesa MOLTENVK_SRC=/work/moltenvk/MoltenVK MESA_VENV=$PWD/venv PATH=/opt/iphone/bin:$PATH bash build/mesa-ios/build.sh > mesa.log 2>&1 || { grep -E 'error|ERROR|FAILED' -A3 mesa.log | head -30; tail -3 mesa.log; return 1; }
   ls -la app/Madeira/gl/libOSMesa.dylib  # link.sh takes its parts
 }
+# Vulkan as a PC has it, also for Direct3D 12
+vulkan() { bash /ours/kosmickrisp/build.sh; }
 . /ours/link.sh
+[ "$1" = pack ] && { python3 /ours/pack.py "${@:2}"; exit; }
 for step in "$@"; do echo "=== $step"; $step; done

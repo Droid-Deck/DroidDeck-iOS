@@ -6,12 +6,44 @@ import difflib, pathlib, re, subprocess, sys
 
 ROOT, VALVE, BASE = pathlib.Path("/work/Madeira"), pathlib.Path("/work/valve-wine"), pathlib.Path("/work/base-wine")
 KEEP = ROOT / ".git/droiddeck-valve"  # Madeira's files as they were, so that this can run again
-# file: changes of Valve's that need more than this file. They are left out until that is there too.
+# Whole libraries, for the per-game fixes and the functions that Proton has and Wine has not
+LIBRARIES = ["kernelbase", "kernel32", "user32", "gdi32", "imm32", "sechost", "combase", "ws2_32", "crypt32", "mmdevapi", "setupapi", "dwrite", "secur32", "wininet", "mscoree", "bcrypt", "d2d1", "dbghelp", "wined3d"]
+FILES = ["dlls/ntdll/loader.c", "dlls/ntdll/heap.c", "dlls/ntdll/env.c", "dlls/ntdll/path.c", "dlls/ntdll/ntdll_misc.h", "dlls/win32u/rawinput.c", "include/wine/gdi_driver.h", "include/wine/wined3d.h",
+         "dlls/wow64/system.c", "dlls/wow64/struct32.h", "include/winternl.h", "include/winbase.h", "include/winnt.h", "include/appmodel.h", "include/ws2spi.h", "include/wincrypt.h"]
+# win32u: windows, input, display modes and fonts, with what Valve's Wine does under gamescope. Not here: OpenGL and Vulkan, which are Metal's work on the phone.
+FILES += ["dlls/win32u/" + f for f in ("bitmap.c", "dc.c", "dce.c", "defwnd.c", "dib.c", "driver.c", "font.c", "freetype.c", "input.c", "message.c", "ntgdi_private.h",
+                                       "scroll.c", "sysparams.c", "win32u_private.h", "window.c")]
+# The server: which thread has the keyboard, which program may come to the front, and what is painted
+FILES += ["server/queue.c", "server/user.h", "server/window.c", "server/winstation.c"]
+OWN = {"dlls/win32u/%s.c" % f: "build/win32u-unix/%s_ios.c" % f for f in ("defwnd", "driver", "message", "sysparams")}  # Madeira's own copies
+OWN |= {"server/%s.c" % f: "build/wineserver/%s_ios.c" % f for f in ("queue", "window")}
+# Changes that need more than this file. They are left out until that is there too.
 LATER = {
     "dlls/ntdll/loader.c": r"tls|exception_directory|compat_wine_nt|compat___wine|libarm64ecfex|ObjectId|BirthVolumeId|fid",
+    "dlls/ntdll/env.c": r"unix_env",  # changes.py has them
+    "dlls/user32/input.c": r"touch|PT_MOUSE|GetPointerDevice", "dlls/user32/misc.c": r"PT_MOUSE|PT_TOUCH", "dlls/user32/user32.spec": r"touch|Pointer",  # in win32u, or newer in Madeira's
+    "dlls/bcrypt/bcrypt_main.c": r"secret|derived_key|buffer_count|privkey",  # Madeira does this another way; changes.py has the rest
+    "server/queue.c": r"pointer|touch|fsync|user_input_time|last_input|send_flags|SEND_HWMSG|key_repeat|unsigned int flags, int repeat|req->flags|int x|get_tick_count|QS_|rawmouse",
+    "server/user.h": r"num, den|dpi_num_den|fsync|unsigned int         flags", "server/winstation.c": r"close_timeout|set_foreground = 0",
+    "dlls/win32u/input.c": r"touch|pointer|set_user_input_time",
+    "dlls/win32u/window.c": r"client_surface|surfaces_lock|surface->entry|force_present|clip_clients|layered_flags|changed|SET_WINPOS_PIXEL_FORMAT|RAW_DPI|OffsetRect. &rects.client",
 }
-FILES = ["dlls/ntdll/loader.c", "dlls/ntdll/heap.c", "dlls/ntdll/ntdll_misc.h", "include/winternl.h", "dlls/win32u/rawinput.c"]
-ONLY = {"include/winternl.h": r"LDR_DONT_CALL_DLLMAIN", "dlls/ntdll/ntdll_misc.h": r"heap"}  # just these
+NOT = ["dlls/setupapi/fakedll.c", "dlls/bcrypt/gnutls.c", "dlls/crypt32/unixlib.c", "dlls/secur32/schannel_gnutls.c"]  # how Proton fills a prefix, and Linux's halves
+ONLY = {  # just these
+    "include/winternl.h": r"LDR_DONT_CALL_DLLMAIN|unix_env|NUMA", "include/winnt.h": r"DECLSPEC_ALLOCATE", "dlls/ntdll/ntdll_misc.h": r"heap",
+    "include/wine/gdi_driver.h": r"GammaRamp", "dlls/win32u/dc.c": r"gamma", "dlls/win32u/driver.c": r"GammaRamp|default implementation", "dlls/win32u/dce.c": r"is_new|old_shape",
+    "dlls/win32u/defwnd.c": r"steamcompmgr|disable_gamescope", "dlls/win32u/message.c": r"32370|CXHACK", "dlls/win32u/ntgdi_private.h": r"aa_flags", "dlls/win32u/scroll.c": r"NotifyWinEvent",
+    "dlls/win32u/sysparams.c": r"gamma|add_virtual_mode|center|CENTER|lowres|default_sizes|1152,|960,  540|1280,  768|get_window_placement",
+    "dlls/win32u/win32u_private.h": r"get_window_placement|set_window_normal_placement|disable_gamescope",
+}
+# Games always run as under gamescope here.
+WORDS = [("(*pSetDeviceClipping)(PHYSDEV,HRGN,HRGN)", "(*pSetDeviceClipping)(PHYSDEV,HRGN)"), ("user_driver->pHasWindowManager(", "has_window_manager("),
+         ("static BOOL emulate_modelist = TRUE;\nstatic BOOL emulate_modeset = TRUE;\n", "static BOOL emulate_modeset;\n"),
+         ("int disable_gamescope_max_size_hack(void);", """int disable_gamescope_max_size_hack(void);
+static inline BOOL has_window_manager( const char *name ) { return !strcmp( name, "steamcompmgr" ); }
+extern BOOL get_float_gamma_ramp( float *ramp, LONG *serial );
+extern BOOL get_global_gamma_ramp( void *data );
+extern BOOL set_global_gamma_ramp( void *data );""")]
 
 
 def text(path):
@@ -26,7 +58,13 @@ def put(path, s):
 
 def chosen(name):
     """Valve's file without the changes that have to wait."""
-    old, new = text(BASE / name).splitlines(True), text(VALVE / name).splitlines(True)
+    new = text(VALVE / name)
+    for a, b in WORDS if name.startswith("dlls/win32u/") or name == "include/wine/gdi_driver.h" else []:
+        new = new.replace(a, b)
+    if name == "server/queue.c":  # touch, which one of the changes to take is mixed with
+        new = re.sub(r"struct pointer_state\n{.*?};\n\n", "", new, flags=re.S)
+        new = "".join(x for x in new.splitlines(True) if not re.search(r"struct pointer_state +pointer_state;|pointer_state\.pointer_id = ~0u;", x))
+    old, new = text(BASE / name).splitlines(True), new.splitlines(True)
     if name not in LATER and name not in ONLY:
         return "".join(new)
     out = []
@@ -38,17 +76,22 @@ def chosen(name):
 
 
 def merge(name):
-    first = KEEP / name
+    first, at = KEEP / name, ROOT / OWN.get(name, "wine/" + name)
     if not first.exists():
-        put(first, text(ROOT / "wine" / name))
+        put(first, text(at))
     put(KEEP / "base", text(BASE / name))
     put(KEEP / "valve", chosen(name))
     clash = subprocess.run(["git", "merge-file", "-p", first, KEEP / "base", KEEP / "valve"], capture_output=True).returncode
     done = subprocess.run(["git", "merge-file", "-p", "--ours", first, KEEP / "base", KEEP / "valve"], capture_output=True)
-    put(ROOT / "wine" / name, done.stdout.decode("utf-8", "surrogateescape"))
+    put(at, done.stdout.decode("utf-8", "surrogateescape"))
     print(name, f"({clash} places kept as Madeira has them)" if clash else "")
 
 
+for library in LIBRARIES:
+    for path in sorted((VALVE / "dlls" / library).rglob("*")):
+        name = path.relative_to(VALVE).as_posix()
+        if path.suffix in (".c", ".h", ".spec", ".rgs", ".in") and "tests" not in path.parts and name not in NOT and (BASE / name).exists() and text(path) != text(BASE / name):
+            FILES.append(name)
 for name in FILES:
     merge(name)
 

@@ -51,9 +51,10 @@ static void *resolve(void *h,const char *name) { return mode==5 ? NULL : (void *
 static bool load(void){return mode!=4;}
 static NSString *windows_folder(void){return @"synthetic/windows";}
 static NSString *put_together(NSString *s){abort();}
-static void make_prefix(NSString *p,NSString *s){abort();}
+static void make_prefix(NSString *p,NSString *s,NSString *library){abort();}
+static void link_proton(NSString *p,NSString *s){abort();}
 static bool is_32bit(NSString *s){abort();}
-static char *const *with_settings(NSString *s,char *const e[],NSMutableString *a){abort();}
+static char *const *with_settings(NSString *s,char *const e[],NSMutableString *a,NSString *beside){abort();}
 void shell_leave_debugger(void){ releases++; }
 static bool game_start(NSString *p,NSString *exe,NSString *a,NSString *dir,char *const e[],void *client,void (*over)(int)){
     starts++;

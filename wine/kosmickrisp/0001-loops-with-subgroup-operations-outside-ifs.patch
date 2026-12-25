@@ -1,0 +1,93 @@
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index 7f7b826..8afeb30 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -2110,6 +2110,53 @@ instr_to_msl(struct nir_to_msl_ctx *ctx, nir_instr *instr)
+    }
+ }
+ 
++static bool
++has_subgroup_op(nir_loop *loop)
++{
++   nir_foreach_block_in_cf_node(block, &loop->cf_node) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type == nir_instr_type_intrinsic &&
++             nir_intrinsic_has_semantic(nir_instr_as_intrinsic(instr),
++                                        NIR_INTRINSIC_SUBGROUP))
++            return true;
++      }
++   }
++   return false;
++}
++
++static void
++if_to_msl(struct nir_to_msl_ctx *ctx, nir_if *nif, bool then, const char *end)
++{
++   P(ctx, then ? "if (" : "if (!(");
++   src_to_msl(ctx, &nif->condition);
++   P(ctx, then ? ") %s\n" : ")) %s\n", end);
++}
++
++/* When threads leave a loop at different times and the loop is within an if,
++ * subgroup operations in it give the threads of a later iteration the result
++ * of an earlier one. (Seen with Metal on iOS 27.3.1, A16, in Godot's
++ * cluster_render.glsl.) A loop that is not within an if is right. All variables
++ * belong to the function, so the ifs around the loop can end before it and
++ * start again after it. Threads that they keep out leave the loop at once. */
++#define MAX_IFS 32
++static unsigned
++loop_outside_ifs(nir_loop *loop, nir_if **ifs, bool *then)
++{
++   unsigned count = 0;
++   if (!has_subgroup_op(loop))
++      return 0;
++   for (nir_cf_node *node = &loop->cf_node;
++        node->parent->type == nir_cf_node_if && count < MAX_IFS;
++        node = node->parent) {
++      nir_if *nif = nir_cf_node_as_if(node->parent);
++      then[count] = false;
++      foreach_list_typed(nir_cf_node, child, node, &nif->then_list)
++         then[count] |= child == node;
++      ifs[count++] = nif;
++   }
++   return count;
++}
++
+ static void
+ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+ {
+@@ -2145,6 +2192,13 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+    case nir_cf_node_loop: {
+       nir_loop *loop = nir_cf_node_as_loop(node);
+       assert(!nir_loop_has_continue_construct(loop));
++      nir_if *ifs[MAX_IFS];
++      bool then[MAX_IFS];
++      unsigned if_count = loop_outside_ifs(loop, ifs, then);
++      for (unsigned i = 0; i < if_count; i++) {
++         ctx->indentlevel--;
++         P_IND(ctx, "}\n");
++      }
+       /* KK_WORKAROUND_2 */
+       if (ctx->disabled_workarounds & BITFIELD64_BIT(2)) {
+          P_IND(ctx, "while (true) {\n");
+@@ -2155,11 +2209,20 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+                UINT64_MAX);
+       }
+       ctx->indentlevel++;
++      for (unsigned i = if_count; i-- > 0;) {
++         P_INDENT(ctx);
++         if_to_msl(ctx, ifs[i], !then[i], "break;");
++      }
+       foreach_list_typed(nir_cf_node, node, node, &loop->body) {
+          cf_node_to_metal(ctx, node);
+       }
+       ctx->indentlevel--;
+       P_IND(ctx, "}\n");
++      for (unsigned i = if_count; i-- > 0;) {
++         P_INDENT(ctx);
++         if_to_msl(ctx, ifs[i], then[i], "{");
++         ctx->indentlevel++;
++      }
+       break;
+    }
+    case nir_cf_node_function:
