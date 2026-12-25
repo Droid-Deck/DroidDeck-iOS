@@ -1418,5 +1418,16 @@ swap("wine/dlls/ntdll/locale.c", [
     }
 """),
 ])
+# Memory that is given back in part of an iPhone's page is zeroed by hand. A program may have made it read-only before (Chromium's V8: NW.js games),
+# and the write would fail for ever, with the lock held that all memory calls take.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("""            memset( p, 0, next - p );
+            zeroed += next - p;""", """            char *host = ROUND_ADDR( p, host_page_mask );
+            int prot = get_unix_prot( get_host_page_vprot( p ));
+            if (!(prot & PROT_WRITE)) mprotect( host, host_page_size, PROT_READ | PROT_WRITE );
+            memset( p, 0, next - p );
+            if (!(prot & PROT_WRITE)) mprotect( host, host_page_size, prot );
+            zeroed += next - p;"""),
+])
 # Vulkan is always there, as in Proton (Vulkan.m). Its files are with all others (ours.txt), and need no folder of their own.
 swap("app/Madeira/WineProcessBridge.m", [("            madeira_setup_vulkan(fm, prefix, bundlePath, use_arm64ec);", "            (void)madeira_setup_vulkan;")])
