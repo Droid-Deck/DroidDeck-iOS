@@ -34,7 +34,7 @@ static void heard(uint32_t type, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_
         os_unfair_lock_unlock(&lock);
     }
 }
-static void where(char *out, size_t n, void *pc) {
+void where(char *out, size_t n, void *pc) {
     Dl_info i;
     if (!dladdr(pc, &i)) { snprintf(out, n, "%p", pc); return; }
     const char *f = strrchr(i.dli_fname, '/');

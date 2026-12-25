@@ -66,6 +66,29 @@ void catch_crashes(void) {
     }
 }
 static void say(NSString *s) { tell("%s", s.UTF8String); dispatch_async(dispatch_get_main_queue(), ^{ title.text = s; [title_in addSubview:title]; }); }
+extern void where(char *out, size_t n, void *pc);  // Leaks.m
+static thread_t loading;  // the thread that loads Steam and then runs it
+// Where that thread is, for a start that shows nothing. Not for the main thread: naming an address takes dyld's lock, which the loading thread may hold.
+static void tell_where(void) {
+    arm_thread_state64_t a; mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+    uintptr_t at[12]; int deep = 0;
+    if (!loading || thread_suspend(loading)) return;
+    if (!thread_get_state(loading, ARM_THREAD_STATE64, (thread_state_t)&a, &n)) {
+        at[deep++] = a.__pc; at[deep++] = a.__lr;
+        uintptr_t frame[2]; vm_size_t got; vm_address_t fp = a.__fp;
+        while (deep < 12 && fp && !vm_read_overwrite(mach_task_self(), fp, sizeof frame, (vm_address_t)frame, &got) && frame[1]) {
+            at[deep++] = frame[1];
+            if (frame[0] <= fp) break;
+            fp = frame[0];
+        }
+    }
+    thread_resume(loading);
+    for (int i = 0; i < deep; i++) {
+        char name[200];
+        where(name, sizeof name, (void *)(at[i] & 0xFFFFFFFFF));
+        tell("loading is at %s", name);
+    }
+}
 // The title stays in front of Steam's screen until there is something on it.
 static void watch_start(void) {
     __block bool warned = false;
@@ -81,6 +104,7 @@ static void watch_start(void) {
             warned = true;
             say(@"Steam shows no picture yet.\nIf it stays like this, close the app and open it again.\nThe log under Help tells what happened.");
             tell("%zu MB of memory left", left);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ tell_where(); });
         }
     }];
 }
@@ -216,6 +240,7 @@ static void not_loaded(NSString *what) {
 }
 extern void cef_host_show(UIView *in, NSString *steam), cef_host_fit(void), cef_host_start(void);
 static void run(void) {
+    loading = mach_thread_self();
     if (game_test()) return;
     // SteamOS's own first setup is about plugging in a keyboard and updating the system.
     for (NSString *n in @[@"CompletedOOBEStage1", @"CompletedOOBE"]) registry_default(n, @"1");
@@ -232,7 +257,7 @@ static void run(void) {
         lib = valve_load(name);
         if (!lib) { not_loaded(@"A Steam library did not load."); return; }
     }
-    probe_log("all of Steam's libraries loaded");
+    tell("Steam's libraries are loaded");
     int (*serve)(int, char **) = valve_program("ipcserver");
     if (serve) {
         NSThread *t = [[NSThread alloc] initWithBlock:^{ char *args[] = {"ipcserver", NULL}; serve(1, args); }];
@@ -240,10 +265,12 @@ static void run(void) {
     }
     catch_crashes();
     cef_host_start();
+    tell("the browser has started");
     game_prepare();
     // Everything that brings code is loaded by now, so what unlocked the app can go. Without a debugger the app is faster, and StikDebug can go to sleep.
     // Development only: with Documents/debugger.txt it stays, to show crashes on the PC.
     if (!cef_host_load()) { not_loaded(@"Steam's web browser did not load."); return; }
+    tell("Steam's browser is loaded");
     valve_load_rest();
     if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
     int (*start)(int, const char **, void *) = dlsym(lib, "SteamDllMainEx");
