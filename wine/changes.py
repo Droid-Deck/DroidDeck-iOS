@@ -1541,3 +1541,100 @@ swap("/work/mesa/src/gallium/drivers/zink/zink_pipeline.c", [
       }
       if (!screen->info.have_EXT_extended_dynamic_state"""),
 ])
+# As in Proton: a thread is not inside a call into FEX while it waits in ReadFile. It stayed so, and whoever asked for its registers waited for the read to end.
+swap("wine/dlls/ntdll/signal_arm64ec.c", [
+    ("""        pBTCpu64NotifyReadFile( handle, buffer, length, FALSE, 0 );
+        status = syscall_NtReadFile( handle, event, apc, apc_user, io, buffer, length, offset, key );
+        if (pBTCpu64NotifyReadFile) pBTCpu64NotifyReadFile( handle, buffer, length, TRUE, status );
+        leave_syscall_callback();
+        return status;
+    }
+    return syscall_NtReadFile( handle, event, apc, apc_user, io, buffer, length, offset, key );
+""", """        pBTCpu64NotifyReadFile( handle, buffer, length, FALSE, 0 );
+        leave_syscall_callback();
+    }
+    status = syscall_NtReadFile( handle, event, apc, apc_user, io, buffer, length, offset, key );
+    if (pBTCpu64NotifyReadFile && enter_syscall_callback())
+    {
+        pBTCpu64NotifyReadFile( handle, buffer, length, TRUE, status );
+        leave_syscall_callback();
+    }
+    return status;
+"""),
+])
+# The next vectored handler is found after the one that runs, which may remove it (as in newer Wine).
+swap("wine/dlls/ntdll/exception.c", [
+    ("""        entry = entry->Flink;
+        ++*handler->count;
+""", """        ++*handler->count; /* droiddeck: the next one is read after the handler */
+"""),
+    ("""        if (!--*handler->count)  /* removed during execution */""", """        entry = handler->entry.Flink; /* droiddeck */
+        if (!--*handler->count)  /* removed during execution */"""),
+])
+# As in Proton: an AnyCPU .NET program is an x64 process, with Mono's x64 parts. Madeira made it a plain ARM64 one, which has no mscoree.dll, and so
+# ran it as 32-bit: it then picked its 32-bit DLLs, and failed where a game ships only the 64-bit ones.
+swap("build/wineserver/mapping_ios.c", [
+    ('snprintf( file, sizeof(file), "%s/aarch64-windows/mscoree.dll", tok )', 'snprintf( file, sizeof(file), "%s/arm64ec-windows/mscoree.dll", tok )'),
+    ("""            current->process->machine = (view->image.image_flags & IMAGE_FLAGS_ComPlusNativeReady) ?
+                                         native_machine : req->machine;
+""", """            current->process->machine = (view->image.image_flags & IMAGE_FLAGS_ComPlusNativeReady) ?
+                                         (native_machine == IMAGE_FILE_MACHINE_ARM64 ? IMAGE_FILE_MACHINE_AMD64 : native_machine) : req->machine;
+"""),
+])
+swap("build/ntdll-unix/loader_ios.c", [
+    ("    if (pe_info->image_flags & IMAGE_FLAGS_ComPlusNativeReady) machine = native_machine;\n",
+     "    if (pe_info->image_flags & IMAGE_FLAGS_ComPlusNativeReady) machine = native_machine == IMAGE_FILE_MACHINE_ARM64 ? IMAGE_FILE_MACHINE_AMD64 : native_machine;\n"),
+    ("            info->Machine = native_machine;\n            status = STATUS_SUCCESS;\n",
+     "            info->Machine = native_machine == IMAGE_FILE_MACHINE_ARM64 ? IMAGE_FILE_MACHINE_AMD64 : native_machine;\n            status = STATUS_SUCCESS;\n"),
+])
+swap("build/ntdll-unix/process_ios.c", [
+    ("                             ? native_machine : args->pe_info.machine;\n",
+     "                             ? (native_machine == IMAGE_FILE_MACHINE_ARM64 ? IMAGE_FILE_MACHINE_AMD64 : native_machine) : args->pe_info.machine;\n"),
+])
+# A game that is told of fewer processors (WINE_CPU_TOPOLOGY above) is never told that it runs on one past them.
+swap("build/ntdll-unix/thread_ios.c", [
+    ("        pthread_cpu_number_np( &cpu_id );\n        return cpu_id;\n",
+     "        pthread_cpu_number_np( &cpu_id );\n        return cpu_id % NtCurrentTeb()->Peb->NumberOfProcessors;\n"),
+])
+# The same for the header that is read before Wine starts: an AnyCPU .NET program names i386 there, and only its .NET header says otherwise.
+swap("app/Madeira/WineProcessBridge.m", [
+    ("""/* IMAGE_FILE_HEADER.Machine, read off disk (MZ -> e_lfanew -> "PE\\0\\0").
+""", """/* Is the i386 image at pe an IL-only .NET one that does not ask for 32 bits? Windows runs those as 64-bit. */
+static int droiddeck_anycpu(FILE *f, uint32_t pe)
+{
+    unsigned char head[24], opt[224], s[40], clr[20];
+    uint32_t rva, at, i, sections, opt_size;
+
+    if (fseek(f, (long)pe, SEEK_SET) || fread(head, 1, sizeof(head), f) != sizeof(head)) return 0;
+    sections = head[6] | (head[7] << 8);
+    opt_size = head[20] | (head[21] << 8);
+    if (opt_size < sizeof(opt) || fread(opt, 1, sizeof(opt), f) != sizeof(opt)) return 0;
+    if (opt[0] != 0x0b || opt[1] != 0x01 || opt[92] < 15) return 0;  /* PE32 with a .NET entry */
+    memcpy(&rva, opt + 208, 4);
+    if (!rva) return 0;
+    for (i = 0; i < sections && i < 96; i++)
+    {
+        uint32_t size, start, raw;
+        if (fseek(f, (long)(pe + 24 + opt_size + i * 40), SEEK_SET) || fread(s, 1, sizeof(s), f) != sizeof(s)) return 0;
+        memcpy(&size, s + 8, 4);
+        memcpy(&start, s + 12, 4);
+        memcpy(&raw, s + 20, 4);
+        if (rva < start || rva >= start + size) continue;
+        at = raw + (rva - start);
+        if (fseek(f, (long)at, SEEK_SET) || fread(clr, 1, sizeof(clr), f) != sizeof(clr)) return 0;
+        return (clr[16] & 1) && !(clr[16] & 2);  /* IL only, not 32 bits required */
+    }
+    return 0;
+}
+
+/* IMAGE_FILE_HEADER.Machine, read off disk (MZ -> e_lfanew -> "PE\\0\\0").
+"""),
+    ("""            machine = (uint16_t)(pe[4] | (pe[5] << 8));
+    }
+    fclose(f);
+""", """            machine = (uint16_t)(pe[4] | (pe[5] << 8));
+        if (machine == 0x014c && droiddeck_anycpu(f, lfanew)) machine = 0x8664;
+    }
+    fclose(f);
+"""),
+])
