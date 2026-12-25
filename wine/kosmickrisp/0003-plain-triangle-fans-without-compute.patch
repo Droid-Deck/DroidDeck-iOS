@@ -1,0 +1,62 @@
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -2054,6 +2054,49 @@
+    return draw;
+ }
+ 
++/* Metal has no triangle fans. Unrolling them on the GPU takes a compute pass, which ends the render pass and starts it again: a game that draws its
++ * walls as fans (GZDoom) did that many times a frame, each time writing all attachments out and reading them back. For a plain draw the vertex numbers
++ * are known here, so the triangle list is written now. The first vertex of each triangle is the one Vulkan takes flat values from. */
++static void
++kk_list_fan(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
++{
++   const VkDrawIndirectCommand draw = data->draws[0];
++   if (draw.vertexCount < 3 || draw.vertexCount > 4096)
++      return;
++
++   const uint32_t count = (draw.vertexCount - 2) * 3;
++   struct kk_ptr list = kk_pool_alloc(cmd, count * sizeof(uint32_t), sizeof(uint32_t));
++   if (unlikely(!list.cpu))
++      return;
++
++   uint32_t *out = list.cpu;
++   for (uint32_t i = 0; i < draw.vertexCount - 2; i++) {
++      if (data->flatshade_first) {
++         *out++ = i + 1;
++         *out++ = i + 2;
++         *out++ = 0;
++      } else {
++         *out++ = i + 2;
++         *out++ = 0;
++         *out++ = i + 1;
++      }
++   }
++
++   data->prim = MESA_PRIM_TRIANGLES;
++   data->index_buffer.addr = list.gpu;
++   data->index_buffer.range = count * sizeof(uint32_t);
++   data->index_buffer_el_size_B = sizeof(uint32_t);
++   data->indexed = true;
++   data->restart = false;
++   data->flatshade_first = true;
++   data->indexed_draws[0] = (VkDrawIndexedIndirectCommand){
++      .indexCount = count,
++      .instanceCount = draw.instanceCount,
++      .vertexOffset = draw.firstVertex,
++      .firstInstance = draw.firstInstance,
++   };
++}
++
+ static void
+ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+ {
+@@ -2072,6 +2115,9 @@
+ 
+    bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
+ 
++   if (data->prim == MESA_PRIM_TRIANGLE_FAN && !tess && !data->indirect && !data->indexed && data->draw_count == 1)
++      kk_list_fan(cmd, data);
++
+    /* Unroll geometry. Skip draw if we fail. */
+    if (requires_unroll(cmd, data) && !kk_unroll_geometry(cmd, data))
+       return;
