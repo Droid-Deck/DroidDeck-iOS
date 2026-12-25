@@ -146,7 +146,7 @@ bool game_start(NSString *prefix, NSString *program, NSString *arguments, NSStri
 extern NSDictionary *proton_settings(NSString *script, char *const given[], NSMutableArray *arguments);  // Proton.m
 static const char *value(char *const env[], const char *name);
 extern bool gamescope_size(const char *app, int *w, int *h);  // Gamescope.m
-static char *const *with_settings(NSString *script, char *const env[], NSMutableString *arguments) {
+static char *const *with_settings(NSString *script, char *const env[], NSMutableString *arguments, NSString *beside) {
     NSMutableArray *more = [NSMutableArray new];
     NSMutableDictionary *settings = [proton_settings(script, env, more) mutableCopy];
     if (has_direct3d12()) {
@@ -154,6 +154,10 @@ static char *const *with_settings(NSString *script, char *const env[], NSMutable
         settings[@"WINEDLLOVERRIDES"] = [others stringByAppendingString:@";d3d12,d3d12core=n"];
         if (!settings[@"VKD3D_FEATURE_LEVEL"] && !value(env, "VKD3D_FEATURE_LEVEL")) settings[@"VKD3D_FEATURE_LEVEL"] = @"12_0";  // all but tiled resources, which are asked for apart
     }
+    // A game that ships dgVoodoo for DirectDraw (Syberia) crashes in it on our Direct3D 11, and Wine's own DirectDraw runs it. A choice in the launch options stays.
+    NSString *overrides = settings[@"WINEDLLOVERRIDES"] ?: @(value(env, "WINEDLLOVERRIDES") ?: "");
+    if (![overrides containsString:@"ddraw"] && [NSFileManager.defaultManager fileExistsAtPath:[beside stringByAppendingPathComponent:@"dgVoodoo.conf"]])
+        settings[@"WINEDLLOVERRIDES"] = [overrides stringByAppendingString:@";ddraw,d3dimm=b"];
     int w, h;
     if (gamescope_size(value(env, "SteamAppId"), &w, &h)) { settings[@"MADEIRA_SCREEN_W"] = @(w).stringValue; settings[@"MADEIRA_SCREEN_H"] = @(h).stringValue; }
     for (NSString *m in more) [arguments appendFormat:@" %@", m];
@@ -194,7 +198,7 @@ bool game_test(void) {
     // As when Steam runs: with a debugger every exception and signal stops the whole app.
     extern void shell_leave_debugger(void);
     if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
-    game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments) : given, NULL, NULL);
+    game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments, nil) : given, NULL, NULL);
     return true;
 }
 // What Steam asks for when it starts a game with our compatibility tool: run waitforexitandrun <program> <arguments>. As with Proton, the game's Windows
@@ -377,7 +381,7 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     // As Proton does: Valve's steam.exe prepares what a game expects of a running Steam, starts the game and ends with it.
     NSMutableString *arguments = [NSMutableString stringWithFormat:@"\"%@\"", windows_path(program, library)];
     for (int i = 3; i < n; i++) [arguments appendFormat:strpbrk(argv[i], " \t") || !*argv[i] ? @" \"%s\"" : @" %s", argv[i]];
-    env = with_settings(@(argv[0]), env, arguments);
+    env = with_settings(@(argv[0]), env, arguments, program.stringByDeletingLastPathComponent);
     NSArray *parts = own ? nil : [[program substringFromIndex:NSMaxRange(at)] pathComponents];  // common/<game>/...
     NSString *game = parts.count > 2 && !evaluator ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
     game_over = over;
