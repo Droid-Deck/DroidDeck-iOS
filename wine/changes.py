@@ -1638,3 +1638,32 @@ static int droiddeck_anycpu(FILE *f, uint32_t pe)
     fclose(f);
 """),
 ])
+# A game's own DLL gives way to Wine's when WINEDLLOVERRIDES or the registry says builtin. Madeira's loader skipped that part of load_builtin(), so only
+# "disabled" did anything: it is refused as Madeira refuses other DLLs of a program's folder, and the search goes on to the system's.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("static BOOL ios_ucrt_shadow_refused( HANDLE handle, const struct pe_image_info *pi )\n{",
+     """static BOOL droiddeck_override_refused( HANDLE handle, const struct pe_image_info *pi )
+{
+    struct pe_image_info *info = NULL;
+    unsigned int sec_flags;
+    mem_size_t full_size;
+    HANDLE shared_file = 0;
+    UNICODE_STRING nt_name;
+    ANSI_STRING exp_name;
+    BOOL ret;
+
+    if (pi->wine_builtin || pi->wine_fakedll) return FALSE;
+    memset( &nt_name, 0, sizeof(nt_name) );
+    if (get_mapping_info( handle, SECTION_QUERY, &sec_flags, &full_size, &shared_file, &info, &nt_name, &exp_name )) return FALSE;
+    if (shared_file) NtClose( shared_file );
+    if (!info) return FALSE;
+    ret = nt_name.Length && !ios_path_in_windows( nt_name.Buffer, nt_name.Length / sizeof(WCHAR) ) && get_load_order( &nt_name ) == LO_BUILTIN;
+    free( info );
+    return ret;
+}
+
+static BOOL ios_ucrt_shadow_refused( HANDLE handle, const struct pe_image_info *pi )
+{"""),
+    ("    if (!status && is_image && ios_ucrt_shadow_refused( handle, &image_info ))\n",
+     "    if (!status && is_image && (ios_ucrt_shadow_refused( handle, &image_info ) || droiddeck_override_refused( handle, &image_info )))\n"),
+])
