@@ -189,7 +189,7 @@ bool game_test(void) {
     for (NSUInteger i = 3; i < line.count; i++) if ([line[i] containsString:@"="]) given[n++] = strdup(line[i].UTF8String);
     given[n] = NULL;
     NSMutableString *arguments = [line[1] mutableCopy];
-    if (proton) make_prefix(proton, prefix, nil);
+    if (proton) { make_prefix(proton, prefix, nil); link_proton(proton, prefix); }
     if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "2", 1);
     // As when Steam runs: with a debugger every exception and signal stops the whole app.
     extern void shell_leave_debugger(void);
