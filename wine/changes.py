@@ -1381,5 +1381,42 @@ swap("/work/mesa/src/gallium/drivers/zink/zink_resource.c", [("""
    if (templ->target == PIPE_TEXTURE_CUBE)
       ici->arrayLayers *= 6;
 }""", "\n   /* six layers already */\n}")])
+# A program's manifest can ask for UTF-8 as its code page (Ren'Py's does). It is read before the code pages are set up the first time: FEX's library brings
+# kernelbase, which takes them as they are then. And UTF-8 has no table, so the one of the first time has to go.
+swap("wine/dlls/ntdll/loader.c", [
+    ("""        locale_init();
+        ERR( "loader_init: [iOS] early""", """        actctx_init();
+        locale_init();
+        ERR( "loader_init: [iOS] early"""),
+    ("""        actctx_init();
+        locale_init();
+        if (needs_elevation())""", """#ifndef __arm64ec__
+        actctx_init();
+#endif
+        locale_init();
+        if (needs_elevation())"""),
+])
+swap("wine/dlls/ntdll/locale.c", [
+    ("""        if (peb64) peb64->AnsiCodePageData = PtrToUlong( ansi_ptr );
+    }
+""", """        if (peb64) peb64->AnsiCodePageData = PtrToUlong( ansi_ptr );
+    }
+    else
+    {
+        NtCurrentTeb()->Peb->AnsiCodePageData = NULL;
+        if (peb64) peb64->AnsiCodePageData = 0;
+    }
+"""),
+    ("""        if (peb64) peb64->OemCodePageData = PtrToUlong( oem_ptr );
+    }
+""", """        if (peb64) peb64->OemCodePageData = PtrToUlong( oem_ptr );
+    }
+    else
+    {
+        NtCurrentTeb()->Peb->OemCodePageData = NULL;
+        if (peb64) peb64->OemCodePageData = 0;
+    }
+"""),
+])
 # Vulkan is always there, as in Proton (Vulkan.m). Its files are with all others (ours.txt), and need no folder of their own.
 swap("app/Madeira/WineProcessBridge.m", [("            madeira_setup_vulkan(fm, prefix, bundlePath, use_arm64ec);", "            (void)madeira_setup_vulkan;")])

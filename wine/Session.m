@@ -83,7 +83,17 @@ void *mmap(void *at, size_t size, int protection, int flags, int fd, off_t offse
 }
 // Addresses of the browser's that it does not use (app/MacIpc.m). They are never free, only empty.
 static uint64_t lent, lent_end, windows, windows_end;
-static bool session_is_lent(uint64_t at) { return (at >= lent && at < lent_end) || (at >= windows && at < windows_end); }
+// And the place of programs that cannot be moved (app/shell.m). To Wine it is free where Wine has nothing, to everybody else never.
+static uint64_t fixed, fixed_end;
+static bool session_is_lent(uint64_t at) { return (at >= lent && at < lent_end) || (at >= windows && at < windows_end) || (at >= fixed && at < fixed_end); }
+static int flags_there(uint64_t at, uint64_t size, int flags) {
+    if (flags & VM_FLAGS_ANYWHERE || at < fixed || at + size > fixed_end) return flags;
+    bool taken = false;
+    os_unfair_lock_lock(&places_lock);
+    for (int i = 0; i < places && !taken; i++) taken = place[i].from < at + size && place[i].to > at;
+    os_unfair_lock_unlock(&places_lock);
+    return taken ? flags : flags | VM_FLAGS_OVERWRITE;
+}
 static int give_back(uint64_t at, uint64_t size) {
     if (!session_is_lent(at) || !session_is_lent(at + size - 1)) return REAL(munmap)((void *)at, size);
     return REAL(mmap)((void *)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED ? -1 : 0;
@@ -121,7 +131,7 @@ kern_return_t vm_map(vm_map_t task, vm_address_t *at, vm_size_t size, vm_address
 }
 kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit);
 kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit) {
-    AND_MARK(REAL(mach_vm_map)(task, at, size, mask, flags, object, offset, copy, now, most, inherit), at, size);
+    AND_MARK(REAL(mach_vm_map)(task, at, size, mask, flags_there(*at, size, flags), object, offset, copy, now, most, inherit), at, size);
 }
 kern_return_t vm_remap(vm_map_t task, vm_address_t *at, vm_size_t size, vm_address_t mask, int flags, vm_map_t from, vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
     AND_MARK(REAL(vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
@@ -495,6 +505,10 @@ bool session_begin(NSString *folder) {
         pthread_key_create(&living, leaving);
         save_variables([folder stringByAppendingPathComponent:@"windows.state"]);
         started = true;
+        size_t (*place)(uint64_t *) = dlsym(RTLD_DEFAULT, "fixed_place"), size = place ? place(&fixed) : 0;
+        char text[40];
+        snprintf(text, sizeof text, "%llx:%zx", fixed, size);
+        if (size) { fixed_end = fixed + size; setenv("WINE_IOS_EXE_WINDOW", text, 1); }
     }
     if (unclean) { note("windows: the last program left something behind; the app has to be started again"); return false; }
     over = false; helpers = 0;

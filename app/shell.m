@@ -29,6 +29,16 @@ void note(const char *fmt, ...) {
 }
 const char *shell_last_note(void) { return last_note; }
 
+// Most 64-bit Windows programs that cannot be moved have to lie here. It is kept for them from the first moment on, before the system puts something there
+// (wine/Session.m).
+static vm_address_t fixed_at = 0x140000000;
+static vm_size_t fixed_size;
+__attribute__((constructor(101))) static void keep_fixed_place(void) {
+    for (vm_size_t n = 256 << 20; n && !fixed_size; n -= 16 << 20) if (!vm_allocate(mach_task_self(), &fixed_at, n, VM_FLAGS_FIXED)) fixed_size = n;
+    if (fixed_size) vm_protect(mach_task_self(), fixed_at, fixed_size, false, VM_PROT_NONE);
+}
+EX size_t fixed_place(uint64_t *at) { *at = fixed_at; return fixed_size; }
+
 // Code that is not signed. From iOS 26 on it runs only from pages that a debugger has written to, so the debugger is asked for each range.
 
 __attribute__((naked, noinline)) static void *ask(void *at, size_t n, const void *from, uint64_t what) {
