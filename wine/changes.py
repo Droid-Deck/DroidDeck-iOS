@@ -1685,3 +1685,16 @@ swap("wine/dlls/ntdll/unix/file.c", [
             /* async I/O doesn't make sense on regular files */
             while ((result = virtual_locked_pread("""),
 ])
+
+# 3 of FEX's 4 GB are held for a 32-bit program when the game's folder has one, also a helper such as SUPERHOT's ffmpeg.exe. A 64-bit program that filled the
+# rest got nothing, and FEX wrote into the null it was given: give it the held part before it fails.
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("""                if ((ptr = find_reserved_free_area_outside_preloader( a_start, a_end, size, top_down, align_mask ))) break;
+                continue;
+""",
+     """                if ((ptr = find_reserved_free_area_outside_preloader( a_start, a_end, size, top_down, align_mask ))) break;
+                if (fex_arena_request_is_own( limit_low, limit_high ) && a_end != end &&
+                    (ptr = find_reserved_free_area_outside_preloader( a_start, end, size, top_down, align_mask ))) break;
+                continue;
+"""),
+])
