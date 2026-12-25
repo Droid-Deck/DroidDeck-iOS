@@ -47,14 +47,16 @@ int main(void) { @autoreleasepool {
     accept=NO;
     if(!dispatch_request() || rejected!=1 || finished || done) errors++;
     accept=YES;
-    for(int i=0;i<2;i++){
-        int code=i?23:0;
+    // Windows.m also reports -1 if the server never became ready.
+    const int results[]={0,23,-1};
+    for(int i=0;i<3;i++){
+        int code=results[i];
         if(!dispatch_request() || finished!=i || !done) errors++;
         if(done) done(code);
         if(finished!=i+1 || status!=code) errors++;
     }
     printf("requests=%d rejected=%d completions=%d unexpected=%d errors=%d\n",calls,rejected,finished,unexpected,errors);
-    return errors || calls!=3 || rejected!=1 || unexpected;
+    return errors || calls!=4 || rejected!=1 || unexpected;
 }}
 '''
 Path(sys.argv[1]).write_text(test)
