@@ -232,6 +232,8 @@ static NSArray<NSString *> *split(NSString *text, NSString *at) {
     if (chosen.length) { tso = [chosen containsString:@"TSOEnabled:1"] ? @"1" : @"0"; blocks = [chosen containsString:@"Multiblock:1"] ? @"1" : @"0"; }
     if (tso.length && !env[@"FEX_TSOENABLED"]) env[@"FEX_TSOENABLED"] = tso;
     if (blocks.length && !env[@"FEX_MULTIBLOCK"]) env[@"FEX_MULTIBLOCK"] = blocks;
+    // PROTON_USE_WINED3D: Proton's script then takes Wine's Direct3D over DXVK's. Ours over DXMT's is Direct3D 9, the one there is a second of.
+    if ([config containsObject:@"wined3d"] && !env[@"MADEIRA_D3D9"]) env[@"MADEIRA_D3D9"] = @"wined3d";
     NSMutableDictionary *new = [NSMutableDictionary new];
     for (NSString *n in env) if (![env[n] isEqual:steam[n]]) new[n] = env[n];
     return new;
