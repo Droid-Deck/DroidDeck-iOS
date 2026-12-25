@@ -350,11 +350,13 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     evaluator = [program hasSuffix:@"/legacycompat/iscriptevaluator.exe"];
     if (evaluator) at = [program rangeOfString:@"/legacycompat/"];
     const char *id = value(env, "SteamAppId") ?: value(env, "STEAM_COMPAT_APP_ID"), *data = value(env, "STEAM_COMPAT_DATA_PATH");
+    // EA's games are started by a link, which Proton's steam.exe hands to the EA app: there is no file, and the game's folder is what Steam says it is.
+    bool link = [program rangeOfString:@"://"].location != NSNotFound;
     // One that was added to Steam by hand has its Windows folder in Steam's own library and no number. The app's folder may have moved since.
-    bool own = at.location == NSNotFound && data;
-    NSRange in = own ? [@(data) rangeOfString:@"/steamapps/compatdata/"] : at;
+    bool own = !link && at.location == NSNotFound && data;
+    NSRange in = own || (link && data) ? [@(data) rangeOfString:@"/steamapps/compatdata/"] : at;
     if (in.location == NSNotFound || !(id || own)) { probe_log("game: no library or number for %s", argv[2]); return false; }
-    NSString *library = [own ? @(data) : program substringToIndex:in.location];
+    NSString *library = [own || (link && data) ? @(data) : program substringToIndex:in.location];
     if (own) {
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
         NSRange d = [program rangeOfString:@"/Documents/"];
@@ -384,11 +386,13 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
         [fm createSymbolicLinkAtPath:link withDestinationPath:links[link] error:nil];
     }
     // As Proton does: Valve's steam.exe prepares what a game expects of a running Steam, starts the game and ends with it.
-    NSMutableString *arguments = [NSMutableString stringWithFormat:@"\"%@\"", windows_path(program, library)];
+    NSMutableString *arguments = [NSMutableString stringWithFormat:@"\"%@\"", link ? program : windows_path(program, library)];
     for (int i = 3; i < n; i++) [arguments appendFormat:strpbrk(argv[i], " \t") || !*argv[i] ? @" \"%s\"" : @" %s", argv[i]];
-    env = with_settings(@(argv[0]), env, arguments, program.stringByDeletingLastPathComponent);
-    NSArray *parts = own ? nil : [[program substringFromIndex:NSMaxRange(at)] pathComponents];  // common/<game>/...
-    NSString *game = parts.count > 2 && !evaluator ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : program.stringByDeletingLastPathComponent;
+    const char *installed = value(env, "STEAM_COMPAT_INSTALL_PATH");
+    NSString *beside = link ? (installed ? @(installed) : library) : program.stringByDeletingLastPathComponent;
+    env = with_settings(@(argv[0]), env, arguments, beside);
+    NSArray *parts = own || link ? nil : [[program substringFromIndex:NSMaxRange(at)] pathComponents];  // common/<game>/...
+    NSString *game = parts.count > 2 && !evaluator ? [NSString stringWithFormat:@"%@/steamapps/%@/%@", library, parts[0], parts[1]] : beside;
     game_over = over;
     const char *name = value(env, "SteamUser") ?: value(env, "SteamAppUser");
     login_name = name ? @(name) : nil;
@@ -404,9 +408,10 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     // A 32-bit program needs 4 GB of addresses in one place, which has to be taken before anything else of the game is there
     // for each that runs: often a launcher and the game. The program for install scripts has a service that starts an installer, which may start
     // Windows Installer, that a helper, and that a program of the installer's.
-    if (evaluator || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator ? "5" : "2", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
+    // The EA app is several programs and services before the game, like an install script.
+    if (evaluator || link || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator || link ? "5" : "2", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
-    return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, evaluator ? @"C:\\Program Files (x86)\\Steam" : windows_path(folder && *folder ? @(folder) : program.stringByDeletingLastPathComponent, library), env, steamclient, ended);
+    return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, evaluator ? @"C:\\Program Files (x86)\\Steam" : windows_path(folder && *folder ? @(folder) : beside, library), env, steamclient, ended);
 }
 // Steam itself says nothing when a game does not start or ends at once.
 static UIWindow *telling;
