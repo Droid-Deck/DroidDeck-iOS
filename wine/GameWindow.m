@@ -17,9 +17,10 @@
 + (Class)layerClass { return GameLayer.class; }
 @end
 
-@interface GameScreen : UIViewController
+@interface GameScreen : UIViewController <UIPointerInteractionDelegate>
 @property(nonatomic) GamePicture *picture;
 @property(nonatomic) CALayer *cursor;
+@property(nonatomic) BOOL right;  // the button that is down is a mouse's right one
 @end
 static UIWindow *window;
 static CADisplayLink *frames;
@@ -46,6 +47,12 @@ static __weak UIWindow *before;
     self.cursor.actions = @{@"position": NSNull.null, @"bounds": NSNull.null, @"contents": NSNull.null, @"hidden": NSNull.null};
     [self.picture.layer addSublayer:self.cursor];
     madeira_display_set_layer(layer);
+    [self.view addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
+    UIPanGestureRecognizer *wheel = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(wheel:)];
+    wheel.allowedScrollTypesMask = UIScrollTypeMaskAll;
+    wheel.allowedTouchTypes = @[];  // scrolling only: a finger that drags is the mouse
+    [self.view addGestureRecognizer:wheel];
+    [self.view addInteraction:[[UIPointerInteraction alloc] initWithDelegate:self]];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(modeChanged) name:MadeiraDisplayModeChangedNotification object:nil];
 }
 - (void)modeChanged { dispatch_async(dispatch_get_main_queue(), ^{ [self.view setNeedsLayout]; }); }
@@ -80,14 +87,36 @@ static __weak UIWindow *before;
     if (!winios_game_client_rect(&x, &y, &w, &h)) { x = y = 0; winios_screen_size(&w, &h); }
     return CGRectMake(x, y, w, h);
 }
-- (void)touch:(NSSet<UITouch *> *)touches with:(void (*)(int, int))post {
-    CGPoint p = [touches.anyObject locationInView:self.picture];
+// The pixel of Windows' screen under a point of the picture
+- (CGPoint)under:(CGPoint)p {
     CGSize s = self.picture.bounds.size;
     CGRect all = [self shows];
-    mouse_moved = 0;
-    [self drawCursor];
-    post(all.origin.x + (int)(MIN(MAX(p.x / s.width, 0), 1) * (all.size.width - 1)), all.origin.y + (int)(MIN(MAX(p.y / s.height, 0), 1) * (all.size.height - 1)));
+    return CGPointMake(all.origin.x + (int)(MIN(MAX(p.x / s.width, 0), 1) * (all.size.width - 1)), all.origin.y + (int)(MIN(MAX(p.y / s.height, 0), 1) * (all.size.height - 1)));
 }
+- (void)touch:(NSSet<UITouch *> *)touches with:(void (*)(int, int))post {
+    UITouch *t = touches.anyObject;
+    CGPoint p = [self under:[t locationInView:self.picture]];
+    mouse_moved = t.type == UITouchTypeIndirectPointer ? CACurrentMediaTime() : 0;  // a mouse has the game's cursor under it, a finger is its own
+    [self drawCursor];
+    post(p.x, p.y);
+}
+// A mouse or trackpad (an iPad has them): it moves the cursor with no button down, and it has a wheel and a right button
+- (void)hover:(UIHoverGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan && g.state != UIGestureRecognizerStateChanged) return;
+    CGPoint p = [self under:[g locationInView:self.picture]];
+    mouse_moved = CACurrentMediaTime();
+    winios_post_touch_move(p.x, p.y);
+    [self drawCursor];
+}
+- (void)wheel:(UIPanGestureRecognizer *)g {
+    int notches = [g translationInView:self.view].y / 20;
+    if (!notches) return;
+    [g setTranslation:CGPointZero inView:self.view];
+    winios_pointer(0, 0, 0x0800, notches * 120);
+}
+- (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)i styleForRegion:(UIPointerRegion *)r { return UIPointerStyle.hiddenPointerStyle; }
+static void right_down(int x, int y) { winios_pointer(x, y, 0x8009, 0); }  // MOUSEEVENTF_MOVE, ABSOLUTE and RIGHTDOWN
+static void right_up(int x, int y) { winios_pointer(x, y, 0x8011, 0); }
 // The game's own cursor, where Windows has it: while Steam Input moves the mouse and three seconds longer, as on a Steam Deck.
 - (void)drawCursor {
     static uint8_t image[WINIOS_CURSOR_MAX * WINIOS_CURSOR_MAX * 4];
@@ -109,10 +138,13 @@ static __weak UIWindow *before;
     self.cursor.bounds = CGRectMake(0, 0, c.w * sx, c.h * sy);
     self.cursor.position = CGPointMake((c.x - c.hot_x - all.origin.x) * sx, (c.y - c.hot_y - all.origin.y) * sy);
 }
-- (void)touchesBegan:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_down]; }
+- (void)touchesBegan:(NSSet *)t withEvent:(UIEvent *)e {
+    self.right = e.buttonMask & UIEventButtonMaskSecondary;
+    [self touch:t with:self.right ? right_down : winios_post_touch_down];
+}
 - (void)touchesMoved:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_move]; }
-- (void)touchesEnded:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_up]; }
-- (void)touchesCancelled:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:winios_post_touch_up]; }
+- (void)touchesEnded:(NSSet *)t withEvent:(UIEvent *)e { [self touch:t with:self.right ? right_up : winios_post_touch_up]; }
+- (void)touchesCancelled:(NSSet *)t withEvent:(UIEvent *)e { [self touchesEnded:t withEvent:e]; }
 @end
 
 enum { PADS = 4 };
