@@ -9,6 +9,7 @@
 #include <os/proc.h>
 #include <signal.h>
 #include <sys/time.h>
+#include <sys/mman.h>
 
 #define EX __attribute__((visibility("default")))
 static int log_fd = -1, notes_fd = -1;
@@ -239,9 +240,26 @@ static void not_loaded(NSString *what) {
     say([shell_unlocked() ? what : @"The app did not stay unlocked while Steam was loading." stringByAppendingString:@"\nClose the app and open it again."]);
 }
 extern void cef_host_show(UIView *in, NSString *steam), cef_host_fit(void), cef_host_start(void);
+extern bool app_has_memory_right(void);
+// Steam's browser takes two blocks of 16 GB of addresses and stops dead without them, and iOS does not give every install that many.
+static bool addresses_enough(void) {
+    size_t size = 16ull << 30;
+    void *a = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0), *b = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (a != MAP_FAILED) munmap(a, size);
+    if (b != MAP_FAILED) munmap(b, size);
+    return a != MAP_FAILED && b != MAP_FAILED;
+}
 static void run(void) {
     loading = mach_thread_self();
     if (game_test()) return;
+    if (!addresses_enough()) {
+        bool right = app_has_memory_right();
+        tell("iOS refuses the 2 x 16 GB of addresses that Steam's browser needs; memory right %d", right);
+        given_up = true;
+        say(right ? @"iOS gives apps on this device too few addresses for Steam."
+                  : @"iOS gives this install too few addresses for Steam.\nInstall DroidDeck again with Apple's \u201cIncreased Memory Limit\u201d right, which iloader gives it. That may help.");
+        return;
+    }
     // SteamOS's own first setup is about plugging in a keyboard and updating the system.
     for (NSString *n in @[@"CompletedOOBEStage1", @"CompletedOOBE"]) registry_default(n, @"1");
     if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();

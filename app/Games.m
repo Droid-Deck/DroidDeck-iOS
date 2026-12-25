@@ -461,6 +461,8 @@ static bool has_right(NSString *name) {
     if (task) CFRelease(task);
     return !task || [value isEqual:@YES];
 }
+// Also for App.m: without the right, a phone with less memory gives Steam's browser too few addresses to start
+bool app_has_memory_right(void) { return has_right(@"com.apple.developer.kernel.increased-memory-limit"); }
 static bool has_room(void) {
     task_vm_info_data_t i = {0};
     mach_msg_type_number_t n = TASK_VM_INFO_COUNT;

@@ -18,7 +18,8 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
 
 1. Get `DroidDeck.ipa` from the [releases](https://github.com/Droid-Deck/DroidDeck-iOS/releases) and install it with a sideloading tool such as
    [iloader](https://github.com/nab138/iloader) or SideStore. With a free Apple ID it has to be renewed every 7 days. Games need the app to have Apple's
-   "Increased Memory Limit" right. iloader gives it; without it Steam runs, but the app says that games can't. Inside LiveContainer the app doesn't start.
+   "Increased Memory Limit" right. iloader gives it; without it the app says that games can't run, and on an iPhone with less memory Steam may not start either.
+   Inside LiveContainer the app doesn't start.
    If the tool asks what to do with the app's extension, keep it: that is what unlocks the app.
 2. Open DroidDeck. It downloads Steam and then guides you through what unlocks it, because iOS lets an app run code it downloaded only when a debugger has
    approved that code. From iOS 27 on the app does this itself, at every start:
@@ -98,7 +99,7 @@ when it is set up, and `app/windows-pack.json`, which says where it is and what 
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources
-bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa vulkan steam x64 wow fex lua link
+bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa vulkan steam programs x64 wow fex lua link
 bash wine/make.sh pack
 ```
 
