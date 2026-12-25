@@ -1,4 +1,4 @@
-# Builds vktest.exe (x86_64) in the Wine build container: MSYS_NO_PATHCONV=1 docker run ... bash /ours/tests/build.sh
+# Builds the test programs (x86_64) in the Wine build container: MSYS_NO_PATHCONV=1 docker run ... bash /ours/tests/build.sh
 set -e
 cd /ours/tests
 : > /tmp/shaders.h
@@ -6,3 +6,4 @@ for s in fetch.comp full.vert layers.geom color.frag; do glslangValidator --quie
 /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall -I/tmp -I/work/kosmickrisp/mesa/include vktest.c -o /ours/out/vktest.exe
 ls -l /ours/out/vktest.exe
 /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall crttest.c -o /ours/out/crttest.exe
+/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall htmltest.c -lole32 -o /ours/out/htmltest.exe

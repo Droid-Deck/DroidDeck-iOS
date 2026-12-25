@@ -48,6 +48,8 @@ static NSString *put_together(NSString *proton) {
     NSString *list = [NSString stringWithContentsOfFile:[own stringByAppendingPathComponent:@"without.txt"] encoding:NSUTF8StringEncoding error:nil];
     NSSet *without = [NSSet setWithArray:[list componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] ?: @[]];
     [fm createSymbolicLinkAtPath:[to stringByAppendingPathComponent:@"nls"] withDestinationPath:[files stringByAppendingPathComponent:@"share/wine/nls"] error:nil];
+    // Wine's HTML engine, which installers and launchers use. Without it Wine tries to download it, and the program waits for that.
+    [fm createSymbolicLinkAtPath:[to stringByAppendingPathComponent:@"gecko"] withDestinationPath:[files stringByAppendingPathComponent:@"share/wine/gecko"] error:nil];
     int valve = 0, ours = 0;
     for (NSString *n in [fm contentsOfDirectoryAtPath:own error:nil]) {
         NSString *from = [own stringByAppendingPathComponent:n], *here = [to stringByAppendingPathComponent:n];
