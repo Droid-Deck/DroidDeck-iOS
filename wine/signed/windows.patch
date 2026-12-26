@@ -1,0 +1,76 @@
+--- Windows.m
++++ Windows.m
+@@ -211,1 +211,20 @@
++#include "SignedGuest.h"
++static bool dd_reserved;
++__attribute__((visibility("default"))) void signed_windows_reserve(void (*log)(const char *, ...)) {
++    note = log;
++    keep_room();
++    dd_reserved = true;
++    note("Signed Wine: reserved i386 windows %d %d", window_kept[0], window_kept[1]);
++}
++void *dd_signed_ntdll;
++unsigned char **dd_images;
++unsigned dd_image_count;
++void *dd_parent_peb;
++signed_guest_main dd_guest_main;
++__attribute__((visibility("default"))) void signed_windows_child_v4(unsigned char **images, unsigned count, signed_guest_main entry) {
++    dd_parent_peb = NULL;
++    dd_signed_ntdll = images[0];
++    dd_images = images; dd_image_count = count;
++    dd_guest_main = entry;
++}
+ __attribute__((visibility("default"))) bool windows_start(const char *files, const char *prefix, const char *program, const char *arguments, const char *start_in, char *const env[], void *client,
+@@ -221,3 +228,3 @@
+     stop_programs_wanted = 0;
+-    if (!code_pool()) { restore(); return false; }
++    if (!dd_signed_ntdll || getenv("WINE_IOS_JIT_SIZE")) { restore(); return false; }
+     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+@@ -248,3 +255,3 @@
+     setenv("DXMT_CENSUS_THROTTLE", "1", 0);  // DXMT's report on its memory every 10 seconds, not several times a second between frames
+-    swap_file();
++    setenv("MADEIRA_NO_UNIXCALL_DIRECT", "1", 1);
+     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
+@@ -257,3 +264,3 @@
+     winios_display_mode_changed(atoi(getenv("MADEIRA_SCREEN_W")), atoi(getenv("MADEIRA_SCREEN_H")));
+-    dispatch_async(dispatch_get_main_queue(), ^{ game_window_show(); });
++    note("Signed Wine: starting server");
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+@@ -264,3 +271,3 @@
+         if (bad || !wineserver_ready) note("windows: the server did not start (%d)", bad = bad ? bad : -1);
+-        else { give_room(); bad = wine_process_start(place); }
++        else { if (dd_reserved) give_room(); note("Signed Wine: server ready"); bad = wine_process_start(place); }
+         note("windows: %s in %s: %s", getenv("MADEIRA_EXE"), place, bad ? "did not start" : "started");
+@@ -270,5 +277,3 @@
+         session_end(restore);
+-        code_pool_empty();
+-        keep_room();
++        if (dd_reserved) keep_room();
+-        dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
+         free(place);
+--- Session.m
++++ Session.m
+@@ -508,1 +508,15 @@
+-static int open_files(void) { int n = 0; for (int i = 0; i < getdtablesize() && i < 10240; i++) n += fcntl(i, F_GETFD) != -1; return n; }
++static unsigned char before[FILES];
++static int open_files(bool start) {
++    int count = 0, limit = getdtablesize();
++    for (int i = 0; i < limit && i < FILES; ++i) {
++        BOOL open = fcntl(i, F_GETFD) != -1;
++        count += open;
++        if (!open && (start || !before[i])) continue;
++        struct stat s;
++        unsigned char type = open ? (fstat(i, &s) ? 255 : (s.st_mode & S_IFMT) >> 12) ?: 254 : 0;
++        if (!start && before[i] != type)
++            note("Signed Wine: fd %d type %u -> %u", i, before[i], type);
++        before[i] = type;
++    }
++    return count;
++}
+@@ -532,1 +547,2 @@
+-    files_before = open_files();
++    memset(before, 0, sizeof(before));
++    files_before = open_files(true);
+@@ -582,1 +598,1 @@
+-    note("windows: cleaned up in %.0f ms: %zu MB of heap, %llu MB of addresses, %d files (%d more open than before), %d references to Metal's objects", (CFAbsoluteTimeGetCurrent() - began) * 1000, in_heap >> 20, freed >> 20, files, open_files() - files_before, metal);
++    note("windows: cleaned up in %.0f ms: %zu MB of heap, %llu MB of addresses, %d files (%d more open than before), %d references to Metal's objects", (CFAbsoluteTimeGetCurrent() - began) * 1000, in_heap >> 20, freed >> 20, files, open_files(false) - files_before, metal);

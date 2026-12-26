@@ -13,6 +13,9 @@ GPU. Both 64-bit and 32-bit games work. Nothing of Valve's is in this repository
 
 ## Installing
 
+For the experimental local build that starts Steam without a debugger and runs Peggle Deluxe or small x86-64 console programs, see
+[Steam without a JIT unlock](docs/signed-steam.md). The standard build below still needs the unlock for Windows games.
+
 You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, about 2 GB of free space, and a free Apple ID. It is developed on an
 iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here yet.
 

@@ -211,12 +211,21 @@ static struct { const char *path, *as; int kind; uint8_t *part; size_t size; boo
     {"Game/steamclient.dylib", "gameclient.dylib", GAME_CLONE}};
 enum { FILES = sizeof files / sizeof *files };
 static NSString *root, *clones;
+static bool bundled;
 
 static const char *leaf(const char *path) { const char *s = strrchr(path, '/'); return s ? s + 1 : path; }
 static const char *loaded_as(int i) { return files[i].as ?: leaf(files[i].path); }
 static int group(int i) { return (files[i].kind + 1) / 2; }
 static bool cloned(int i) { return files[i].kind == HELPS_CLONE || files[i].kind == GAME_CLONE; }
-static NSString *full(int i) { return [cloned(i) ? clones : root stringByAppendingPathComponent:@(files[i].path)]; }
+static NSString *signed_name(int i) {
+    NSString *name = @(loaded_as(i));
+    return [name hasSuffix:@".dylib"] ? name : [name stringByAppendingString:@".dylib"];
+}
+static NSString *full(int i) {
+    if (bundled) return [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:signed_name(i)];
+    return [cloned(i) ? clones : root stringByAppendingPathComponent:@(files[i].path)];
+}
+void valve_bundled(void) { bundled = true; }
 
 static uint8_t *arm64_part(uint8_t *data, size_t *size) {
     struct fat_header *f = (void *)data;
@@ -279,6 +288,7 @@ const char *valve_ready(const char *name) {
     int i = 0;
     while (i < FILES && strcmp(leaf(files[i].path), leaf(name)) && strcmp(loaded_as(i), leaf(name))) i++;
     if (i == FILES) return NULL;
+    if (bundled) return full(i).fileSystemRepresentation;
     for (int k = 0; k < FILES; k++) {  // what it uses must be ready too
         if (group(k) != group(i) || files[k].adjusted) continue;
         names = [NSMutableDictionary new];
@@ -306,11 +316,27 @@ int (*valve_program(const char *name))(int, char **) {
     extern uint32_t _dyld_image_count(void); extern const char *_dyld_get_image_name(uint32_t); extern const struct mach_header *_dyld_get_image_header(uint32_t);
     if (!valve_load(name)) return NULL;
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        if (strcmp(leaf(_dyld_get_image_name(i)), name)) continue;
+        if (bundled ? strcmp(_dyld_get_image_name(i), valve_ready(name)) : strcmp(leaf(_dyld_get_image_name(i)), name)) continue;
         const struct mach_header_64 *h = (void *)_dyld_get_image_header(i);
         const struct load_command *c = (const void *)(h + 1);
         for (uint32_t n = 0; n < h->ncmds; n++, c = (const void *)((const char *)c + c->cmdsize))
             if (c->cmd == LC_MAIN) return (void *)((char *)h + ((const struct entry_point_command *)c)->entryoff);
     }
     return NULL;
+}
+
+bool valve_stage(NSString *folder, NSString *out) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *work = [NSTemporaryDirectory() stringByAppendingPathComponent:@"steam-stage"];
+    if (![fm createDirectoryAtPath:work withIntermediateDirectories:YES attributes:nil error:nil]) return false;
+    if (!valve_open(folder, [work stringByAppendingPathComponent:@"links"])) return false;
+    [fm removeItemAtPath:out error:nil];
+    if (![fm createDirectoryAtPath:out withIntermediateDirectories:YES attributes:nil error:nil]) return false;
+    for (int i = 0; i < FILES; i++) @autoreleasepool {
+        if (!valve_ready(loaded_as(i))) return false;
+        NSData *data = [NSData dataWithBytesNoCopy:files[i].part length:files[i].size freeWhenDone:NO];
+        if (![data writeToFile:[out stringByAppendingPathComponent:signed_name(i)] atomically:YES]) return false;
+    }
+    [fm removeItemAtPath:work error:nil];
+    return [folder.lastPathComponent writeToFile:[out stringByAppendingPathComponent:@"steam-build.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }

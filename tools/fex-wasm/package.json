@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "scripts": {"test":"node test.mjs"},
+  "dependencies": {"wabt":"1.0.39"}
+}

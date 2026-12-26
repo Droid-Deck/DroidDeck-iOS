@@ -1,0 +1,176 @@
+--- include/winnt.h
++++ include/winnt.h
+@@ -2587,2 +2587,11 @@
++#elif defined(__arm64ec__) && defined(__clang__)
++__declspec(selectany) __declspec(dllexport) unsigned int ios_teb_tsd_offset = 0;
++static FORCEINLINE struct _TEB * WINAPI NtCurrentTeb(void)
++{
++    ULONG_PTR tsd;
++    __asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(tsd));
++    return *(struct _TEB *volatile *)((tsd & ~(ULONG_PTR)7) + ios_teb_tsd_offset);
++}
++
+ #elif (defined(__aarch64__) || defined(__arm64ec__)) && defined(__GNUC__)
+ register struct _TEB *__wine_current_teb __asm__("x18");
+--- dlls/ntdll/unixlib.h
++++ dlls/ntdll/unixlib.h
+@@ -171,2 +171,3 @@
+     unix_steamclient_setup_trampolines,
++    unix_signed_loader,
+ };
+--- dlls/ntdll/loader.c
++++ dlls/ntdll/loader.c
+@@ -86,1 +86,2 @@
+-unsigned int ios_teb_tsd_offset = 0;
++static HMODULE signed_importer;
++static BOOL signed_startup;
+@@ -1673,2 +1673,17 @@
++        if (module == signed_importer && imp_metadata && iat_life_pre)
++        {
++            const IMAGE_ARM64EC_METADATA *meta = arm64ec_get_module_metadata( module );
++            IMAGE_NT_HEADERS *nt = RtlImageNtHeader( module );
++            ULONG iat = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT].VirtualAddress;
++            if (meta && meta->AuxiliaryIAT && iat)
++            {
++                SIZE_T offset = (char *)thunk_list - (char *)module - iat;
++                void **slot;
++                if (offset >= nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT].Size ||
++                    meta->AuxiliaryIAT + offset + sizeof(*slot) > nt->OptionalHeader.SizeOfImage) return FALSE;
++                slot = get_rva( module, meta->AuxiliaryIAT + offset );
++                *slot = arm64ec_redirect_ptr( imp_mod, (void *)iat_life_pre, imp_metadata );
++            }
++        }
+         import_list++;
+         thunk_list++;
+@@ -2203,2 +2203,4 @@
+         retv = call_dll_entry_point( entry, module, reason, lpReserved );
++        if (reason == DLL_PROCESS_ATTACH && retv)
++            ERR( "signed DLL entry returned success: %s\n", debugstr_w(wm->ldr.BaseDllName.Buffer) );
+         if (!retv)
+@@ -2744,5 +2744,7 @@
+         if (proc)
+         {
+-            *address = proc;
++            const IMAGE_ARM64EC_METADATA *metadata = signed_startup ? arm64ec_get_module_metadata( module ) : NULL;
++            /* Wine's native DLL initializers call the results of GetProcAddress directly. */
++            *address = metadata ? arm64ec_redirect_ptr( module, proc, metadata ) : proc;
+             ret = STATUS_SUCCESS;
+ #ifdef __arm64ec__
+@@ -2966,1 +2966,2 @@
+-    if ((status = perform_relocations( *module, nt, map_size ))) return status;
++    if (*module != NtCurrentTeb()->Peb->ImageBaseAddress &&
++        (status = perform_relocations( *module, nt, map_size ))) return status;
+@@ -3092,8 +3092,5 @@
+-    MEMORY_BASIC_INFORMATION meminfo;
++    extern IMAGE_DOS_HEADER __ImageBase;
+     WINE_MODREF *wm;
+-    void *module;
+-
+-    NtQueryVirtualMemory( GetCurrentProcess(), LdrInitializeThunk, MemoryBasicInformation,
+-                          &meminfo, sizeof(meminfo), NULL );
+-    module = meminfo.AllocationBase;
++    void *module = &__ImageBase;
++
+     wm = alloc_module( module, &nt_name, TRUE );
+@@ -4375,1 +4375,2 @@
++    if (signed_startup && argv[0]) ERR( "signed Proton command forwarding: %s\n", argv[0] );
+     return WINE_UNIX_CALL( unix_wine_spawnvp, &params );
+@@ -5851,1 +5851,2 @@
++    WINE_UNIX_CALL( unix_signed_loader, NtCurrentTeb() );
+     if (process_detaching) NtTerminateThread( GetCurrentThread(), 0 );
+@@ -5956,3 +5957,4 @@
++        WINE_UNIX_CALL( unix_signed_loader, peb->ProcessHeap );
+         wm = build_main_module();
+         build_ntdll_module();
+ #ifdef __arm64ec__
+@@ -5984,3 +5986,57 @@
+         ERR( "loader_init: [iOS] early locale_init done (casemap wired before arm64ec module)\n" );
++        {
++            UNICODE_STRING names[] = {
++#define DD_DLL(name) RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\" L##name ),
++#include "SignedModules.h"
++#undef DD_DLL
++            };
++            WINE_MODREF *refs[ARRAY_SIZE(names)];
++            void *modules[ARRAY_SIZE(names) + 2] = {peb, (void *)(ARRAY_SIZE(names) + 2)};
++            unsigned int *main_tsd;
++            unsigned int i;
++            WINE_UNIX_CALL( unix_signed_loader, modules );
++            main_tsd = RtlFindExportedRoutineByName( wm->ldr.DllBase, "ios_teb_tsd_offset" );
++            if (!main_tsd || !wm->ldr.EntryPoint || wm->ldr.DllBase != modules[ARRAY_SIZE(names)+1])
++                NtTerminateProcess( GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT );
++            *main_tsd = ios_teb_tsd_offset;
++            for (i = 0; i < ARRAY_SIZE(names); i++)
++            {
++                unsigned int *tsd = RtlFindExportedRoutineByName( modules[i+1], "ios_teb_tsd_offset" );
++                refs[i] = alloc_module( modules[i+1], &names[i], TRUE );
++                if (!refs[i] || !tsd || !ios_teb_tsd_offset)
++                    NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++                *tsd = ios_teb_tsd_offset;
++                update_load_config( modules[i+1] );
++            }
++            node_kernel32 = refs[1]->ldr.DdagNode;
++            signed_startup = TRUE;
++            for (i = 0; i < ARRAY_SIZE(names); i++)
++            {
++                signed_importer = refs[i]->ldr.DllBase;
++                if (fixup_imports( refs[i], NULL ))
++                    NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            }
++            signed_importer = wm->ldr.DllBase;
++            if (fixup_imports( wm, NULL )) NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            imports_fixup_done = TRUE;
++            signed_importer = NULL;
++            WINE_UNIX_CALL( unix_signed_loader, peb );
++            if (alloc_thread_tls() || process_attach( node_ntdll, context ))
++                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            for (i = 0; i < ARRAY_SIZE(names); i++)
++                if (process_attach( refs[i]->ldr.DdagNode, context ) ||
++                    !refs[i]->ldr.EntryPoint ||
++                    (refs[i]->ldr.Flags & (LDR_DONT_RESOLVE_REFS | LDR_DONT_CALL_DLLMAIN)) ||
++                    !(refs[i]->ldr.Flags & LDR_PROCESS_ATTACHED))
++                    NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            attach_done = 1;
++            wm->ldr.Flags |= LDR_PROCESS_ATTACHED;
++            if (wm->ldr.TlsIndex == -1) call_tls_callbacks( wm->ldr.DllBase, DLL_PROCESS_ATTACH );
++            RtlLeaveCriticalSection( &loader_section );
++            WINE_UNIX_CALL( unix_signed_loader, NULL );
++            ((DWORD (WINAPI *)(PEB *))wm->ldr.EntryPoint)( peb );
++            NtTerminateProcess( GetCurrentProcess(), STATUS_UNSUCCESSFUL );
++            return;
++        }
+         ERR( "loader_init: calling load_arm64ec_module\n" );
+         load_arm64ec_module();
+--- dlls/ntdll/signal_arm64ec.c
++++ dlls/ntdll/signal_arm64ec.c
+@@ -1002,5 +1002,5 @@
+-            SET_FUNC( __os_arm64x_dispatch_call, arm64x_check_call );
++            SET_FUNC( __os_arm64x_dispatch_call, __os_arm64x_check_call );
+             SET_FUNC( __os_arm64x_dispatch_call_no_redirect, __os_arm64x_dispatch_call_no_redirect );
+             SET_FUNC( __os_arm64x_dispatch_fptr, __os_arm64x_dispatch_fptr );
+-            SET_FUNC( __os_arm64x_dispatch_icall, arm64x_check_call );
+-            SET_FUNC( __os_arm64x_dispatch_icall_cfg, arm64x_check_call );
++            SET_FUNC( __os_arm64x_dispatch_icall, __os_arm64x_check_icall );
++            SET_FUNC( __os_arm64x_dispatch_icall_cfg, __os_arm64x_check_icall_cfg );
+@@ -4080 +4080,2 @@
+-                   "ldr x3, [x18, 0x60]\n\t"      /* peb */
++                   "adrp x3, dd_signed_peb\n\t"
++                   "ldr x3, [x3, #:lo12:dd_signed_peb]\n\t"
+@@ -4900 +4901,2 @@
+-         "ldr x16, [x18, #0x60]\n\t"        /* peb -- see above, intentionally x18 */
++         "adrp x16, dd_signed_peb\n\t"
++         "ldr x16, [x16, #:lo12:dd_signed_peb]\n\t"
+@@ -5060 +5062,2 @@
+-         "ldr x3, [x18, #0x60]\n\t"    /* peb */
++         "adrp x3, dd_signed_peb\n\t"
++         "ldr x3, [x3, #:lo12:dd_signed_peb]\n\t"
+@@ -5130,3 +5133,5 @@
++PEB *dd_signed_peb;
+ void WINAPI LdrInitializeThunk( CONTEXT *arm_context, ULONG_PTR unk2, ULONG_PTR unk3, ULONG_PTR unk4 )
+ {
+     ARM64EC_NT_CONTEXT context;
++    dd_signed_peb = NtCurrentTeb()->Peb;
+@@ -5176 +5181,2 @@
+-         "ldr x0, [x18, #0x60]\n\t"  /* NtCurrentTeb()->Peb */
++         "adrp x0, dd_signed_peb\n\t"
++         "ldr x0, [x0, #:lo12:dd_signed_peb]\n\t"

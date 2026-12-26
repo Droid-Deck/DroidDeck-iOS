@@ -24,11 +24,36 @@ void gamescope_keep(NSData *json) {
 
 // When the last pictures of what is in front were shown: the game's (wine/Gamescope.m) or Steam's
 extern int page_frames(double *times, int max);  // CefHost.m
+extern bool shell_signed(void);
+static double start, previous, intervals[2048], since;
+static int count;
+static int compare_interval(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+static void measure(double *times,int n) {
+    for (int i=0;i<n;i++) {
+        double now = times[i];
+        if (now < since || now <= previous) continue;
+        if (!previous) { start = previous = now; continue; }
+        intervals[count++] = (now - previous) * 1000;
+        previous = now;
+        if (now-start < 10 && count < 2048) continue;
+        qsort(intervals,count,sizeof(double),compare_interval);
+        probe_log("Game frames %s: %d in %.3f s, %.2f fps, p50 %.2f ms, p95 %.2f ms, max %.2f ms, thermal %ld",
+            shell_signed() ? "WebKit" : "JIT",count,now-start,count/(now-start),
+            intervals[(count-1)/2],intervals[(count*95-1)/100],intervals[count-1],(long)NSProcessInfo.processInfo.thermalState);
+        start = now;
+        count = 0;
+    }
+}
 static int frames(double *times, int max) {
     static int (*read)(double *, int);
     if (!game || composition == 3) return page_frames(times, max);
     if (!read) read = windows_function("gamescope_frames");
-    return read ? read(times, max) : 0;
+    int n = read ? read(times, max) : 0;
+    if (!composition) measure(times,n);
+    return n;
 }
 // Night mode multiplies the colours of everything in the app. Blur is for the game alone, while something of Steam's is over it. iOS's compositor does both.
 static void filter(CALayer *on, NSString *type, NSString *key, id value, id none, double seconds) {
@@ -84,7 +109,10 @@ void gamescope_wants(NSData *json) {
     apply();
 }
 // Main thread: what is on the screen (Controls.m)
-void gamescope_compose(bool runs, int state) { game = runs; composition = state; apply(); }
+void gamescope_compose(bool runs, int state) {
+    if (game != runs || composition != state) { count = 0; previous = 0; since = CACurrentMediaTime(); }
+    game = runs; composition = state; apply();
+}
 // The size of a game's screen, if the player has chosen one
 bool gamescope_size(const char *app, int *w, int *h) {
     NSString *s = app ? wants[@"sizes"][@(app)] : nil;
