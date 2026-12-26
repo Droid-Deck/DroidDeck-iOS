@@ -5,6 +5,7 @@
 
 typedef void (^Tell)(double part);
 extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_download(Tell);
+extern bool valve_pinned_here(void), valve_download_pinned(Tell);
 extern void valve_forget(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
 extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_debugger(void);
@@ -129,7 +130,7 @@ static UIButton *pick(NSString *key, NSArray<NSString *> *names, NSArray<NSNumbe
     return menu(all);
 }
 
-typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
+typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME, SIGNED } Page;
 
 @interface Setup : UIViewController
 @property(nonatomic) UIScrollView *scroll;
@@ -141,7 +142,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 @property(nonatomic) NSTimer *watch;
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
 @property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
-@property(nonatomic) bool signedStart, prepare;
+@property(nonatomic) bool signedStart, prepare, configuringJIT, downloadingSigned;
 @end
 @implementation Setup
 // On a phone upright, as the apps it leads to are, and on an iPad however it is held. Lying down like Steam while Steam starts.
@@ -165,6 +166,11 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self refresh];
 }
 - (Page)page {
+    if (self.downloadingSigned) return STEAM;
+    Page page = [self jitPage];
+    return signed_client() && !self.configuringJIT && page != HOME ? SIGNED : page;
+}
+- (Page)jitPage {
     if (!valve_here() || !windows_here()) return STEAM;
     if (![self own]) return [self stikdebug] ? HOME : STIKDEBUG;
     if (!unlock_paired()) return PAIR;
@@ -177,9 +183,10 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         NSArray *args = NSProcessInfo.processInfo.arguments;
         self.prepare = [args containsObject:@"--prepare-steam"];
         self.signedStart = self.prepare || [args containsObject:@"--signed-steam"];
-        bool automatic = ![args containsObject:@"--setup"] && [SAVED boolForKey:@"startAtOnce"] && [self page] == HOME;
-        if (automatic && [SAVED boolForKey:@"signedSteam"] && signed_client()) self.signedStart = true;
-        self.starting = !self.signedStart && automatic;
+        bool automatic = ![args containsObject:@"--setup"] && [SAVED boolForKey:@"startAtOnce"];
+        bool signedPreference = [SAVED boolForKey:@"signedSteam"];
+        if (automatic && signedPreference && signed_client() && valve_pinned_here()) self.signedStart = true;
+        self.starting = !self.signedStart && automatic && !signedPreference && [self page] == HOME;
     }
     return self;
 }
@@ -218,7 +225,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     }
     [self wait];
     [self refresh];
-    if (valve_here() && !windows_here()) [self download];  // a new version of the app
+    if (!signed_client() && valve_here() && !windows_here()) [self download];
     else if (self.starting && !shell_unlocked()) [self ask];
 }
 // Steam starts as soon as something has unlocked the app, which on a development phone can be the computer.
@@ -231,6 +238,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 }
 // Whether the VPN is on, as long as that matters here
 - (void)look {
+    if ([self page] == SIGNED || self.downloadingSigned) return;
     if (self.looking || self.starting || self.vpn == 1 || ![self own] || !unlock_paired() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     self.looking = true;
     unlock_look(^(int outcome) {
@@ -311,15 +319,22 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     if ([now isEqual:self.drawn]) return;
     self.drawn = now;
     for (UIStackView *s in @[self.content, self.bottom]) for (UIView *v in s.arrangedSubviews) [v removeFromSuperview];
-    if (page == STEAM) [self drawSteam];
+    if (page == SIGNED) {
+        [self drawHeader];
+        [self drawSigned];
+        [self add:card(@[row(nil, @"Start Steam when the app opens", @"Uses your last launch choice", toggle(@"startAtOnce"))]) space:12];
+        [self.bottom addArrangedSubview:[self button:@"Set up JIT" does:^{ self.configuringJIT = true; self.problem = nil; [self refresh]; }]];
+    } else if (page == STEAM) [self drawSteam];
     else if (page == PAIR) [self drawPair];
     else if (page == VPN) [self drawVPN:vpnApp profile:profile];
     else if (page == STIKDEBUG) [self drawStikDebug];
     else [self drawHome];
     [self add:[self title:@"Experimental"] space:8];
     [self add:card(@[row(nil, @"Windows console", @"x86-64 without a JIT unlock", [self link:@"Open" does:^{ console_show(self, nil); }])]) space:12];
-    if (valve_here() && signed_client() && !self.busy) {
-        [self.bottom insertArrangedSubview:[self button:@"Start Steam without JIT" does:^{
+    if (signed_client() && !self.busy) {
+        bool ready = valve_pinned_here();
+        [self.bottom insertArrangedSubview:[self button:ready ? @"Start Steam without JIT" : @"Download Steam for use without JIT" does:^{
+            if (!ready) { self.downloadingSigned = true; [self download]; return; }
             [SAVED setBool:YES forKey:@"signedSteam"];
             self.signedStart = true;
             [self start];
@@ -333,7 +348,8 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 }
 - (void)drawSteam {
     bool update = valve_here();
-    [self head:0 picture:@"arrow.down.to.line" title:update ? @"One moment" : @"Get Steam"
+    if (self.downloadingSigned) [self head:0 picture:@"arrow.down.to.line" title:@"Get Steam" why:@"Downloading the Steam files that match this app from Valve."];
+    else [self head:0 picture:@"arrow.down.to.line" title:update ? @"One moment" : @"Get Steam"
            why:update ? @"This version of DroidDeck brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
     if (self.busy) {
         self.bar = [UIProgressView new]; self.bar.progressTintColor = BLUE; self.bar.trackTintColor = [UIColor colorWithWhite:1 alpha:.12];
@@ -379,24 +395,30 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     s.layoutMarginsRelativeArrangement = YES; s.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(12, 16, 0, 16);
     return s;
 }
-- (void)drawHome {
-    bool own = [self own], off = own && self.vpn == 0;
+- (void)drawHeader {
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
     [self add:stack(UILayoutConstraintAxisHorizontal, 14, @[logo(52), stack(UILayoutConstraintAxisVertical, 1, @[text(@"DroidDeck", 26, UIFontWeightBold, UIColor.whiteColor),
         text([@"Version " stringByAppendingString:version], 13, UIFontWeightRegular, SOFT)])]) space:20];
-
+}
+- (void)drawHome {
+    [self drawHeader];
+    bool own = [self own], off = own && self.vpn == 0;
     UIView *state = !own ? row(symbol(@"lock.open", 20, BLUE), @"StikDebug unlocks the app", @"Its VPN has to be on", nil)
         : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN is off", @"Turn it on in Clash Mi, with the DroidDeck profile.", nil)
         : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
         : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
-    if (signed_client()) {
-        BOOL wine = [NSBundle.mainBundle pathForResource:@"wine" ofType:@"zip" inDirectory:@"WebGame"] != nil;
-        NSString *detail = wine ? @"Browse your library and try supported Windows games without JIT. Game saves stay on this iPhone."
-                                : @"Browse your library without JIT. Windows games still need the unlock.";
-        [self add:card(@[row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Steam is signed", detail, nil)]) space:12];
-    }
+    if (signed_client()) [self drawSigned];
     [self add:card(@[state]) space:12];
 
+    [self drawSettings:own off:off];
+}
+- (void)drawSigned {
+    BOOL wine = [NSBundle.mainBundle pathForResource:@"wine" ofType:@"zip" inDirectory:@"WebGame"] != nil;
+    NSString *detail = wine ? @"Browse your library and try supported Windows games without JIT. Game saves stay on this iPhone."
+                            : @"Browse your library without JIT. Windows games still need the unlock.";
+    [self add:card(@[row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Steam is signed", detail, nil)]) space:12];
+}
+- (void)drawSettings:(bool)own off:(bool)off {
     [self add:[self title:@"Start"] space:8];
     NSMutableArray *start = [NSMutableArray arrayWithObject:row(nil, @"Start Steam when the app opens", @"To undo it in Steam, hold the controller button at the top", toggle(@"startAtOnce"))];
     if (unlock_possible()) {
@@ -505,9 +527,13 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
             [self.bar setProgress:part animated:YES];
             self.amount.text = part < .999 ? [NSString stringWithFormat:@"Downloading, %.0f%%", part * 100] : @"Unpacking";
         }); };
-        bool windows = windows_here() || windows_download(^(double part) { tell(part * wine); });
-        bool steam = valve_here() || (windows && valve_download(^(double part) { tell(wine + part * (1 - wine)); }));
+        bool windows = self.downloadingSigned || windows_here() || windows_download(^(double part) { tell(part * wine); });
+        bool steam = self.downloadingSigned ? valve_download_pinned(tell) : valve_here() || (windows && valve_download(^(double part) { tell(wine + part * (1 - wine)); }));
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.downloadingSigned) {
+                self.configuringJIT = false;
+                self.downloadingSigned = false;
+            }
             self.busy = false;
             UIApplication.sharedApplication.idleTimerDisabled = NO;
             self.problem = !windows ? @"Wine could not be downloaded. Check the internet connection and the free space, and try again."

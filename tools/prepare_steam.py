@@ -2,6 +2,7 @@
 import asyncio
 from pathlib import Path
 from tempfile import mkdtemp
+from pin_steam import pin
 
 from phone import APP, UDID, phone
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
@@ -45,6 +46,7 @@ async def main():
             (stage / name).write_bytes(data)
         for name in names:
             await files.rm_single(folder + name)
+        await pin(stage, files)
         print(stage)
 
 

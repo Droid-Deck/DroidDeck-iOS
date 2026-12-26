@@ -18,6 +18,10 @@ The JIT baseline comes from the December 23–26 iOS bring-up notes. These are p
 | INSIDE, TUNIC, DREDGE | Reported 60 fps in opening scene or menus | Pending |
 | Windows console | Separate diagnostic | On-device FEX decode and Wasm execution of crc.exe and reverse.exe |
 
+## Signed setup
+
+Build 0.3.45 used an empty test cache and treated the JIT Wine pack as missing. With no launch arguments the phone offered a direct Steam download alongside JIT setup. It fetched and verified 15 packages for 1797911173 in 309 seconds. Start Steam without JIT reached Home with the debugger absent. The existing user account, shared Steam folder and device setup were retained. A completely new installation and sign-in remain untested.
+
 ## Peggle device checks
 
 On the development iPhone 15 Plus with iOS 27.3.1, signed Steam build 1797911173 launched the installed Windows game through WebKit and Boxedwine. The separate FEX console test does not run Peggle. The host installed the app, sent test input and collected evidence. It served no game files or translated code.

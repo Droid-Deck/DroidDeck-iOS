@@ -32,7 +32,7 @@ static bool shared(NSString *package) { return [package hasSuffix:@"_all"]; }
 // What Windows games need of Steam. Only the Linux client brings it, as Proton is part of that one.
 static NSString *const FOR_WINDOWS = @"bins_misc_linuxarm64";
 
-static NSData *fetch(NSString *name, NSString *to, void (^part)(double)) {  // to: a file, for the large ones
+static NSData *fetch(NSString *name, NSString *to, double expected, void (^part)(double)) {  // to: a file, for the large ones
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSData *data = nil;
     NSURLRequest *r = [NSURLRequest requestWithURL:[NSURL URLWithString:[name containsString:@"://"] ? name : [HOST stringByAppendingString:name]] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
@@ -46,7 +46,8 @@ static NSData *fetch(NSString *name, NSString *to, void (^part)(double)) {  // t
         dispatch_semaphore_signal(done);
     }];
     [task resume];
-    while (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5))) if (part) part(task.progress.fractionCompleted);
+    while (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5)))
+        if (part) part(expected > 0 ? MIN(1., task.countOfBytesReceived / expected) : task.progress.fractionCompleted);
     return data;
 }
 static NSString *sha256(NSData *d) {
@@ -125,7 +126,7 @@ static NSArray<NSString *> *versions(void) {  // complete ones, newest first
 static NSString *read_list(NSString *system, NSMutableDictionary *files, NSMutableDictionary *hashes, NSMutableDictionary *sizes) {
     NSString *channel = [[NSString stringWithContentsOfFile:[base stringByAppendingPathComponent:@"channel"] encoding:NSUTF8StringEncoding error:nil]
         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSData *raw = fetch(channel.length ? [NSString stringWithFormat:@"steam_client_%@_%@", channel, system] : [@"steam_client_" stringByAppendingString:system], nil, nil);
+    NSData *raw = fetch(channel.length ? [NSString stringWithFormat:@"steam_client_%@_%@", channel, system] : [@"steam_client_" stringByAppendingString:system], nil, 0, nil);
     NSString *list = raw ? [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding] : nil;
     if (!list) return nil;
     NSString *version = nil;
@@ -149,6 +150,11 @@ static NSString *read_list(NSString *system, NSMutableDictionary *files, NSMutab
     return version;
 }
 
+static NSString *install_packages(NSString *version, NSDictionary *files, NSDictionary *hashes, NSDictionary *sizes, Tell tell);
+static NSString *pinned_version(void) {
+    return [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"steam-build" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil];
+}
+
 // Returns the version now installed completely, or nil.
 static NSString *update(Tell tell) {
     NSMutableDictionary *files = [NSMutableDictionary new], *hashes = [NSMutableDictionary new], *linux_files = [NSMutableDictionary new], *linux_hashes = [NSMutableDictionary new], *sizes = [NSMutableDictionary new];
@@ -161,6 +167,10 @@ static NSString *update(Tell tell) {
         hashes[FOR_WINDOWS] = linux_hashes[FOR_WINDOWS];
     }
 
+    return install_packages(version, files, hashes, sizes, tell);
+}
+
+static NSString *install_packages(NSString *version, NSDictionary *files, NSDictionary *hashes, NSDictionary *sizes, Tell tell) {
     NSString *before = versions().firstObject;
     NSArray *names = [[files.allKeys filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *p, NSDictionary *x) { return wanted(p) || [p isEqual:FOR_WINDOWS]; }]]
         sortedArrayUsingSelector:@selector(compare:)];
@@ -181,7 +191,7 @@ static NSString *update(Tell tell) {
             probe_log("update: %s unchanged", p.UTF8String);
         } else {
             NSString *zip = at(version, @"package.zip");
-            NSData *d = fetch(files[p], zip, ^(double part) { tell((before_this + size * part) / MAX(all, 1)); });
+            NSData *d = fetch(files[p], zip, size, ^(double part) { tell((before_this + size * part) / MAX(all, 1)); });
             if (!d) return nil;
             if (![sha256(d) isEqual:hash]) { probe_log("update: %s does not match Valve's hash", p.UTF8String); return nil; }
             [FM createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
@@ -238,9 +248,30 @@ static void set_base(void) {
     [[NSURL fileURLWithPath:base isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
 }
 bool valve_here(void) { set_base(); return choose(); }
+bool valve_pinned_here(void) {
+    set_base();
+    NSString *v = pinned_version();
+    return v.length && has(v, @"complete");
+}
+bool valve_download_pinned(Tell tell) {
+    set_base();
+    NSString *v = pinned_version();
+    NSData *data = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"steam-packages" ofType:@"json"]];
+    NSDictionary *manifest = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (!v.length || ![manifest[@"version"] isEqual:v]) return false;
+    NSMutableDictionary *files = [NSMutableDictionary new], *hashes = [NSMutableDictionary new], *sizes = [NSMutableDictionary new];
+    for (NSString *name in manifest[@"packages"]) {
+        NSArray *p = manifest[@"packages"][name];
+        if (p.count != 3 || ![p[0] hasPrefix:[name stringByAppendingString:@".zip."]] || [p[0] containsString:@"/"] || [p[1] length] != 64) return false;
+        files[name] = p[0];
+        hashes[name] = p[1];
+        sizes[name] = p[2];
+    }
+    return files[@"steamui_websrc_all"] && files[@"bins_client_osx"] && install_packages(v, files, hashes, sizes, tell);
+}
 NSString *valve_local(NSString *steam, bool prepare) {
     set_base();
-    NSString *version = prepare ? choose() : [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"steam-build" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil];
+    NSString *version = prepare ? choose() : pinned_version();
     if (!version.length || !has(version, @"complete")) return nil;
     if (!prepare && !lay_shared(version, steam)) return nil;
     in_use = version;
@@ -281,7 +312,7 @@ bool windows_download(Tell tell) {
     if (![url isKindOfClass:NSString.class] || ![[NSURL URLWithString:url].scheme.lowercaseString isEqual:@"https"] ||
         ![hash isKindOfClass:NSString.class] || hash.length != 64 ||
         ![size isKindOfClass:NSNumber.class] || size.longLongValue <= 0) return false;
-    NSData *d = fetch(url, zip, tell);
+    NSData *d = fetch(url, zip, size.doubleValue, tell);
     bool ok = d && d.length == size.unsignedLongLongValue && [sha256(d) isEqual:hash];
     if (d && !ok) probe_log("windows: Wine package size or hash mismatch");
     if (ok && [FM fileExistsAtPath:fresh]) ok = [FM removeItemAtPath:fresh error:nil];
@@ -309,5 +340,5 @@ EX void valve_works(void) {
     probe_log("Steam %s works", in_use.UTF8String);
     int older = 0;
     for (NSString *v in versions())
-        if (v.longLongValue < in_use.longLongValue && (!has(v, @"good") || older++)) [FM removeItemAtPath:at(v, @"") error:nil];
+        if (![v isEqual:pinned_version()] && v.longLongValue < in_use.longLongValue && (!has(v, @"good") || older++)) [FM removeItemAtPath:at(v, @"") error:nil];
 }

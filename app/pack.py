@@ -1,5 +1,6 @@
 """pack.py <out.ipa> <version>: puts the built program and its files into an app package."""
 import base64
+import json
 import os
 import plistlib
 import sys
@@ -68,6 +69,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         if set(libs) != {name + ".dylib" for name in expected}:
             raise ValueError("Incomplete Steam staging directory")
         add("steam-build.txt", stamp, 0o644)
+        with open(os.path.join(stage, "steam-packages.json"), "rb") as f:
+            manifest = f.read()
+        if json.loads(manifest)["version"] != stamp.decode():
+            raise ValueError("Steam packages do not match the signed libraries")
+        add("steam-packages.json", manifest, 0o644)
         for name in libs:
             with open(os.path.join(stage, name), "rb") as f:
                 add("Frameworks/" + name, f.read(), 0o755)

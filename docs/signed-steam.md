@@ -28,7 +28,9 @@ bash dev.sh install build/DroidDeck-local.ipa
 
 The helper runs the installed app with `--prepare-steam`. It uses DroidDeck's existing loader to prepare private ARM64 copies of the libraries with iOS load commands and import bindings. The original downloads stay unchanged. The helper transfers the copies to a new ignored build directory and removes the transferred files from the device staging folder. The local packer embeds these copies under Frameworks for the installer to sign. Keep the staging folder and personal IPA private. Standard builds include no Valve code.
 
-The signed client uses resources from the matching downloaded Steam build. Repeat preparation, packing and signing for new Steam binaries. The standard unlock path retains its original update mechanism. If the matching downloads have been removed, restore them or prepare another local build.
+Preparation also compares the installed package hashes with Valve's current macOS and Linux ARM64 lists. For older staging directories, run `"$PY" tools/pin_steam.py "$stage"` with the original installation connected. If Valve has moved on and the package versions differ, prepare an updated build.
+
+With that personal IPA installed, choose **Download Steam for use without JIT** if the matching files are missing. The iPhone downloads those specific packages from Valve and verifies their hashes. No Windows runtime update, pairing or VPN setup is required for this choice. Once available, choose **Start Steam without JIT**. Automatic start uses the last selected mode. If the signed build is unavailable it returns to setup. Steam may eventually stop serving old packages. Repeat preparation, packing and signing for new Steam binaries. The standard unlock path retains its original update mechanism.
 
 ## Experimental Windows games
 
