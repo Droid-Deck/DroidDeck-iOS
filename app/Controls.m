@@ -334,7 +334,7 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
     self.toggle.alpha = shown() ? .8 : .45;
     CGSize t = [self.toggle sizeThatFits:all], b = [self.back sizeThatFits:all];
     self.toggle.frame = CGRectMake(W / 2 - t.width / 2, 6, t.width, t.height);
-    self.back.hidden = !show_game || game_shown;
+    self.back.hidden = !show_game || game_shown || keyboard;
     self.back.frame = CGRectMake(W / 2 + t.width / 2 + 8, 6, b.width, b.height);
     [self bringSubviewToFront:self.toggle]; [self bringSubviewToFront:self.back];
 }

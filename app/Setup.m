@@ -390,7 +390,10 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
         : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
     if (signed_client()) {
-        [self add:card(@[row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Steam is signed", @"Browse your library without JIT. Windows games still need the unlock.", nil)]) space:12];
+        BOOL wine = [NSBundle.mainBundle pathForResource:@"wine" ofType:@"zip" inDirectory:@"WebGame"] != nil;
+        NSString *detail = wine ? @"Browse your library and try Peggle Deluxe without JIT. Saves stay on this iPhone."
+                                : @"Browse your library without JIT. Windows games still need the unlock.";
+        [self add:card(@[row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Steam is signed", detail, nil)]) space:12];
     }
     [self add:card(@[state]) space:12];
 

@@ -10,6 +10,7 @@ extern bool shell_unlocked(void);
 extern NSString *valve_for_windows(void);
 extern NSString *web_steam(NSString *);
 extern void web_disconnect(void);
+extern void controls_game(void (*show)(int), int state);
 static NSString *resource(NSString *file);
 
 static void put(NSMutableData *out, uint32_t n, int bytes) { [out appendBytes:&n length:bytes]; }
@@ -102,16 +103,53 @@ static void respond(int fd, NSString *prefix, NSData *game) {
 @interface WebGame : UIViewController <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic) WKWebView *web;
 @property(nonatomic) UIWindow *screen;
+@property(nonatomic,weak) UIWindow *steam;
 @property(nonatomic) UILabel *status;
 @property(nonatomic) dispatch_source_t server;
 @property(nonatomic) void (*over)(int);
+@property(nonatomic) int exitCode;
 @end
 static WebGame *current;
+static _Atomic(unsigned) generation;
+static void compose(int state) {
+    if (!current) return;
+    current.screen.hidden = state == 3;
+    if (state < 2) [current.screen makeKeyAndVisible];
+    else [current.steam makeKeyAndVisible];
+    controls_game(compose,state);
+    probe_log("WebGame composition %d", state);
+}
+
+static void send_input(NSString *event) {
+    unsigned session = generation;
+    if (!(session & 1)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (session != generation || !current.web) return;
+        [current.web evaluateJavaScript:[NSString stringWithFormat:@"window.deckInput?.(%@)", event] completionHandler:nil];
+    });
+}
+static void web_key(int vk, bool down) {
+    send_input([NSString stringWithFormat:@"'key',%d,%d", vk, down]);
+}
+static void web_text(unsigned c, int vk, bool shift) {
+    send_input([NSString stringWithFormat:@"'text',%d,%u,%d", vk, c, shift]);
+}
+static void web_mouse(int x, int y, int wheel, unsigned buttons) {
+    send_input([NSString stringWithFormat:@"'mouse',%d,%d,%d,%u", x,y,wheel,buttons]);
+}
+void *web_game_function(const char *name) {
+    if (!(generation & 1)) return NULL;
+    if (!strcmp(name,"game_key")) return web_key;
+    if (!strcmp(name,"game_text")) return web_text;
+    if (!strcmp(name,"game_mouse")) return web_mouse;
+    return NULL;
+}
 @implementation WebGame
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (void)finish {
     if (current != self) return;
+    generation++;
     [self.web.configuration.userContentController removeScriptMessageHandlerForName:@"deck"];
     [self.web stopLoading];
     if (self.server) dispatch_source_cancel(self.server);
@@ -119,15 +157,20 @@ static WebGame *current;
     self.screen.rootViewController = nil;
     self.screen = nil;
     current = nil;
+    controls_game(NULL,3);
+    [self.steam makeKeyAndVisible];
     web_disconnect();
-    if (self.over) self.over(0);
+    if (self.over) self.over(self.exitCode);
 }
 - (void)show:(NSString *)folder {
-    self.screen = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.screen.windowLevel = UIWindowLevelNormal+5;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow) self.steam = w;
+    self.screen = self.steam.windowScene ? [[UIWindow alloc] initWithWindowScene:self.steam.windowScene]
+                                        : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.screen.windowLevel = UIWindowLevelNormal+1;
     self.screen.rootViewController = self;
     self.view.backgroundColor = UIColor.blackColor;
-    [self.screen makeKeyAndVisible];
+    generation++;
+    compose(0);
     self.status = [[UILabel alloc] initWithFrame:self.view.bounds];
     self.status.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     self.status.textAlignment = NSTextAlignmentCenter; self.status.textColor = UIColor.whiteColor;
@@ -136,7 +179,7 @@ static WebGame *current;
     UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem];
     [back setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
     back.tintColor = UIColor.lightGrayColor;
-    back.frame = CGRectMake(self.view.bounds.size.width-64, 12, 48, 48);
+    back.frame = CGRectMake(self.view.bounds.size.width-169, 12, 48, 48);
     back.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [back addTarget:self action:@selector(finish) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:back];
@@ -189,9 +232,16 @@ static WebGame *current;
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if ([message.body isKindOfClass:NSString.class]) probe_log("WebGame: %.500s", [message.body UTF8String]);
+    if (message.frameInfo.isMainFrame && [message.body isKindOfClass:NSDictionary.class] &&
+        [message.body[@"exit"] isKindOfClass:NSNumber.class]) {
+        self.exitCode = [message.body[@"exit"] intValue];
+        probe_log("WebGame: guest exited %d", self.exitCode);
+        [self finish];
+    }
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     probe_log("WebGame: WebKit terminated");
+    self.exitCode = 1;
     self.status.text = @"WebKit stopped. Close and try again.";
     self.web.hidden = YES;
 }

@@ -15,6 +15,14 @@
         FS.write = function(stream, buffer, offset, length, position, own) {
             if (length === 128 && stream.path?.toLowerCase().endsWith("/ddsteam.bin")) {
                 const request = new TextDecoder().decode(buffer.slice(offset,offset+length)).split("\0")[0];
+                if (/^exit_\d{1,10}$/.test(request)) {
+                    const exit = Number(request.slice(5));
+                    setTimeout(() => FS.syncfs(false, error => {
+                        if (error) log("Save flush failed",error);
+                        webkit.messageHandlers.deck.postMessage({exit});
+                    }),0);
+                    return length;
+                }
                 if (/^[A-Za-z0-9_]{1,100}$/.test(request)) {
                     const xhr = new XMLHttpRequest();
                     xhr.open("GET","steam/"+request,false);
@@ -44,6 +52,39 @@
         startup.textContent = "Starting Peggle Deluxe…";
         document.body.append(startup);
         const canvas = document.getElementById("canvas");
+        const special = {8:"Backspace",9:"Tab",13:"Enter",16:"ShiftLeft",17:"ControlLeft",18:"AltLeft",
+            27:"Escape",32:"Space",37:"ArrowLeft",38:"ArrowUp",39:"ArrowRight",40:"ArrowDown",46:"Delete",
+            160:"ShiftLeft",161:"ShiftRight",162:"ControlLeft",163:"ControlRight",164:"AltLeft",165:"AltRight"};
+        function keyEvent(vk, down, character, shift=false) {
+            const code = special[vk] || (vk>=65 && vk<=90?"Key"+String.fromCharCode(vk):
+                vk>=48 && vk<=57?"Digit"+String.fromCharCode(vk):vk>=112 && vk<=123?"F"+(vk-111):"");
+            const key = character?String.fromCharCode(character):vk===32?" ":special[vk] || String.fromCharCode(vk).toLowerCase();
+            canvas.dispatchEvent(new KeyboardEvent(down?"keydown":"keyup",{bubbles:true,cancelable:true,
+                key,code,keyCode:vk,which:vk,shiftKey:shift}));
+        }
+        let x=400,y=300,buttons=0;
+        window.deckInput = (kind,a,b,c,d) => {
+            if (kind==="key") return keyEvent(a,b);
+            if (kind==="text") {
+                if (c) keyEvent(16,true);
+                keyEvent(a,true,b,!!c);
+                keyEvent(a,false,b,!!c);
+                if (c) keyEvent(16,false);
+                return;
+            }
+            if (kind!=="mouse") return;
+            const rect=canvas.getBoundingClientRect();
+            x=Math.max(0,Math.min(799,x+a));
+            y=Math.max(0,Math.min(599,y+b));
+            const pos={bubbles:true,cancelable:true,view:window,clientX:rect.left+x*rect.width/800,
+                clientY:rect.top+y*rect.height/600,buttons:d};
+            if (a || b) canvas.dispatchEvent(new MouseEvent("mousemove",pos));
+            for (const [bit,button] of [[1,0],[2,2],[4,1]]) {
+                if ((buttons^d)&bit) canvas.dispatchEvent(new MouseEvent(d&bit?"mousedown":"mouseup",{...pos,button}));
+            }
+            if (c) canvas.dispatchEvent(new WheelEvent("wheel",{...pos,deltaY:-c,deltaMode:1}));
+            buttons=d;
+        };
         const keys = document.createElement("div");
         keys.style.cssText = "position:fixed;left:4vw;bottom:12px;z-index:100;display:grid;grid-template-columns:repeat(3,40px);gap:3px";
         document.body.append(keys);
@@ -57,12 +98,9 @@
             button.textContent = c;
             button.hidden = true;
             button.onclick = () => {
-                const key = c==="⌫"?"Backspace":c.toLowerCase();
-                const code = c==="⌫"?key:"Key"+c;
                 const keyCode = c==="⌫"?8:c.charCodeAt(0);
-                const fire = type => canvas.dispatchEvent(new KeyboardEvent(type,{bubbles:true,cancelable:true,key,code,keyCode,which:keyCode}));
-                fire("keydown");
-                setTimeout(()=>fire("keyup"),90);
+                keyEvent(keyCode,true);
+                setTimeout(()=>keyEvent(keyCode,false),90);
             };
             keys.append(button);
         }

@@ -5,6 +5,18 @@ static void str(HKEY key, const char *sub, const char *name, const char *value) 
     RegSetKeyValueA(key, sub, name, REG_SZ, value, (DWORD)strlen(value)+1);
 }
 
+static int finished(DWORD code) {
+    char message[128]={0};
+    snprintf(message,sizeof(message),"exit_%lu",code);
+    HANDLE file=CreateFileA("C:\\ddsteam.bin",GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,NULL);
+    if (file!=INVALID_HANDLE_VALUE) {
+        DWORD n;
+        WriteFile(file,message,sizeof(message),&n,NULL);
+        CloseHandle(file);
+    }
+    return (int)code;
+}
+
 int main(void) {
     const char *steam = "Software\\Valve\\Steam";
     const char *active = "Software\\Valve\\Steam\\ActiveProcess";
@@ -24,7 +36,7 @@ int main(void) {
     char cmd[] = "C:\\files\\Peggle.exe";
     if (!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,folder,&si,&pi)) {
         printf("Peggle launch error %lu\n",GetLastError());
-        return 1;
+        return finished(1);
     }
     WaitForSingleObject(pi.hProcess,INFINITE);
     DWORD code=1;
@@ -32,5 +44,5 @@ int main(void) {
     printf("Peggle exited %lu\n",code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    return (int)code;
+    return finished(code);
 }

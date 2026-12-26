@@ -39,7 +39,10 @@ static bool load(void) {
     probe_log("windows: library %s in %.0f ms%s%s", lib ? "loaded" : "FAILED", (CFAbsoluteTimeGetCurrent() - began) * 1000, lib ? "" : ": ", lib ? "" : dlerror());
     return lib;
 }
-__attribute__((visibility("default"))) void *windows_function(const char *name) { return lib ? dlsym(lib, name) : NULL; }
+extern void *web_game_function(const char *name);
+__attribute__((visibility("default"))) void *windows_function(const char *name) {
+    return lib ? dlsym(lib, name) : web_game_function(name);
+}
 // Proton's Direct3D 12 needs a Vulkan driver that is only there from iOS 26 on (wine/Vulkan.m).
 static bool has_direct3d12(void) {
     bool (*has)(void) = load() ? dlsym(lib, "windows_direct3d12") : NULL;

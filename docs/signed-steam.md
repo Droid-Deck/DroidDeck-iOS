@@ -32,6 +32,8 @@ The signed client uses resources from the matching downloaded Steam build. Repea
 
 ## Peggle Deluxe
 
+Use the controller icon to show the touch controls. With the default Steam layout, aim with the right stick and fire with R2. Steam opens the menu, the three dots open Quick Access, and Steam + X opens Steam's keyboard. Use Done to dismiss it. Quit from Peggle's main menu to let Wine finish saving before returning to Steam. See [device checks and remaining gaps](no-jit-parity.md).
+
 The optional 32-bit game runtime uses [Boxedwine 26.1.1](https://github.com/danoon2/Boxedwine/releases/tag/26.1.1) and Wine 11 in WKWebView. Save `Boxedwine-26R2-Web.zip` in `build/boxed`. Run these commands after preparing Steam and before packing the signed build above, in the same shell.
 
 ```bash
