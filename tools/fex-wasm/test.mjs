@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import wabt from 'wabt';
 import {decode,lower} from './adapter.mjs';
-import {verify,verifyHelper,verifyWineCall} from './verify.mjs';
+import {verify,verifyHelper,verifyWineCall,wineHeap} from './verify.mjs';
 import vm from 'node:vm';
 
 const live = process.argv.includes('--lift') ? resolve(process.argv[process.argv.indexOf('--lift')+1]) : null;
@@ -78,7 +78,59 @@ if (live && process.argv.includes('--proton')) {
     }),/guest return failed/);
   }
   await assert.rejects(verifyWineCall(compiler,mapped,fromWine(image.buffer),async()=>({value:0,data:[]})),/Invalid Wine response/);
-  console.log('Win64 call and return ABI passed');
+  const heapIR=execFileSync(resolve(live,'lift'),['heap'],{encoding:'utf8'});
+  const heapBase=BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(heapIR)[1])-4096n;
+  const heapFile=readFileSync(resolve(live,'wine-heap.exe'));
+  const raw=new Uint8Array(20480);
+  raw.set(heapFile.subarray(0,1024));
+  for (const [i,rva] of [4096,8192,16384].entries()) raw.set(heapFile.subarray(1024+512*i,1536+512*i),rva);
+  const heapGuest=()=>load(raw.buffer,'ntdll.dll',[...symbols,'RtlCreateHeap','RtlAllocateHeap','RtlFreeHeap','RtlDestroyHeap'],heapBase,0x7100000000n);
+  const first=0x7200000100n, second=0x7300000100n;
+  const allocations=new Set();
+  const heapService=async request=>{
+    const {name,size,pointer,allocation,data,rva,argument,onStack}=request;
+    if (name==='RtlCreateHeap') return {value:'12345'};
+    if (name==='RtlAllocateHeap') {
+      assert.equal(request.handle,'12345');
+      const base=size===128?first:second;
+      allocations.add(String(base));
+      return {value:String(base)};
+    }
+    if (name==='RtlFreeHeap') {
+      assert(allocations.delete(pointer));
+      return {value:'1'};
+    }
+    if (name==='RtlDestroyHeap') {
+      assert.equal(allocations.size,0);
+      return {value:'0'};
+    }
+    if (allocation==='0' && !onStack) return service(request);
+    if (name==='RtlFillMemory') {
+      assert.deepEqual([allocation,rva,size,argument],[onStack?'0':String(first),onStack?65432:24,1,57]);
+      return {value:0,data:[57]};
+    }
+    assert.deepEqual([allocation,rva,size,Buffer.from(data).toString()],
+      [onStack?'0':String(second),onStack?65424:4088,9,'123456789']);
+    return {value:0xcbf43926,data};
+  };
+  assert.deepEqual(await verifyWineCall(compiler,heapIR,heapGuest(),heapService),{calls:12,crc:0xcbf43926,exit:0});
+  const liveGuest=heapGuest();
+  const heapWat=lower(decode(heapIR,heapBase+4096n),true,liveGuest)
+    .replace('(func $heap ', '(func $heap (export "resolveHeap") ');
+  const heapModule=compiler.parseWat('heap.wat',heapWat);
+  const {instance:heapInstance}=await WebAssembly.instantiate(heapModule.toBinary({}).buffer,{pe:{memory:liveGuest.memory}});
+  heapModule.destroy();
+  const {resolveHeap}=heapInstance.exports;
+  const mirror=wineHeap(liveGuest);
+  mirror.add(first,128);
+  assert.equal(resolveHeap(first+127n,1n),resolveHeap(first,128n)+127);
+  assert.throws(()=>resolveHeap(first+127n,2n),WebAssembly.RuntimeError);
+  assert.throws(()=>resolveHeap(first+0x100000000n,1n),WebAssembly.RuntimeError);
+  assert.throws(()=>mirror.add(first+64n,128),/Invalid Wine heap range/);
+  mirror.remove(first);
+  assert.throws(()=>resolveHeap(first,1n),WebAssembly.RuntimeError);
+  assert.throws(()=>mirror.remove(first),/Unknown Wine allocation/);
+  console.log('Win64 image, stack and heap ABI passed');
 }
 for (const pair of fixtures) console.log(await verify(compiler,...pair));
 await assert.rejects(verify(compiler,other,expected),/Mismatch/);

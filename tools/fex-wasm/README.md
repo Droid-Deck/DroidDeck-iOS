@@ -83,7 +83,15 @@ The Wine child reads the mapped PE section table and allocates a separate 64 KiB
 
 RtlFillMemory writes directly into the mapped destination. RtlComputeCrc32 reads from Wine after the guest sends the requested range. Both replies carry the resulting bytes back to WebKit. The caller checks both checksums and reloads the changed bytes. Only imported buffers are synchronized. The stack frame, import bindings and other guest stores stay in Wasm. The Node test substitutes a mock service and rejects independently corrupted memory and CRC replies for each region.
 
-Rebuild the private Wine library for the new signed_windows_child_v2 interface. Add `--stack` to the live Steam log check to require both pairs of calls and stack release on every session, including cancellation. Only the phone calls Wine.
+Rebuild the private Wine library for the signed_windows_child_v2 interface. Add `--stack` to the live Steam log check to require both pairs of calls and stack release on every session, including cancellation. Only the phone calls Wine.
+
+### Wine heap allocations
+
+With LOCAL_SIGNED_PE and the Wine bootstrap enabled, keep the generated wine-heap.exe beside FEXLift and rebuild the signed ntdll export metadata. The packer stages this second build of wine-call.c under the original launch name. The standalone test still uses wine-call.exe.
+
+The live caller passes six arguments to RtlCreateHeap via RCX, RDX, R8, R9 and two stack slots. The child thread owns one private Wine heap. RtlAllocateHeap returns full 64-bit pointers. Wasm mirrors up to 128 zeroed allocations within 16 MiB. The address check covers the full access and removes freed ranges. Only the requested import buffers synchronize with Wine. General heap flags, shared memory and concurrent guest threads remain unsupported.
+
+Use `--heap` in place of `--stack` to check the image and stack calls, both allocation addresses, the fill at offset 24, the CRC at offset 4088, both frees and heap destruction on successful runs. The Node test also checks the generated Wasm traps on a range overrun, a mismatched high word and a freed pointer.
 
 ## Captured pre-optimization IR to WebAssembly
 

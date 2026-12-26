@@ -125,6 +125,8 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.90 | Mapped snapshot inside Steam, repeat, cancel, relaunch | 0, 0, 75, 0 | 522 ms, 536 ms, 600 ms, 540 ms | 0, 0, 0, 0 |
 | 0.3.91 | Two Wine imports with writable guest data, cancel, relaunch | 0, 75, 0 | 514 ms, 493 ms, 552 ms | 0, 0, 0 |
 | 0.3.92 | Wine image and guest stack buffers, cancel, relaunch | 0, 75, 0 | 562 ms, 499 ms, 549 ms | 0, 0, 0 |
+| 0.3.93 | Wine private heap, cancel, relaunch | 0, 75, 0 | 545 ms, 497 ms, 564 ms | 0, 0, +1 |
+| 0.3.93 | Fresh app launch, heap, repeat, cancel, relaunch | 0, 0, 75, 0 | 522 ms, 552 ms, 488 ms, 594 ms | -2, 0, 0, 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -155,6 +157,10 @@ All three 0.3.89 runs failed the strict descriptor count check despite returning
 Build 0.3.91 transferred a 16-byte writable region in both directions. The new 20-instruction Win64 fixture wrote the first eight bytes, then called Wine's RtlFillMemory on byte nine. Wine's RtlComputeCrc32 saw the combined data in the child. Translated x86 read back the changed byte and checked it independently of the CRC. Both runs returned zero, including the relaunch after cancellation. The host test deliberately corrupted each result separately and the caller rejected each change. Use the new `--round-trip` check with the live Steam flags. This still uses a private stack and a fixed buffer in one pinned image. General Wine memory, multiple guest threads and real game launches remain open.
 
 Build 0.3.92 on iPhone 15 Plus ran a 42-instruction Win64 caller from the live Steam console with debugger 0. Wine supplied three data sections and allocated a separate 64 KiB guest stack. The caller used RtlFillMemory and RtlComputeCrc32 on both an image buffer and a local stack buffer. Both checksums matched CBF43926. The child released the stack on each run including cancellation. The verifier's `--stack` option checks the pointer arithmetic, ordered calls and release. The bridge transfers only the requested buffers, up to 4 KiB per call. It still lacks heap mappings, general import dispatch and more than one guest thread.
+
+Build 0.3.93 ran a 105-instruction AMD64 caller on the same phone from Steam's controller menu. The child used Wine's RtlCreateHeap, allocated 128 and 8192 bytes, filled one byte through Wine, copied data between blocks in translated code and called Wine to checksum nine bytes at offset 4088. All three CRCs matched CBF43926. Both allocations were freed and the heap destroyed on each completed run. Cancellation occurred before heap creation. SteamClient017 connected on all seven runs with debugger absent.
+
+All seven ended at 39 open files. Both full logs failed strict process-wide descriptor equality on one session each (+1 and -2). The last three consecutive sessions in the second launch passed `--steam-windows --heap --cancel-relaunch` when checked separately. Descriptor ownership remains unresolved. These timings measure cleanup. The pinned console caller exercises six imports on one guest thread and does not measure game performance.
 
 ### Proton Steam window thread
 

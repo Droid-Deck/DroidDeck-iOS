@@ -47,7 +47,23 @@ def verify_snapshot(text, base, round_trip=False):
             raise ValueError("Missing mapped Wine write before CRC")
 
 
-def verify_stack(run, code):
+def verify_heap(body, stack, image, crc):
+    heap = re.search(r"created Wine heap (0x[0-9a-f]+)", body)
+    blocks = re.findall(r"allocated (\d+) bytes at (0x[0-9a-f]+)", body)
+    if not heap or not int(heap[1], 16) or [int(size) for size, _ in blocks] != [128, 8192]:
+        raise ValueError("Missing Wine heap or live allocations")
+    first, second = [int(address, 16) for _, address in blocks]
+    ranges = sorted([(stack, 65536), (image, 20480), (first, 128), (second, 8192)])
+    if not ranges[0][0] or any(a+n > b for (a, n), (b, _) in zip(ranges, ranges[1:])):
+        raise ValueError("Overlapping Wine memory ranges")
+    return [heap[0], f"allocated 128 bytes at {first:#x}", f"allocated 8192 bytes at {second:#x}",
+            f"RtlFillMemory heap offset 24 at {first+24:#x}, 1 bytes, first 57",
+            f"CRC input from heap offset 4088 at {second+4088:#x}", crc,
+            f"freed {first:#x}, remaining 8192", f"freed {second:#x}, remaining 0",
+            f"destroyed Wine heap {heap[1]}"]
+
+
+def verify_stack(run, code, heap=False):
     match = re.search(r"Signed Wine: guest stack (0x[0-9a-f]+) size 65536, image size 20480, data sections [1-9]\d*", run)
     if not match or not int(match[1], 16):
         raise ValueError("No guest stack allocation")
@@ -62,16 +78,21 @@ def verify_stack(run, code):
         raise ValueError("Missing or overlapping guest memory")
     verify_snapshot(body, int(image[1], 16), True)
     crc = "Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0"
-    for stage in ["CRC input from child RVA 12288", crc,
-                  f"RtlFillMemory stack offset 65464 at {stack+65464:#x}, 1 bytes, first 57",
-                  f"CRC input from stack offset 65456 at {stack+65456:#x}", crc, "FEX IR: 800 bytes matched"]:
+    use_heap = heap or "created Wine heap" in body
+    start = 65424 if use_heap else 65456
+    stages = ["CRC input from child RVA 12288", crc,
+              f"RtlFillMemory stack offset {start+8} at {stack+start+8:#x}, 1 bytes, first 57",
+              f"CRC input from stack offset {start} at {stack+start:#x}", crc]
+    if use_heap:
+        stages.extend(verify_heap(body, stack, int(image[1], 16), crc))
+    for stage in [*stages, "FEX IR: 800 bytes matched"]:
         _, found, body = body.partition(stage)
         if not found:
             raise ValueError(f"Missing ordered guest call evidence for {stage}")
 
 
 def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False,
-             steam_windows=False, stack=False):
+             steam_windows=False, stack=False, heap=False):
     ucrt = ucrt or helper or child
     attach = attach or ucrt
     kernel = kernel or attach
@@ -124,7 +145,7 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
         stages += [f"windows: ended with {code}", "windows: cleaned up in ", "(0 more open than before)"]
         remaining = run[:end.start()]
         if stack:
-            verify_stack(remaining, code)
+            verify_stack(remaining, code, heap)
         for stage in stages:
             _, found, remaining = remaining.partition(stage)
             if not found:
@@ -152,10 +173,12 @@ if __name__ == "__main__":
     parser.add_argument("--mapped", action="store_true", help="match the last snapshot and CRC pointer to Wine's image base")
     parser.add_argument("--round-trip", action="store_true", help="require Wine to modify the child buffer before CRC")
     parser.add_argument("--stack", action="store_true", help="check image and stack calls and every guest stack release")
+    parser.add_argument("--heap", action="store_true", help="require live allocations, heap calls, frees and heap destruction")
     args = parser.parse_args()
     if args.steam_log and not args.steam_windows:
         parser.error("--steam-log needs --steam-windows")
     args.child |= args.steam_windows
+    args.stack |= args.heap
     args.round_trip |= args.stack
     args.mapped |= args.round_trip
     if args.mapped and not args.child:
@@ -166,7 +189,7 @@ if __name__ == "__main__":
     args.ucrt |= args.steam_dlls
     results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
                        args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper, args.child,
-                       args.steam_windows, args.stack)
+                       args.steam_windows, args.stack, args.heap)
     if args.wine_log:
         wine = args.wine_log.read_text(encoding="utf-8", errors="replace")
         if args.steam_windows:

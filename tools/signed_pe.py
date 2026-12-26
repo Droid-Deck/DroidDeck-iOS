@@ -149,7 +149,8 @@ def build(pack, out, llvm, bootstrap=None):
                 slot = imports["RtlImageNtHeader"]
                 modules[name]["headerStub"] = import_stub(image, split, slot, relocs[slot])
             print(name, len(relocs), "rebases,", len(slots), "ntdll imports")
-    checks = {key: native[key] for key in ("RtlComputeCrc32", "RtlCompareMemory", "RtlImageNtHeader", "RtlFillMemory")}
+    checks = {key: native[key] for key in ("RtlComputeCrc32", "RtlCompareMemory", "RtlImageNtHeader", "RtlFillMemory",
+                                            "RtlCreateHeap", "RtlAllocateHeap", "RtlFreeHeap", "RtlDestroyHeap")}
     (out / "signed-pe.json").write_text(json.dumps(dict(pack=pin, modules=modules, checks=checks)))
 
 

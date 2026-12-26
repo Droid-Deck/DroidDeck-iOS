@@ -15,7 +15,8 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = nul
     if (!size || size > 16*1024*1024 || word(header+6)>96) fail("Unsupported image size");
     if(u32Header(9) || u32Header(13) || u32Header(14)) fail("TLS, delay imports and .NET are unsupported.");
     function u32Header(index) { return long(opt+112+index*8); }
-    const pages = Math.ceil(size/65536)+2;
+    const heapPages = symbols.includes("RtlAllocateHeap") ? 256 : 0;
+    const pages = Math.ceil(size/65536)+2+heapPages;
     const memory = new WebAssembly.Memory({initial:pages, maximum:pages});
     const image = new Uint8Array(memory.buffer,0,size), view = new DataView(memory.buffer,0,size);
     const u32 = at => view.getUint32(at,true);
@@ -52,7 +53,9 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = nul
             view.setBigUint64(to,BigInt(imports.push(name)),true);
         }
     }
-    return {image,view,u32,imports,base,entry,sections,memory,pages,mapped,dataSections,stackBase,stackSize,stackOffset};
+    const heapTable=stackOffset-65536, heapOffset=heapTable-heapPages*65536;
+    return {image,view,u32,imports,base,entry,sections,memory,pages,mapped,dataSections,stackBase,stackSize,stackOffset,
+            heapTable,heapOffset};
 }
 
 async function runWindows(file, input, frontend) {

@@ -30,7 +30,7 @@ struct Image final : FEXCore::HLE::SyscallHandler {
 static const char *lift(unsigned index, const uint8_t *mapped) {
     static const uint8_t *const programs[] = {kernel, variant,
 #ifdef PROTON_HELPER
-        helper, guest + 0x400,
+        helper, guest + 0x400, heap_guest + 0x400,
 #endif
     };
     if (index >= std::size(programs)) return nullptr;
@@ -62,10 +62,11 @@ static const char *lift(unsigned index, const uint8_t *mapped) {
     thread.OpDispatcher->SetMultiblock(true);
     thread.FrontendDecoder = fextl::make_unique<FEXCore::Frontend::Decoder>(&thread);
     thread.PassManager = fextl::make_unique<FEXCore::IR::PassManager>();
-    auto block = context->GenerateIR(&thread,ip,false,64);
+    auto block = context->GenerateIR(&thread,ip,false,index == 4 ? 256 : 64);
     if (!block.IRView || thread.CPUBackend) return nullptr;
     if (index == 2 && (block.TotalInstructions != 9 || block.TotalInstructionsLength != 23)) return nullptr;
     if (index == 3 && (block.TotalInstructions != 42 || block.TotalInstructionsLength != 162)) return nullptr;
+    if (index == 4 && (block.TotalInstructions != 105 || block.TotalInstructionsLength != 386)) return nullptr;
     if (index < 2 && (block.TotalInstructions != 14 ||
         block.TotalInstructionsLength != (index ? variant_size : kernel_size))) return nullptr;
     fextl::stringstream out;
@@ -84,6 +85,8 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift_mapped(co
 #ifdef PROTON_HELPER
     if (entry && !(uintptr_t(entry) & 4095) && !std::memcmp(entry, guest + 0x400, 512))
         return lift(3, entry);
+    if (entry && !(uintptr_t(entry) & 4095) && !std::memcmp(entry, heap_guest + 0x400, 512))
+        return lift(4, entry);
 #endif
     return nullptr;
 }
@@ -93,9 +96,9 @@ extern "C" void __clear_cache(void *, void *) { std::abort(); }
 #else
 int main(int argc, char **argv) {
 #ifdef PROTON_HELPER
-    if (argc == 2 && !strcmp(argv[1], "mapped")) {
+    if (argc == 2 && (!strcmp(argv[1], "mapped") || !strcmp(argv[1], "heap"))) {
         alignas(4096) uint8_t page[4096]{};
-        std::memcpy(page, guest + 0x400, 512);
+        std::memcpy(page, (!strcmp(argv[1], "heap") ? heap_guest : guest) + 0x400, 512);
         if (fex_lift_mapped(nullptr) || fex_lift_mapped(page + 1)) return 1;
         auto text = fex_lift_mapped(page);
         if (!text) return 1;

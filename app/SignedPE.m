@@ -8,6 +8,13 @@ extern bool shell_unlocked(void);
 
 static uint32_t (*wineCRC)(uint32_t, const void *, int);
 static void (*wineFill)(void *, size_t, uint8_t);
+static void *(*createHeap)(uint32_t, void *, size_t, size_t, void *, void *);
+static void *(*allocateHeap)(void *, uint32_t, size_t);
+static uint8_t (*freeHeap)(void *, uint32_t, void *);
+static void *(*destroyHeap)(void *);
+static void *guestHeap;
+static NSMutableDictionary<NSNumber *, NSNumber *> *allocations;
+static NSUInteger heapBytes;
 static NSCondition *sessionCondition(void) {
     static NSCondition *lock;
     static dispatch_once_t once;
@@ -76,6 +83,8 @@ static int guestMain(const struct signed_guest *guest) {
             return 80;
         }
         child = guest;
+        allocations = [NSMutableDictionary dictionary];
+        heapBytes = 0;
         ready = YES;
         [condition broadcast];
         while (!stopping || request) {
@@ -94,6 +103,13 @@ static int guestMain(const struct signed_guest *guest) {
                 [condition lock];
             }
         }
+        if (guestHeap) {
+            void *failed = destroyHeap(guestHeap);
+            shell_note("Signed Wine: heap cleanup %d, outstanding blocks %zu", !failed, (size_t)allocations.count);
+            if (failed || !guestStatus) guestStatus = 83;
+            guestHeap = NULL;
+        }
+        allocations = nil;
         child = NULL;
         ready = NO;
         int status = guestStatus;
@@ -102,7 +118,48 @@ static int guestMain(const struct signed_guest *guest) {
     }
 }
 
-static uint8_t *childBuffer(BOOL stack, NSUInteger offset, NSUInteger size, BOOL *writable) {
+static NSNumber *heapCall(NSDictionary *call) {
+    NSString *name = call[@"name"];
+    uintptr_t handle = [call[@"handle"] longLongValue], pointer = [call[@"pointer"] longLongValue];
+    NSUInteger size = [call[@"size"] unsignedIntegerValue];
+    if (handle != (uintptr_t)guestHeap) return nil;
+    if ([name isEqualToString:@"RtlCreateHeap"] && !guestHeap) {
+        guestHeap = createHeap(2, NULL, 0, 0, NULL, NULL);
+        shell_note("Signed Wine: created Wine heap %p", guestHeap);
+        return @((uintptr_t)guestHeap);
+    }
+    if (!guestHeap) return nil;
+    if ([name isEqualToString:@"RtlAllocateHeap"] && size && size <= (16u << 20) - heapBytes && allocations.count < 128) {
+        void *block = allocateHeap(guestHeap, 8, size);
+        if (!block) return nil;
+        heapBytes += size;
+        allocations[@((uintptr_t)block)] = @(size);
+        shell_note("Signed Wine: allocated %zu bytes at %p", (size_t)size, block);
+        return @((uintptr_t)block);
+    }
+    if ([name isEqualToString:@"RtlFreeHeap"] && allocations[@(pointer)]) {
+        if (!freeHeap(guestHeap, 0, (void *)pointer)) return nil;
+        heapBytes -= allocations[@(pointer)].unsignedIntegerValue;
+        [allocations removeObjectForKey:@(pointer)];
+        shell_note("Signed Wine: freed %p, remaining %zu", (void *)pointer, (size_t)heapBytes);
+        return @1;
+    }
+    if ([name isEqualToString:@"RtlDestroyHeap"] && !allocations.count) {
+        if (destroyHeap(guestHeap)) return nil;
+        shell_note("Signed Wine: destroyed Wine heap %p", guestHeap);
+        guestHeap = NULL;
+        return @0;
+    }
+    return nil;
+}
+
+static uint8_t *childBuffer(uintptr_t allocation, BOOL stack, NSUInteger offset, NSUInteger size, BOOL *writable) {
+    if (allocation) {
+        NSUInteger length = allocations[@(allocation)].unsignedIntegerValue;
+        if (stack || offset >= length || size > length - offset) return NULL;
+        *writable = YES;
+        return (uint8_t *)allocation + offset;
+    }
     if (stack) {
         *writable = YES;
         if (offset >= child->stack_size || size > child->stack_size - offset) return NULL;
@@ -118,23 +175,34 @@ static uint8_t *childBuffer(BOOL stack, NSUInteger offset, NSUInteger size, BOOL
     return NULL;
 }
 
-void signed_pe_call(NSString *name, uint32_t argument, NSData *bytes, BOOL stack, NSUInteger rva,
-                    void (^reply)(id, NSString *)) {
+void signed_pe_call(NSDictionary *call, NSData *bytes, void (^reply)(id, NSString *)) {
+    NSString *name = call[@"name"];
+    uint32_t argument = bytes ? [call[@"argument"] unsignedIntValue] : 0;
+    BOOL stack = bytes && [call[@"onStack"] boolValue];
+    NSUInteger rva = bytes ? [call[@"rva"] unsignedIntegerValue] : 0;
+    uintptr_t allocation = bytes ? [call[@"allocation"] longLongValue] : 0;
     BOOL fill = [name isEqualToString:@"RtlFillMemory"];
     NSUInteger size = bytes.length;
+    BOOL live = [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"] != nil;
     if (!wineCRC || !wineFill || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE") ||
-        (!fill && ![name isEqualToString:@"RtlComputeCrc32"]) ||
-        !size || size > 4096) {
+        (!bytes && !live) || (bytes && ((!fill && ![name isEqualToString:@"RtlComputeCrc32"]) || !size || size > 4096))) {
         reply(nil, @"Signed Wine unavailable");
         return;
     }
-    BOOL live = [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"] != nil;
     void (^work)(void) = ^{
+        if (!bytes) {
+            NSNumber *result = heapCall(call);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (result) reply(@{@"value": result.stringValue}, nil);
+                else reply(nil, @"Wine heap operation failed");
+            });
+            return;
+        }
         __attribute__((objc_precise_lifetime)) NSMutableData *local = live ? nil : bytes.mutableCopy;
         uint8_t *buffer = local.mutableBytes;
         if (live) {
             BOOL writable = NO;
-            buffer = childBuffer(stack, rva, size, &writable);
+            buffer = childBuffer(allocation, stack, rva, size, &writable);
             if (!buffer || (fill && !writable)) {
                 dispatch_async(dispatch_get_main_queue(), ^{ reply(nil, @"Invalid Wine buffer"); });
                 return;
@@ -146,12 +214,13 @@ void signed_pe_call(NSString *name, uint32_t argument, NSData *bytes, BOOL stack
             }
         }
         uint32_t value = 0;
+        const char *region = allocation ? "heap offset" : stack ? "stack offset" : "child RVA";
         if (fill) {
             wineFill(buffer, size, (uint8_t)argument);
             if (live) shell_note("Signed Wine: RtlFillMemory %s %zu at %p, %zu bytes, first %u",
-                                 stack ? "stack offset" : "child RVA", (size_t)rva, buffer, (size_t)size, buffer[0]);
+                                 region, (size_t)rva, buffer, (size_t)size, buffer[0]);
         } else {
-            if (live) shell_note("Signed Wine: CRC input from %s %zu at %p", stack ? "stack offset" : "child RVA", (size_t)rva, buffer);
+            if (live) shell_note("Signed Wine: CRC input from %s %zu at %p", region, (size_t)rva, buffer);
             value = wineCRC(argument, buffer, (int)size);
             shell_note("Wine call: %zu bytes, CRC32 %08X, Wine thread %d, debugger %d",
                        (size_t)size, value, live, shell_unlocked());
@@ -320,7 +389,8 @@ static NSString *checkImages(NSDictionary *index) {
     uint8_t *nt = image(modules[@"ntdll.dll"], &rebased);
     if (!nt) return @" · ntdll load failed";
     NSUInteger end = [modules[@"ntdll.dll"][@"split"] unsignedIntegerValue];
-    for (NSString *name in @[@"RtlCompareMemory", @"RtlComputeCrc32", @"RtlImageNtHeader", @"RtlFillMemory"]) {
+    for (NSString *name in @[@"RtlCompareMemory", @"RtlComputeCrc32", @"RtlImageNtHeader", @"RtlFillMemory",
+                              @"RtlCreateHeap", @"RtlAllocateHeap", @"RtlFreeHeap", @"RtlDestroyHeap"]) {
         NSUInteger rva = [checks[name] unsignedIntegerValue];
         if (rva < 65536 || rva >= end || rva % 4) return @" · Invalid Wine export";
     }
@@ -368,6 +438,10 @@ static NSString *checkImages(NSDictionary *index) {
     }
     wineCRC = crc;
     wineFill = (void *)(nt + [checks[@"RtlFillMemory"] unsignedIntegerValue]);
+    createHeap = (void *)(nt + [checks[@"RtlCreateHeap"] unsignedIntegerValue]);
+    allocateHeap = (void *)(nt + [checks[@"RtlAllocateHeap"] unsignedIntegerValue]);
+    freeHeap = (void *)(nt + [checks[@"RtlFreeHeap"] unsignedIntegerValue]);
+    destroyHeap = (void *)(nt + [checks[@"RtlDestroyHeap"] unsignedIntegerValue]);
     shell_note("Signed PE: %u rebases, %u imports, Proton stub OK, CRC32 CBF43926, debugger %d", rebased, bound, shell_unlocked());
     return [NSString stringWithFormat:@" · ARM64EC ntdll CRC32 passed · %u rebases · %u imports", rebased, bound];
 }

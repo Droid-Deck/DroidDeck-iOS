@@ -2,11 +2,11 @@ export function decode(dump, address) {
   const body = dump.split('IR-pre 0x' + address.toString(16) + ':')[1]?.split('@@@@@')[0];
   if (!body) throw Error('Missing pre-optimization IR');
   const ops = body.trim().split('\n').map(line => {
-    const m = /^\(?%(\d+)(?:\(R(\d+)\))?(?: i(\d+))?\)? (?:= )?(\w+)(?: (.*))?$/.exec(line.trim());
+    const m = /^\(?%(\d+)(?:\(([RV]\d+)\))?(?: i(\d+))?\)? (?:= )?(\w+)(?: (.*))?$/.exec(line.trim());
     if (!m) throw Error('Cannot parse ' + line);
     const [,id,reg,width,op,tail] = m;
     const args = tail ? tail.split(', ').map(s => s.replace(/^(%\d+) i\d+$/, '$1')) : [];
-    return {id:'%'+id, reg:reg && Number(reg), width:Number(width || 0), op, args};
+    return {id:'%'+id, reg:reg?.startsWith('R')?Number(reg.slice(1)):reg, width:Number(width || 0), op, args};
   });
   return {version:1, ops};
 }
@@ -16,6 +16,7 @@ export function lower({version, ops}, win64=false, guest=null) {
   const blocks = ops.filter(x=>x.op==='BeginBlock').map(x=>x.args[0]);
   if (!blocks.length || (!win64 && blocks.length!==2)) throw Error('Expected loop and exit');
   const locals = new Set(['r0','r1','r2','r4','r7','af','pf','nzcv']);
+  const vectors = new Set();
   const code = [];
   const emit = s => code.push(s);
   const get = key => {
@@ -35,6 +36,7 @@ export function lower({version, ops}, win64=false, guest=null) {
     set('r0','(local.get $rax)');
     set('r4','(local.get $rsp)');
     set('r8',c(0));
+    set('r9',c(0));
   } else {
     set(win64?'r1':'r0', '(i64.extend_i32_u (local.get $seed))');
     set(win64?'r2':'r1', '(i64.extend_i32_u (local.get $count))');
@@ -76,11 +78,26 @@ export function lower({version, ops}, win64=false, guest=null) {
         set('block',blockId(a));
         emit('(br $dispatch)');
         break;
+      case 'LoadNamedVectorConstant':
+        if (!guest || width!==128 || a!=='vectorzero') fail();
+        vectors.add(id);
+        put('(v128.const i64x2 0 0)');
+        break;
       case 'LoadRegister':
+        if (guest && b==='FPR' && width===128) {
+          vectors.add(id);
+          put(get('V'+Number(imm(a))));
+          break;
+        }
         if (b!=='GPR') fail();
         put(get('r'+Number(imm(a))));
         break;
       case 'StoreRegister':
+        if (guest && width===128 && /^V\d+$/.test(reg) && vectors.has(a)) {
+          vectors.add(reg);
+          set(reg,get(a));
+          break;
+        }
         if (!locals.has('r'+reg)) fail();
         set('r'+reg,get(a));
         break;
@@ -120,9 +137,9 @@ export function lower({version, ops}, win64=false, guest=null) {
           if (op==='TestNZ') fail();
           break;
         }
-        if (width!==16) fail();
+        if (width!==16 && !(guest && width===8)) fail();
         const result = bin(op==='TestNZ'?'and':'sub');
-        set('zero','(i64.extend_i32_u (i64.eqz (i64.and '+result+' '+c(65535)+')))');
+        set('zero','(i64.extend_i32_u (i64.eqz (i64.and '+result+' '+c(width===8?255:65535)+')))');
         zeroOnly=true;
         break;
       }
@@ -190,6 +207,10 @@ export function lower({version, ops}, win64=false, guest=null) {
       case 'LoadMem':
       case 'StoreMem': {
         const write=op==='StoreMem';
+        if (guest && write && a==='FPR' && width===128 && args.slice(4).join()==='i128,SXTX,#0x1') {
+          emit('(v128.store '+addr('(i64.add '+get(d)+' '+get(args[3])+')',16,true)+' '+get(b)+')');
+          break;
+        }
         if (!guest || a!=='GPR' || width!==64 || args.slice(write?4:3).join()!=='i8,SXTX,#0x1') fail();
         const address=addr('(i64.add '+get(write?d:b)+' '+get(write?args[3]:d)+')',8,write);
         if (write) emit('(i64.store '+address+' '+get(b)+')');
@@ -223,12 +244,12 @@ export function lower({version, ops}, win64=false, guest=null) {
       case 'ExitFunction':
         if (guest && b==='Call') {
           for (const r of saved) emit('(global.set $saved_'+r+' '+get(r)+')');
-          emit('(return '+[get(a),get('r4'),get('r0'),get('r1'),get('r2'),get('r8'),blockId(args[3]),get(d)].join(' ')+')');
+          emit('(return '+[get(a),get('r4'),get('r0'),get('r1'),get('r2'),get('r8'),blockId(args[3]),get(d),get('r9')].join(' ')+')');
           branches++;
           break;
         }
         if (b!=='Return'||returns++) fail();
-        emit('(return '+get(a)+' '+get('r4')+(win64?' '+get('r0'):'')+(guest?(' '+c(0)).repeat(5):'')+')');
+        emit('(return '+get(a)+' '+get('r4')+(win64?' '+get('r0'):'')+(guest?(' '+c(0)).repeat(6):'')+')');
         break;
       default: fail();
     }
@@ -237,19 +258,27 @@ export function lower({version, ops}, win64=false, guest=null) {
   if (win64) emit('unreachable ) unreachable');
   const signature = guest ? '(import "pe" "memory" (memory 1)) '+
     saved.map(r=>'(global $saved_'+r+' (mut i64) (i64.const 0))').join(' ')+
+    '(func $heap (param $va i64) (param $size i64) (result i32) (local $p i32) (local $delta i64) '+
+    '(local.set $p (i32.const '+guest.heapTable+')) (loop $next '+
+      '(if (i64.eqz (i64.load (local.get $p))) (then unreachable)) '+
+      '(local.set $delta (i64.sub (local.get $va) (i64.load (local.get $p)))) '+
+      '(if (i64.lt_u (local.get $delta) (i64.extend_i32_u (i32.load offset=8 (local.get $p)))) (then '+
+        '(if (i64.gt_u (i64.add (local.get $delta) (local.get $size)) (i64.extend_i32_u (i32.load offset=8 (local.get $p)))) (then unreachable)) '+
+        '(return (i32.add (i32.load offset=12 (local.get $p)) (i32.wrap_i64 (local.get $delta)))))) '+
+      '(local.set $p (i32.add (local.get $p) (i32.const 16))) (br $next)) unreachable) '+
     '(func $address (param $va i64) (param $size i64) (param $write i32) (result i32) (local $off i64) '+
     '(local.set $off (i64.sub (local.get $va) '+c(guest.stackBase)+')) '+
     '(if (i64.le_u (local.get $off) (i64.sub '+c(guest.stackSize)+' (local.get $size))) '+
       '(then (return (i32.add (i32.const '+guest.stackOffset+') (i32.wrap_i64 (local.get $off)))))) '+
     '(local.set $off (i64.sub (local.get $va) '+c(guest.base)+')) '+
-    '(if (i64.gt_u (local.get $off) (i64.sub '+c(guest.image.length)+' (local.get $size))) (then unreachable)) '+
+    '(if (i64.gt_u (local.get $off) (i64.sub '+c(guest.image.length)+' (local.get $size))) (then (return (call $heap (local.get $va) (local.get $size))))) '+
     '(if (local.get $write) (then '+
       guest.dataSections.filter(s=>s.writable).map(s=>
         '(if (i32.and (i64.ge_u (local.get $off) '+c(s.start)+') (i64.le_u (i64.add (local.get $off) (local.get $size)) '+c(s.end)+')) '+
         '(then (return (i32.wrap_i64 (local.get $off)))))').join(' ')+
     ' unreachable)) (i32.wrap_i64 (local.get $off))) ' +
-    '(func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) (result i64 i64 i64 i64 i64 i64 i64 i64)' :
+    '(func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) (result i64 i64 i64 i64 i64 i64 i64 i64 i64)' :
     '(memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64'+(win64?' i64':'')+')';
   return '(module '+signature+'\n'+
-    [...locals].map(k=>'(local $'+k+' i64)').join(' ')+'\n'+code.join('\n')+'))';
+    [...locals].map(k=>'(local $'+k+(vectors.has(k)?' v128)':' i64)')).join(' ')+'\n'+code.join('\n')+'))';
 }

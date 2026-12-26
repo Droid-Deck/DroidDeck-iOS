@@ -12,8 +12,46 @@ async function compile(wabt, text, win64, guest=null) {
   return {ir,buffer,instance};
 }
 
+export function wineHeap(guest) {
+  const blocks=[];
+  const table=new DataView(guest.memory.buffer,guest.heapTable,65536);
+  function publish() {
+    for (const [i,b] of blocks.entries()) {
+      table.setBigUint64(i*16,b.base,true);
+      table.setUint32(i*16+8,b.size,true);
+      table.setUint32(i*16+12,b.offset,true);
+    }
+    table.setBigUint64(blocks.length*16,0n,true);
+  }
+  function add(base,size) {
+    const end=base+BigInt(size);
+    const overlaps=(start,n)=>base<start+BigInt(n) && end>start;
+    if (base<=0n || end>1n<<63n || !Number.isSafeInteger(size) || size<=0 || blocks.length>=128 ||
+        overlaps(guest.base,guest.image.length) || overlaps(guest.stackBase,guest.stackSize) ||
+        blocks.some(b=>overlaps(b.base,b.size))) throw Error('Invalid Wine heap range');
+    let offset=guest.heapOffset;
+    for (const b of blocks) {
+      if (offset+size<=b.offset) break;
+      offset=Math.ceil((b.offset+b.size)/16)*16;
+    }
+    if (offset+size>guest.heapTable) throw Error('Wine heap mirror full');
+    new Uint8Array(guest.memory.buffer,offset,size).fill(0);
+    blocks.push({base,size,offset});
+    blocks.sort((a,b)=>a.offset-b.offset);
+    publish();
+  }
+  function remove(base) {
+    const index=blocks.findIndex(b=>b.base===base);
+    if (index<0) throw Error('Unknown Wine allocation');
+    blocks.splice(index,1);
+    publish();
+  }
+  publish();
+  return {add,remove,blocks};
+}
+
 export async function verifyWineCall(wabt,text,guest,invoke) {
-  if (guest.imports.join()!=='RtlComputeCrc32,RtlFillMemory' || guest.entry!==4096) throw Error('Wrong PE fixture');
+  if (guest.entry!==4096) throw Error('Wrong PE fixture');
   if (guest.mapped && BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(text)?.[1] ?? 0)!==guest.base+BigInt(guest.entry))
     throw Error('Wine mapping and FEX entry disagree');
   const {instance}=await compile(wabt,text,true,guest);
@@ -23,23 +61,52 @@ export async function verifyWineCall(wabt,text,guest,invoke) {
   const stop=0x76543210n;
   view.setBigUint64(top,stop,true);
   const {run}=instance.exports;
-  let frame=run(0n,stack,0n), value, calls=0;
+  const heap=wineHeap(guest);
+  let handle=0n, frame=run(0n,stack,0n), value, calls=0;
   while (frame[0]!==stop) {
-    const [target,sp,,rcx,rdx,r8,next,link]=frame;
+    const [target,sp,,rcx,rdx,r8,next,link,r9]=frame;
     const name=guest.imports[Number(target)-1];
     if (++calls>256 || !name || sp<guest.stackBase || sp>stack-40n || (sp&15n)!==8n ||
         !next || link!==view.getBigUint64(guest.stackOffset+Number(sp-guest.stackBase),true) ||
         !guest.sections.some(([lo,hi])=>link>=guest.base+BigInt(lo) && link<guest.base+BigInt(hi)))
       throw Error('Invalid Win64 call frame');
+    if (name!=='RtlComputeCrc32' && name!=='RtlFillMemory') {
+      const start=guest.stackOffset+Number(sp-guest.stackBase);
+      const create=name==='RtlCreateHeap', allocate=name==='RtlAllocateHeap', free=name==='RtlFreeHeap';
+      if (create) {
+        if (handle || rcx!==2n || rdx || r8 || r9 || sp>stack-56n ||
+            view.getBigUint64(start+40,true) || view.getBigUint64(start+48,true)) throw Error('Invalid heap creation');
+      } else if (!handle || rcx!==handle || (allocate && (rdx!==8n || r8<=0n || r8>0x1000000n)) ||
+                 (free && (rdx || !heap.blocks.some(b=>b.base===r8))) ||
+                 (!allocate && !free && (name!=='RtlDestroyHeap' || heap.blocks.length))) {
+        throw Error('Invalid Wine heap call');
+      }
+      const reply=await invoke({name,handle:String(handle),pointer:String(free?r8:0n),size:allocate?Number(r8):0});
+      const result=BigInt(reply.value);
+      if (create) {
+        if (result<=0n || result>=1n<<63n) throw Error('Wine heap unavailable');
+        handle=result;
+      } else if (allocate) heap.add(result,Number(r8));
+      else if (free) {
+        if (result!==1n) throw Error('Wine free failed');
+        heap.remove(r8);
+      } else {
+        if (result) throw Error('Wine destroy failed');
+        handle=0n;
+      }
+      frame=run(next,sp+8n,result);
+      continue;
+    }
     const fill=name==='RtlFillMemory';
     const [ptr,length,arg]=fill ? [rcx,rdx,r8&255n] : [rdx,r8&0xffffffffn,rcx&0xffffffffn];
     const onStack=ptr>=guest.stackBase && ptr<guest.stackBase+BigInt(guest.stackSize);
-    const rva=ptr-(onStack?guest.stackBase:guest.base);
-    if (length<=0n || length>4096n || rva<0n || (onStack ? rva+length>BigInt(guest.stackSize) :
+    const block=heap.blocks.find(b=>ptr>=b.base && ptr<b.base+BigInt(b.size));
+    const rva=ptr-(block?block.base:onStack?guest.stackBase:guest.base);
+    if (length<=0n || length>4096n || rva<0n || (block ? rva+length>BigInt(block.size) : onStack ? rva+length>BigInt(guest.stackSize) :
         !guest.dataSections.some(s=>rva>=BigInt(s.start) && rva+length<=BigInt(s.end) && (!fill || s.writable))))
       throw Error('Invalid Wine buffer');
-    const region=new Uint8Array(view.buffer,(onStack?guest.stackOffset:0)+Number(rva),Number(length));
-    const reply=await invoke({name,onStack,rva:Number(rva),size:Number(length),argument:Number(arg),data:Array.from(region)});
+    const region=new Uint8Array(view.buffer,(block?block.offset:onStack?guest.stackOffset:0)+Number(rva),Number(length));
+    const reply=await invoke({name,onStack,allocation:String(block?.base??0n),rva:Number(rva),size:Number(length),argument:Number(arg),data:Array.from(region)});
     if (!Number.isInteger(reply.value) || reply.value<0 || reply.value>0xffffffff ||
         !Array.isArray(reply.data) || reply.data.length!==region.length ||
         reply.data.some(x=>!Number.isInteger(x)||x<0||x>255)) throw Error('Invalid Wine response');
@@ -48,7 +115,7 @@ export async function verifyWineCall(wabt,text,guest,invoke) {
     frame=run(next,sp+8n,BigInt(value));
   }
   const [pc,end,exit]=frame;
-  if (!calls || pc!==stop || end!==stack+8n || exit!==0n) throw Error('Wine call or guest return failed');
+  if (!calls || handle || pc!==stop || end!==stack+8n || exit!==0n) throw Error('Wine call or guest return failed');
   return {exit:Number(exit),crc:value,calls};
 }
 
