@@ -136,6 +136,16 @@ Each case compares EAX, ECX and the flags stored by PUSHFQ/POP after a compare. 
 
 ## Limits
 
+### Wine loader diagnostic
+
+Run `python tools/test_loader_phone.py 'Limbo/limbo.exe'` from the repo with the development phone connected, unlocked and already configured for signed Steam. This restarts DroidDeck, so finish any active game first. It checks the installed path, launches via DVT without a debugger, waits for a fresh process marker and verifies Steam, Wine and shell logs under `build/loader-<pid>/`. Only the development driver uses a computer. With the explicit `--fex-test` argument the app opens the console 18 seconds after controls start and invokes FEX automatically. A timeout can mean slow startup or a modal dialog. The reported stop is a diagnostic checkpoint, not a successful game launch.
+
+In a private signed build, pass `--signed-steam-windows --fex-loader --fex-pe32 'folder/program.exe'`. Select Windows console and FEX IR after starting signed Steam. Wine maps the installed executable and i386 ntdll. FEX starts translating at the relocated LdrInitializeThunk from Wine's system DLL initialization block. The mapped ntdll, stack frame, PEB32 and TEB32 are snapshots. Writes stay in WebKit. This diagnostic runs before the executable entry point and does not use the five-call game import adapter. Omitting `--fex-loader` retains the separate executable entry diagnostic.
+
+For a private host regression, append `--loader32 path/to/relocated-ntdll.img guest-base thunk-rva` to the live test command with a mapped i386 ntdll image from the matching Wine pack. This fixture uses a synthetic thread context and zeroed PEB. Keep binaries outside Git. Atomic fetch-add only applies to the private single-executor memory. Shared memory, guest thread scheduling and complete flags across blocks remain open.
+
+### Loop fixtures
+
 Only use these trusted fixtures. The captured tests use Thor dumps. The live frontend generates its own. The text dump is an internal FEX format and still exposes FEX-specific operations and context offsets. Version 1 separates parsing from emission but retains those dependencies. The emitter assumes a two-block loop, 32-bit guest addresses in one Wasm page, a single thread, forward direction, fixed initial flag context and no faults. Intermediate flag results overwritten by later operations are discarded. Unknown inputs could hang or miscompile. These tests measure correctness for two functions only.
 
 The separate PE console still uses decoded operands directly. Generalizing the live frontend requires a stable structured export, guest address translation, Wine transitions, exceptions, threading and code invalidation.

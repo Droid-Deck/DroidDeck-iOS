@@ -51,18 +51,20 @@ export function wineHeap(guest) {
 }
 
 export function attachTeb(guest,fs,teb) {
-  if (guest.bits!==32 || teb.length!==4096 || fs<65536n || fs+4096n>1n<<32n ||
-      (fs<guest.base+BigInt(guest.image.length) && fs+4096n>guest.base) ||
-      (fs<guest.stackBase+BigInt(guest.stackSize) && fs+4096n>guest.stackBase))
+  const end=fs+BigInt(teb.length);
+  if (guest.bits!==32 || teb.length!==(guest.loader?0x1800:4096) || fs<65536n || end>1n<<32n ||
+      (fs<guest.base+BigInt(guest.image.length) && end>guest.base) ||
+      (fs<guest.stackBase+BigInt(guest.stackSize) && end>guest.stackBase))
     throw Error('Invalid TEB32 range');
   const offset=guest.heapTable-65536;
   const view=new DataView(guest.memory.buffer,offset,4096);
-  new Uint8Array(guest.memory.buffer,offset,4096).set(teb);
+  new Uint8Array(guest.memory.buffer,offset,teb.length).set(teb);
   if (BigInt(view.getUint32(24,true))!==fs ||
       BigInt(view.getUint32(4,true))!==guest.stackBase+BigInt(guest.stackSize))
     throw Error('Inconsistent Wine TEB32');
   guest.fs=fs;
   guest.tebOffset=offset;
+  guest.tebSize=teb.length;
 }
 
 export async function runX86(wabt,guest,lift,invoke) {
@@ -71,6 +73,40 @@ export async function runX86(wabt,guest,lift,invoke) {
   const top=guest.stackBase+BigInt(guest.stackSize)-16n;
   const registers=Array(8).fill(0n);
   registers[4]=top;
+  if (guest.loader) {
+    const {sp,eax,ebx,frame,peb}=guest.loader;
+    if (BigInt(sp)<guest.stackBase || BigInt(sp+frame.length)!==top || frame.length<20 ||
+        new DataView(frame.buffer,frame.byteOffset,frame.length).getUint32(4,true)!==sp+20)
+      throw Error('Invalid Wine loader frame');
+    const base=BigInt(ebx), end=base+BigInt(peb.length);
+    if (![4096,8192].includes(peb.length) || ebx!==memory.getUint32(guest.tebOffset+48,true) || base<65536n || end>1n<<32n ||
+        (base<guest.fs+BigInt(guest.tebSize) && end>guest.fs) || (base<guest.base+BigInt(guest.image.length) && end>guest.base) ||
+        (base<guest.stackBase+BigInt(guest.stackSize) && end>guest.stackBase))
+      throw Error('Invalid PEB32 range');
+    const offset=guest.tebOffset+guest.tebSize;
+    new Uint8Array(guest.memory.buffer,offset,peb.length).set(peb);
+    memory.setBigUint64(guest.heapTable,base,true);
+    memory.setUint32(guest.heapTable+8,peb.length,true);
+    memory.setUint32(guest.heapTable+12,offset,true);
+    const params=guest.loader.params;
+    if (params?.length) {
+      const start=BigInt(memory.getUint32(offset+16,true)), limit=start+BigInt(params.length);
+      const dest=offset+peb.length;
+      if (dest+params.length>guest.heapTable || start<65536n || limit>1n<<32n ||
+          (start<end && limit>base) || (start<guest.fs+BigInt(guest.tebSize) && limit>guest.fs) ||
+          (start<guest.base+BigInt(guest.image.length) && limit>guest.base) ||
+          (start<guest.stackBase+BigInt(guest.stackSize) && limit>guest.stackBase))
+        throw Error('Invalid process parameters');
+      new Uint8Array(guest.memory.buffer,dest,params.length).set(params);
+      memory.setBigUint64(guest.heapTable+16,start,true);
+      memory.setUint32(guest.heapTable+24,params.length,true);
+      memory.setUint32(guest.heapTable+28,dest,true);
+    }
+    new Uint8Array(guest.memory.buffer,guest.stackOffset+Number(BigInt(sp)-guest.stackBase),frame.length).set(frame);
+    registers[0]=BigInt(eax);
+    registers[3]=BigInt(ebx);
+    registers[4]=BigInt(sp);
+  }
   let pc=guest.base+BigInt(guest.entry), blocks=0, returns=0;
   const state=()=>({pc:Number(pc),blocks,returns,calls,translated:cache.size});
   while (blocks<256) {
@@ -82,13 +118,18 @@ export async function runX86(wabt,guest,lift,invoke) {
       const dump=await lift(Number(pc),section);
       if (BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(dump)?.[1] ?? 0)!==pc) throw Error('Wrong x86 PC');
       try {
-        run=(await compile(wabt,dump,true,{...guest,entry})).instance.exports.run;
+        run=(await compile(wabt,dump,true,{...guest,entry})).instance.exports;
       } catch (error) {
         return {...state(),reason:String(error).slice(0,120)};
       }
       cache.set(pc,run);
     }
-    const [target,kind,...regs]=run(...registers);
+    let outputRegs;
+    try { outputRegs=run.run(...registers); }
+    catch (error) {
+      return {...state(),reason:'Last VA 0x'+run.lastVA.value.toString(16)+' '+String(error).slice(0,96)};
+    }
+    const [target,kind,...regs]=outputRegs;
     registers.splice(0,8,...regs);
     blocks++;
     pc=target;

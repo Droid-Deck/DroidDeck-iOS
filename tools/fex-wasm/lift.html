@@ -42,6 +42,12 @@ try {
       const file=Uint8Array.from(atob(child.pe32),c=>c.charCodeAt(0)).buffer;
       const game=loadWindowsImage(file,null,[],BigInt(child.base),BigInt(child.stack),32);
       game.stackSize=child.stackSize;
+      if (child.loaderSp) {
+        game.entry=child.entry;
+        game.loader={sp:child.loaderSp,eax:child.eax,ebx:child.ebx,frame:Uint8Array.from(atob(child.frame),c=>c.charCodeAt(0))};
+        game.loader.peb=Uint8Array.from(atob(child.peb),c=>c.charCodeAt(0));
+        game.loader.params=Uint8Array.from(atob(child.params),c=>c.charCodeAt(0));
+      }
       attachTeb(game,BigInt(child.fs),Uint8Array.from(atob(child.teb),c=>c.charCodeAt(0)));
       const result=await runX86(compiler,game,pc=>window.webkit.messageHandlers.wineLift.postMessage(pc),
         name=>window.webkit.messageHandlers.wineCall.postMessage({name,size:0,handle:'0',pointer:'0'}));

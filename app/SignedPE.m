@@ -109,8 +109,28 @@ NSDictionary *signed_pe_lift(void *library) {
         if (!vm_read_overwrite(mach_task_self(), base, child->size, (vm_address_t)image.mutableBytes, &copied)
             && copied == child->size) {
             if (child->teb) {
-                NSData *teb = [NSData dataWithBytes:child->teb length:4096];
+                // Wine stores per-thread debug_info immediately after TEB32.
+                NSData *teb = [NSData dataWithBytes:child->teb length:child->loader_sp ? 0x1800 : 0x1000];
+                NSMutableData *peb = [NSMutableData data];
+                if (child->loader_sp) {
+                    // Wine places debug channel options one page after PEB32.
+                    peb.length = 8192;
+                    vm_size_t read = 0;
+                    if (child->loader_sp < child->stack_addr || child->loader_sp > child->stack_addr + child->stack_size - 36 ||
+                        vm_read_overwrite(mach_task_self(), base-child->guest_base+child->initial_ebx, peb.length,
+                                          (vm_address_t)peb.mutableBytes, &read) || read != peb.length) {
+                        [condition unlock];
+                        return nil;
+                    }
+                }
+                NSData *frame = child->loader_sp ? [NSData dataWithBytes:child->stack + (child->loader_sp - child->stack_addr)
+                    length:child->stack_addr + child->stack_size - 16 - child->loader_sp] : NSData.data;
                 result = @{@"pe32":[image base64EncodedStringWithOptions:0], @"base":@(child->guest_base),
+                           @"loaderSp":@(child->loader_sp), @"entry":@(child->entry-child->base),
+                           @"eax":@(child->initial_eax), @"ebx":@(child->initial_ebx),
+                           @"frame":[frame base64EncodedStringWithOptions:0],
+                           @"peb":[peb base64EncodedStringWithOptions:0],
+                           @"params":[[NSData dataWithBytes:child->params length:child->params_size] base64EncodedStringWithOptions:0],
                            @"stack":@(child->stack_addr), @"stackSize":@(child->stack_size),
                            @"fs":@(child->teb_addr), @"teb":[teb base64EncodedStringWithOptions:0]};
                 shell_note("FEX x86: Wine mapped %zu bytes, debugger %d", (size_t)copied, shell_unlocked());
@@ -464,8 +484,9 @@ static NSString *bootstrap(void *wine) {
     guestStatus = 75;
     [condition unlock];
     char *env[] = {"NO_SWAP_FILE=1", steamWindows ? "MADEIRA_STEAM_APPID=0" : "MADEIRA_NO_STEAM_IDENTITY=1",
-                   steamWindows ? "MADEIRA_STEAM_APPPATH=C:\\windows\\system32" : NULL, NULL, NULL};
+                   steamWindows ? "MADEIRA_STEAM_APPPATH=C:\\windows\\system32" : NULL, NULL, NULL, NULL};
     if (at != NSNotFound) env[steamWindows ? 3 : 2] = "MADEIRA_WOW_HOLD_WINDOWS=2";
+    if (at != NSNotFound && [args containsObject:@"--fex-loader"]) env[steamWindows ? 4 : 3] = "DD_FEX_LOADER=1";
     if (!start(files.fileSystemRepresentation, prefix.fileSystemRepresentation, "C:\\windows\\system32\\ddsteam.exe",
                program.UTF8String, cwd.UTF8String, env, client, shell_note, bootstrapEnded)) {
         bootstrapEnded(77);

@@ -467,6 +467,15 @@ void controls_start(UIWindow *over) {
     [window.rootViewController.view addSubview:view];
     gamescope_start(window);
     window.hidden = NO;
+    NSArray *args = NSProcessInfo.processInfo.arguments;
+    extern bool shell_signed(void), shell_unlocked(void);
+    if (shell_signed() && [args containsObject:@"--fex-test"] && [args containsObject:@"--signed-steam-windows"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 18 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            extern void console_show(UIViewController *, UIWindow *);
+            if (!shell_unlocked() && steamScreen.view.window && !steamScreen.presentedViewController)
+                console_show(steamScreen, window);
+        });
+    }
     for (GCController *c in GCController.controllers) follow(c);
     if (GCKeyboard.coalescedKeyboard) follow_keys(GCKeyboard.coalescedKeyboard);
     [NSNotificationCenter.defaultCenter addObserverForName:GCKeyboardDidConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {

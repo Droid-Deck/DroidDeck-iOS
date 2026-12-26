@@ -1,4 +1,4 @@
-"""Correlate the last Peggle startup diagnostic across shell, Wine and Steam logs."""
+"""Correlate i386 loader or Peggle startup diagnostics across shell, Wine and Steam logs."""
 import argparse
 from pathlib import Path
 import re
@@ -21,17 +21,38 @@ def verify(shell, wine, probe):
         raise ValueError("No signed Steam game diagnostic")
     if probe.count("game: probe SteamClient017 pipe 1 user 1") != len(runs):
         raise ValueError("Missing Steam client connection")
-    launch, window, pid, tid, entry, base, released = ordered(wine, [
+    launch, window, pid, tid, entry, base, module, thunk, released = ordered(wine, [
         r'NtCreateUserProcess: image=L"([^"]+)"',
         r"\[Wine child\] i386 image wine machine=0x14c window=(0x[0-9a-f]+) reserve=0x0",
         r"\[Wine child\] init_first_thread ret=0, pid=([1-9]\d*), tid=([1-9]\d*)",
         r"\[Wine child\] PE loaded: Machine=0x14c TransferAddress=(0x[0-9a-f]+) ImageBase=(0x[0-9a-f]+)",
-        r"i386 ntdll bound: ntdll_handle=0x[1-9a-f]",
+        r"i386 ntdll bound: ntdll_handle=(0x[1-9a-f]\w*) LdrInitializeThunk=(0x[1-9a-f]\w*)",
         r"\[wow-window\] slot \d+ B=(0x[0-9a-f]+) released",
         r"\[Wine child thread\] child exited with code 75\b", "Wineserver thread joined",
     ])
-    if launch.replace("\\\\", "\\").lower() != r"c:\game\peggle.exe" or window != released or not int(window, 16):
+    name = runs[-1].splitlines()[0]
+    if (launch.replace("\\\\", "\\").lower() != "c:\\game\\"+name.lower() or
+            window != released or not int(window, 16)):
         raise ValueError("Wrong game or guest window")
+    if "Signed Wine: i386 LdrInitializeThunk" in runs[-1]:
+        program, stack, size, pc, blocks, returns, stop, delta = ordered(runs[-1], [
+            "resolved Steam gameclient CreateInterface, debugger 0",
+            "Signed Wine: entering Proton steam.exe",
+            rf"i386 LdrInitializeThunk {thunk} program (0x[0-9a-f]+) ESP (0x[0-9a-f]+)",
+            rf"i386 child base {module} entry {thunk} TEB32 0x[1-9a-f]\w* PEB32 0x[1-9a-f]\w*",
+            r"FEX x86: Wine mapped (\d+) bytes, debugger 0",
+            r"FEX x86: stopped at (0x[0-9a-f]+), (\d+) blocks, (\d+) returns, 0 Wine calls, debugger 0, (.+)",
+            "Signed Wine: child returning 75", r"windows: cleaned up in .* \((-?\d+) more open than before\)",
+            "Signed Wine: session ended 75, debugger 0",
+        ])
+        if (int(program, 16)+int(window, 16) != int(entry, 16) or not int(stack, 16) or
+                not all(0 <= int(addr, 16)-int(module, 16) < int(size) for addr in (thunk, pc)) or
+                int(blocks) < 14 or int(returns) < 1):
+            raise ValueError("Wine loader progress mismatch")
+        result = f"{name} loader only: {blocks} blocks, {returns} returns, stopped at {pc} {stop}, FD delta {delta}"
+        if int(delta):
+            raise ValueError(f"Unbalanced cleanup: {result}")
+        return result
     api = "Signed Wine: x86 kernel32.dll!"
     guest_base, guest_pc, size, blocks, returns, stop = ordered(runs[-1], [
         r"^Peggle\.exe\n", "resolved Steam gameclient CreateInterface, debugger 0",

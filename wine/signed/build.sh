@@ -9,6 +9,12 @@ cp /from/*.m /from/*.h /from/state.py /ours/
 cp /work/obj/*.o /tmp/obj/
 cp app/Madeira/libntdll_unix.a /tmp/
 cp build/ntdll-unix/{loader,server,signal_arm64}_ios.c /tmp/
+# Share Madeira's initial i386 register setup with the signed child.
+awk '/^void init_syscall_frame\(/ {frame=1}
+     frame && /XMM_SAVE_AREA32 \*fpu = .*i386_context/ {copy=1}
+     copy {print}
+     copy && /fpux_to_fpu/ {exit}' /tmp/signal_arm64_ios.c > /tmp/i386_start.inc
+grep -q 'i386_context->Eip' /tmp/i386_start.inc
 patch -F0 -d /tmp -p0 < /from/signed/start.patch
 patch -F0 -d /ours -p0 < /from/signed/windows.patch
 (

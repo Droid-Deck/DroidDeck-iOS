@@ -23,11 +23,12 @@ const fixtures = ['kernel','variant'].map((name,i)=>[
 const [[text,expected],[other]] = fixtures;
 const compiler = await wabt();
 async function testX86(game) {
-  const teb=new Uint8Array(4096), tib=new DataView(teb.buffer);
+  const teb=new Uint8Array(game.loader?0x1800:4096), tib=new DataView(teb.buffer);
   const fs=0x7ff00000n;
   tib.setUint32(0,0xffffffff,true);
   tib.setUint32(4,Number(game.stackBase)+game.stackSize,true);
   tib.setUint32(24,Number(fs),true);
+  if (game.loader) tib.setUint32(48,game.loader.ebx,true);
   assert.throws(()=>attachTeb(game,game.stackBase,teb),/Invalid TEB32/);
   assert.throws(()=>attachTeb(game,fs+4096n,teb),/Inconsistent Wine TEB32/);
   attachTeb(game,fs,teb);
@@ -46,6 +47,38 @@ if (live) {
     dataSections:[{start:8192,end:12288,writable:true}],imports:['test!stop']});
   assert.equal(result.reason,'test!stop');
   assert.equal(new DataView(memory.buffer).getUint32(8192,true),0xffffffff);
+  for (const [opcode,taken] of [[0x77,[false,false,true]],[0x73,[false,true,true]],
+                                [0x72,[true,false,false]],[0x76,[true,true,false]],
+                                [0x7f,[false,false,false,true,false]],[0x7d,[false,true,false,true,false]],
+                                [0x7c,[true,false,true,false,true]],[0x7e,[true,true,true,false,true]]]) {
+    for (const [index,value] of [0,1,0xffffffff,2,0x80000000].slice(0,taken.length).entries()) {
+      image.set([0xb8,0,0,0,0,0x83,0xf8,1,opcode,6,
+                 0xff,0x15,4,0x20,0x40,0,0xff,0x15,8,0x20,0x40,0],0x1000);
+      new DataView(memory.buffer).setUint32(0x1001,value,true);
+      image[0x2008]=2;
+      const branch=await testX86({memory,image,base:0x400000n,entry:4096,bits:32,stackBase:0x70000000n,
+        stackSize:65536,stackOffset:196608,heapTable:131072,sections:[[4096,4118]],
+        dataSections:[{start:8192,end:12288,writable:true}],imports:['fallthrough','taken']});
+      assert.equal(branch.reason,taken[index]?'taken':'fallthrough');
+    }
+  }
+}
+if (live && process.argv.includes('--loader32')) {
+  const load=vm.runInThisContext(read('../../app/win64.js')+'\nloadWindowsImage');
+  const i=process.argv.indexOf('--loader32');
+  const file=Uint8Array.from(readFileSync(process.argv[i+1])).buffer;
+  const game=load(file,null,[],BigInt(process.argv[i+2]),0xe20000n,32);
+  game.entry=Number(process.argv[i+3]);
+  const frame=new Uint8Array(716+20), sp=Number(game.stackBase)+game.stackSize-16-frame.length;
+  game.loader={sp,eax:0x401000,ebx:0x311000,frame,peb:new Uint8Array(8192)};
+  await assert.rejects(testX86(game),/Invalid Wine loader frame/);
+  new DataView(frame.buffer).setUint32(4,sp+20,true);
+  game.loader.params=new Uint8Array(64);
+  await assert.rejects(testX86(game),/Invalid process parameters/);
+  game.loader.params=undefined;
+  const result=await testX86(game);
+  console.log('Wine i386 loader with mock context',result);
+  assert.ok(result.blocks>=202 && result.returns>=10);
 }
 if (live && process.argv.includes('--pe32')) {
   const load=vm.runInThisContext(read('../../app/win64.js')+'\nloadWindowsImage');

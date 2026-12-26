@@ -109,7 +109,7 @@
          }
 +#endif
      }
-@@ -7153,2 +7153,94 @@
+@@ -7153,2 +7153,114 @@
          ios_child_boot_unlock();   /* ml1213: the child's unix boot is done */
 +        {
 +            extern void *dd_parent_peb;
@@ -122,6 +122,10 @@
 +                int result = 81;
 +                if (image->Machine == IMAGE_FILE_MACHINE_I386 && base && ios_wow_base())
 +                {
++                    extern SYSTEM_DLL_INIT_BLOCK *pLdrSystemDllInitBlock;
++                    int loader = !!getenv("DD_FEX_LOADER");
++                    unsigned char *program = image->TransferAddress;
++                    if (loader) base = ios_wow_host_ptr(pLdrSystemDllInitBlock->ntdll_handle);
 +                    const IMAGE_DOS_HEADER *dos = (const void *)base;
 +                    if (dos->e_magic != IMAGE_DOS_SIGNATURE || (unsigned)dos->e_lfanew > 4096 - sizeof(IMAGE_NT_HEADERS32))
 +                        NtTerminateProcess(GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT);
@@ -129,6 +133,7 @@
 +                    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
 +                    unsigned count = nt->FileHeader.NumberOfSections, entry = nt->OptionalHeader.AddressOfEntryPoint;
 +                    WOW_TEB *wow = get_wow_teb(NtCurrentTeb());
++                    if (loader) entry = pLdrSystemDllInitBlock->pLdrInitializeThunk - ios_wow_guest_addr(base);
 +                    struct signed_guest guest = { .base = base, .size = nt->OptionalHeader.SizeOfImage,
 +                        .guest_base = ios_wow_guest_addr(base), .teb = wow, .teb_addr = ios_wow_guest_addr(wow) };
 +                    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
@@ -140,6 +145,21 @@
 +                    guest.stack_size = min(65536, wow->Tib.StackBase - wow->Tib.StackLimit);
 +                    guest.stack_addr = wow->Tib.StackBase - guest.stack_size;
 +                    guest.stack = ios_wow_host_ptr(guest.stack_addr);
++                    if (loader) {
++                        extern unsigned dd_loader_stack(void *, TEB *);
++                        guest.loader_sp = dd_loader_stack(program, NtCurrentTeb());
++                        guest.initial_eax = ios_wow_guest_addr(program);
++                        guest.initial_ebx = wow->Peb;
++                        PEB32 *peb32 = ios_wow_host_ptr(wow->Peb);
++                        RTL_USER_PROCESS_PARAMETERS32 *params = ios_wow_host_ptr(peb32->ProcessParameters);
++                        if (params && params->Environment - peb32->ProcessParameters <= min(params->AllocationSize, 49152)) {
++                            guest.params = params;
++                            guest.params_size = params->Environment - peb32->ProcessParameters;
++                        }
++                        note("Signed Wine: i386 LdrInitializeThunk 0x%x program 0x%x ESP 0x%x",
++                             guest.guest_base + entry, guest.initial_eax, guest.loader_sp);
++                        if (!guest.loader_sp) NtTerminateProcess(GetCurrentProcess(), STATUS_INVALID_PARAMETER);
++                    }
 +                    for (unsigned i = 0; i < count; ++i) {
 +                        unsigned start = sec[i].VirtualAddress, length = sec[i].Misc.VirtualSize;
 +                        if (entry - start >= length) continue;
@@ -206,6 +226,28 @@
          signal_start_thread( ios_subfloor_low_entry( ios_cur_image_info()->TransferAddress,
 --- signal_arm64_ios.c
 +++ signal_arm64_ios.c
+@@ -16736,1 +16736,21 @@
++unsigned dd_loader_stack(void *entry, TEB *teb)
++{
++    ULONG_PTR wow_base = ios_wow_base_for_peb(teb->Peb);
++    void *proc_peb = teb->Peb, *proc_wow_peb = (char *)teb->Peb + page_size, *arg = proc_peb;
++    WOW_TEB *wow = get_wow_teb(teb);
++    if (!wow_base || wow->Tib.StackBase - wow->Tib.StackLimit < 4096) return 0;
++    I386_CONTEXT *i386_context = (I386_CONTEXT *)(wow_base + wow->Tib.StackBase - 16) - 1;
++    memset(i386_context, 0, sizeof(*i386_context));
++#define IOS_WOW_GUEST_IN(ptr) ios_wow_guest_in( (ptr), wow_base )
++#include "i386_start.inc"
++#undef IOS_WOW_GUEST_IN
++    ULONG *stack = (ULONG *)i386_context;
++    *(--stack) = 0;
++    *(--stack) = 0;
++    *(--stack) = 0;
++    *(--stack) = ios_wow_guest_in(i386_context, wow_base);
++    *(--stack) = 0xdeadbabe;
++    return ios_wow_guest_in(stack, wow_base);
++}
++
+ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, BOOL suspend, TEB *teb )
 @@ -16869,2 +16869,3 @@
 +#if 0 /* Signed ntdll reads the TEB from TLS and needs no debugger or JIT trampoline. */
      /* Allocate per-thread trampoline slot in JIT pool */

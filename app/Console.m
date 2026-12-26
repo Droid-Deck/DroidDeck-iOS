@@ -193,7 +193,10 @@ static NSString *probeWine(void) {
             NSString *html = dumps.count == count ? [page stringByReplacingOccurrencesOfString:@"/*dumps*/" withString:json] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.cancelled) return;
-                if (!html) signed_pe_finish(false);
+                if (!html) {
+                    shell_note("FEX IR: launch failed");
+                    signed_pe_finish(false);
+                }
                 self.title = html ? @"FEX IR" : @"FEX lift failed";
                 self.navigationItem.leftBarButtonItem = nil;
                 if (html) [(WKWebView *)self.view loadHTMLString:html baseURL:nil];
@@ -229,5 +232,11 @@ __attribute__((visibility("default"))) void console_show(UIViewController *host,
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:console];
     nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
-    [host presentViewController:nav animated:YES completion:nil];
+    NSArray *args = NSProcessInfo.processInfo.arguments;
+    BOOL test = controls && [args containsObject:@"--fex-test"] && [args containsObject:@"--signed-steam-windows"];
+    [host presentViewController:nav animated:!test completion:^{
+        if (!test || shell_unlocked() || !console.navigationItem.leftBarButtonItem) return;
+        shell_note("FEX test: pid %d", NSProcessInfo.processInfo.processIdentifier);
+        [console lift];
+    }];
 }

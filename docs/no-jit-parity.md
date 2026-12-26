@@ -4,6 +4,8 @@ The goal is a single installed iPhone app. Steam, input, game translation, rende
 
 ## Phone tests
 
+The game results below use the earlier Boxedwine reference unless explicitly marked FEX. They do not establish FEX performance or compatibility.
+
 The JIT baseline comes from the December 23–26 iOS bring-up notes. These are previous observations. Repeat on the same device and game build for performance comparisons.
 
 | Scenario | Previous JIT observations | Signed path |
@@ -184,7 +186,27 @@ The installed Peggle Deluxe executable is i386 with 254 imports from ten librari
 
 Wine mapped Peggle at guest address 0x400000 and entered the diagnostic at 0x4e9849. The session exposed the real TEB32, stack bounds and mapped image to WebKit. The code read and wrote FS:[0] in the TEB mirror. Wine's process and thread IDs matched the child in the wineserver log. FEX translated on demand and Wasm executed 14 blocks including two returns. The next import was GetStartupInfoA in the block at 0x4e9675. Stopping the probe returned 75 and released the window. Both successful startup probes ended with zero net file descriptors.
 
-The i386 ntdll is mapped. The private child hook still starts at the program entry before running the full 32-bit Windows loader. Only five imported operations cross to signed Wine on the child's thread. WebKit keeps separate writable memory and has no general Wine callback support. The parent kernel32 caches startup data during process attach, so calling its GetStartupInfoA directly would return the wrong process's startup information.
+The original child diagnostic starts at the program entry before running the full 32-bit Windows loader. Only five imported operations cross to signed Wine on the child's thread. The parent kernel32 caches startup data during process attach, so calling its GetStartupInfoA directly would return the wrong process's startup information.
+
+### Running Wine's i386 loader
+
+Use [the phone test driver](../tools/fex-wasm/README.md#wine-loader-diagnostic) for repeated runs. It restarts the signed build, preflights the exact relative path, opens the diagnostic and checks the logs against the launched PID. A nonzero file descriptor delta fails verification even if translation advanced.
+
+The separate `--fex-loader` diagnostic uses Wine's mapped ntdll and Madeira's initial register setup. It enters LdrInitializeThunk with a WoW64 startup frame for the game. Keep Windows API behavior in Wine, process launch in Proton and instruction decoding in FEX. The iOS adapter must eventually support coherent guest mappings, WoW64 transitions, callbacks and threading. Today WebKit has private snapshots of ntdll, PEB32, TEB32 and the startup frame. It cannot yet execute through the complete loader into the game.
+
+On 0.3.102, Peggle Deluxe and LIMBO reached the same unsigned branch in ntdll after 14 blocks and one return without a debugger. Peggle used program entry 0x4e9849 and LIMBO used 0x9262ee. The first Peggle run closed three more descriptors than it opened. Its repeat and LIMBO had zero net change. These runs selected the executable directly under signed Steam with neutral identity. Steam Play, the overlay, Cloud and gameplay through this path remain unverified.
+
+On 0.3.103 the driver ran all three of these paths without UI input. Each reached 0xfff79d47 after 65 blocks and three returns with zero net change in open descriptors.
+
+| Installed file relative to Steam common | Cleanup |
+|---|---:|
+| `Peggle Deluxe/Peggle.exe` | 556 ms |
+| `Limbo/limbo.exe` | 597 ms |
+| `Geometry Wars/GeometryWars.exe` | 545 ms |
+
+On 0.3.104 Peggle reached 188 blocks and seven returns. The first missing address was 0x312001, in Wine's debug channel table after PEB32. Cleanup reported two fewer descriptors and failed verification. The change in descriptor count remains unexplained. These timings measure teardown only.
+
+0.3.105 includes Wine's thread debug storage, the page of channel options and startup parameters up to the environment. Peggle and LIMBO both reached 195 blocks and seven returns at 0xfff904ff (NZCVSelect UGT). Peggle cleaned up in 518 ms with zero net descriptors. LIMBO cleaned up in 608 ms with one extra descriptor and failed verification. The host's synthetic PEB with no process parameters takes a different branch and stops after 202 blocks. None of these runs completed loader initialization.
 
 ### Proton Steam window thread
 

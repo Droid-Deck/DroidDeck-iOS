@@ -11,7 +11,7 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = nul
         word(opt) !== (x86?0x10b:0x20b) || !(word(opt+68)===3 || (x86 && word(opt+68)===2)))
         fail(x86?"Expected an x86 Windows executable.":"Choose an x86-64 Windows console executable.");
     const size = long(opt+56), entry = long(opt+16), base = mappedBase ?? (x86?BigInt(long(opt+28)):pe.getBigUint64(opt+24,true));
-    if (x86 && (base<65536n || base+BigInt(size)+262144n>=1n<<32n)) fail("Invalid x86 base");
+    if (x86 && (base<65536n || base+BigInt(size)>1n<<32n)) fail("Invalid x86 base");
     const mapped = mappedBase !== null;
     if (mapped && (file.byteLength !== size || base <= 0n || (base & 4095n) || base + BigInt(size) > 1n<<63n))
         fail("Invalid Wine image mapping");
@@ -26,7 +26,7 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = nul
     const stackSize = 65536, stackOffset = memory.buffer.byteLength - stackSize;
     stackBase ??= base + BigInt(stackOffset);
     const stackEnd = stackBase + BigInt(stackSize);
-    if (stackBase <= 0n || (stackBase & 15n) || stackEnd > (1n << 63n) ||
+    if (stackBase <= 0n || (stackBase & 15n) || stackEnd > (1n << (x86?32n:63n)) ||
         (stackBase < base + BigInt(size) && stackEnd > base)) fail("Invalid guest stack");
     const sections = [], dataSections = [];
     if (mapped) image.set(new Uint8Array(file));
