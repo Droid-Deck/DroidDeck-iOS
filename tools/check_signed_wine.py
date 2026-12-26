@@ -4,7 +4,8 @@ from pathlib import Path
 import re
 
 
-def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False):
+def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False):
+    ucrt = ucrt or helper
     attach = attach or ucrt
     kernel = kernel or attach
     starts = text.split("Signed Wine: starting server")[1:]
@@ -12,7 +13,7 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
         raise ValueError("No Wine process start")
     outcomes = []
     for number, run in enumerate(starts, 1):
-        end = re.search(r"Signed Wine: session ended (\d+), debugger (\d+)", run)
+        end = re.search(r"Signed Wine: session ended (-?\d+), debugger (\d+)", run)
         if not end or end.group(2) != "0":
             raise ValueError(f"Session {number} did not end without a debugger")
         code = int(end.group(1))
@@ -38,6 +39,8 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
         if code == 0:
             stages += ["Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0",
                        "FEX IR: 800 bytes matched, Proton cases 54, Wine return 1, debugger 0"]
+            if helper:
+                stages.append("Signed Wine: entering Proton steam.exe")
         stages += [f"windows: ended with {code}", "windows: cleaned up in ", "(0 more open than before)"]
         remaining = run[:end.start()]
         for stage in stages:
@@ -58,11 +61,23 @@ if __name__ == "__main__":
     parser.add_argument("--attach", action="store_true", help="require Wine DLL process attach after fixups")
     parser.add_argument("--ucrt", action="store_true", help="also require the C runtime entry point")
     parser.add_argument("--wine-log", type=Path, help="verify DLL entry returns in the last session's Madeira log")
+    parser.add_argument("--steam-dlls", action="store_true", help="require every signed Steam dependency to attach")
+    parser.add_argument("--helper", action="store_true", help="require Proton's no-argument command handler")
     args = parser.parse_args()
+    args.steam_dlls |= args.helper
+    if args.steam_dlls and not args.wine_log:
+        parser.error("--steam-dlls needs --wine-log")
+    args.ucrt |= args.steam_dlls
     results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
-                       args.kernel, args.attach or args.wine_log is not None, args.ucrt)
+                       args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper)
     if args.wine_log:
         wine = args.wine_log.read_text(encoding="utf-8", errors="replace")
+        if args.steam_dlls:
+            header = Path(__file__).resolve().parents[1] / "wine/SignedModules.h"
+            expected = {"ntdll.dll", *(line.split('"')[1] for line in header.read_text().splitlines())}
+            attached = set(re.findall(r'signed DLL entry returned success: L"([^"]+)"', wine))
+            if expected - attached:
+                parser.error(f"Missing successful DLL entries for {sorted(expected - attached)}")
         modules = ["ntdll.dll", "kernelbase.dll", "kernel32.dll"]
         if args.ucrt:
             modules.append("ucrtbase.dll")
@@ -70,6 +85,13 @@ if __name__ == "__main__":
             _, found, wine = wine.partition(f'signed DLL entry returned success: L"{module}"')
             if not found:
                 parser.error(f"No ordered DLL entry return for {module}")
+        if args.helper:
+            if "module not found for forward" in wine:
+                parser.error("Unresolved forwarded export")
+            for command in ("steam-runtime-steam-remote", "steam"):
+                _, found, wine = wine.partition(f"signed Proton command forwarding: {command}\n")
+                if not found:
+                    parser.error(f"Missing Proton forwarding attempt for {command}")
     if results[-1] != 0 or (args.cancel_relaunch and [75, 0] != results[-2:]):
         parser.error("Expected a successful final session after the requested lifecycle")
     print("Verified session exit codes", results)

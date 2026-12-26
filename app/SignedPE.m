@@ -15,7 +15,14 @@ static NSString *sessionRoot;
 static BOOL ready, stopping, ended = YES;
 static int guestStatus;
 static void (^request)(void);
-enum { wineImageCount = 4 };
+static NSString *const imageNames[] = {
+    @"ntdll.dll",
+#define DD_DLL(name) @name,
+#include "../wine/SignedModules.h"
+#undef DD_DLL
+    @"steam.exe",
+};
+enum { wineImageCount = sizeof(imageNames) / sizeof(*imageNames) };
 static uint8_t *images[wineImageCount], *writable[wineImageCount];
 static NSData *initialData[wineImageCount];
 
@@ -240,10 +247,9 @@ static NSString *checkImages(NSDictionary *index) {
     if (!header || bound != 10) return @" · Missing Wine imports";
     if (!steam || header(steam) != steam + [modules[@"steam.exe"][@"header"] unsignedIntegerValue])
         return @" · Proton header check failed";
-    NSArray *names = @[@"ntdll.dll", @"kernelbase.dll", @"kernel32.dll", @"ucrtbase.dll"];
     for (int i = 0; i < (modules[@"kernelbase.dll"] ? wineImageCount : 1); ++i) {
-        NSDictionary *module = modules[names[i]];
-        uint8_t *base = i ? image(module, &rebased) : nt;
+        NSDictionary *module = modules[imageNames[i]];
+        uint8_t *base = !i ? nt : i == wineImageCount - 1 ? steam : image(module, &rebased);
         if (!base) return @" · Wine image load failed";
         NSUInteger split = [module[@"split"] unsignedIntegerValue];
         images[i] = base;

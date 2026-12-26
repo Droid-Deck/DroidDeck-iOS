@@ -20,10 +20,12 @@
  };
 --- dlls/ntdll/loader.c
 +++ dlls/ntdll/loader.c
-@@ -86,1 +86,0 @@
+@@ -86,1 +86,2 @@
 -unsigned int ios_teb_tsd_offset = 0;
++static HMODULE signed_importer;
++static BOOL signed_startup;
 @@ -1673,2 +1673,17 @@
-+        if (imp_metadata && iat_life_pre)
++        if (module == signed_importer && imp_metadata && iat_life_pre)
 +        {
 +            const IMAGE_ARM64EC_METADATA *meta = arm64ec_get_module_metadata( module );
 +            IMAGE_NT_HEADERS *nt = RtlImageNtHeader( module );
@@ -45,6 +47,19 @@
 +        if (reason == DLL_PROCESS_ATTACH && retv)
 +            ERR( "signed DLL entry returned success: %s\n", debugstr_w(wm->ldr.BaseDllName.Buffer) );
          if (!retv)
+@@ -2744,5 +2744,7 @@
+         if (proc)
+         {
+-            *address = proc;
++            const IMAGE_ARM64EC_METADATA *metadata = signed_startup ? arm64ec_get_module_metadata( module ) : NULL;
++            /* Wine's native DLL initializers call the results of GetProcAddress directly. */
++            *address = metadata ? arm64ec_redirect_ptr( module, proc, metadata ) : proc;
+             ret = STATUS_SUCCESS;
+ #ifdef __arm64ec__
+@@ -2966,1 +2966,2 @@
+-    if ((status = perform_relocations( *module, nt, map_size ))) return status;
++    if (*module != NtCurrentTeb()->Peb->ImageBaseAddress &&
++        (status = perform_relocations( *module, nt, map_size ))) return status;
 @@ -3092,8 +3092,5 @@
 -    MEMORY_BASIC_INFORMATION meminfo;
 +    extern IMAGE_DOS_HEADER __ImageBase;
@@ -57,6 +72,9 @@
 +    void *module = &__ImageBase;
 +
      wm = alloc_module( module, &nt_name, TRUE );
+@@ -4375,1 +4375,2 @@
++    if (signed_startup && argv[0]) ERR( "signed Proton command forwarding: %s\n", argv[0] );
+     return WINE_UNIX_CALL( unix_wine_spawnvp, &params );
 @@ -5851,1 +5851,2 @@
 +    WINE_UNIX_CALL( unix_signed_loader, NtCurrentTeb() );
      if (process_detaching) NtTerminateThread( GetCurrentThread(), 0 );
@@ -65,18 +83,23 @@
          wm = build_main_module();
          build_ntdll_module();
  #ifdef __arm64ec__
-@@ -5984,3 +5986,38 @@
+@@ -5984,3 +5986,57 @@
          ERR( "loader_init: [iOS] early locale_init done (casemap wired before arm64ec module)\n" );
 +        {
 +            UNICODE_STRING names[] = {
-+                RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernelbase.dll" ),
-+                RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernel32.dll" ),
-+                RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\ucrtbase.dll" )
++#define DD_DLL(name) RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\" L##name ),
++#include "SignedModules.h"
++#undef DD_DLL
 +            };
 +            WINE_MODREF *refs[ARRAY_SIZE(names)];
-+            void *modules[ARRAY_SIZE(names) + 1] = {peb, (void *)(ARRAY_SIZE(names) + 1)};
++            void *modules[ARRAY_SIZE(names) + 2] = {peb, (void *)(ARRAY_SIZE(names) + 2)};
++            unsigned int *main_tsd;
 +            unsigned int i;
 +            WINE_UNIX_CALL( unix_signed_loader, modules );
++            main_tsd = RtlFindExportedRoutineByName( wm->ldr.DllBase, "ios_teb_tsd_offset" );
++            if (!main_tsd || !wm->ldr.EntryPoint || wm->ldr.DllBase != modules[ARRAY_SIZE(names)+1])
++                NtTerminateProcess( GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT );
++            *main_tsd = ios_teb_tsd_offset;
 +            for (i = 0; i < ARRAY_SIZE(names); i++)
 +            {
 +                unsigned int *tsd = RtlFindExportedRoutineByName( modules[i+1], "ios_teb_tsd_offset" );
@@ -87,9 +110,17 @@
 +                update_load_config( modules[i+1] );
 +            }
 +            node_kernel32 = refs[1]->ldr.DdagNode;
++            signed_startup = TRUE;
 +            for (i = 0; i < ARRAY_SIZE(names); i++)
++            {
++                signed_importer = refs[i]->ldr.DllBase;
 +                if (fixup_imports( refs[i], NULL ))
 +                    NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            }
++            signed_importer = wm->ldr.DllBase;
++            if (fixup_imports( wm, NULL )) NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            imports_fixup_done = TRUE;
++            signed_importer = NULL;
 +            WINE_UNIX_CALL( unix_signed_loader, peb );
 +            if (alloc_thread_tls() || process_attach( node_ntdll, context ))
 +                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
@@ -99,7 +130,13 @@
 +                    (refs[i]->ldr.Flags & (LDR_DONT_RESOLVE_REFS | LDR_DONT_CALL_DLLMAIN)) ||
 +                    !(refs[i]->ldr.Flags & LDR_PROCESS_ATTACHED))
 +                    NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            attach_done = 1;
++            wm->ldr.Flags |= LDR_PROCESS_ATTACHED;
++            if (wm->ldr.TlsIndex == -1) call_tls_callbacks( wm->ldr.DllBase, DLL_PROCESS_ATTACH );
++            RtlLeaveCriticalSection( &loader_section );
 +            WINE_UNIX_CALL( unix_signed_loader, NULL );
++            ((DWORD (WINAPI *)(PEB *))wm->ldr.EntryPoint)( peb );
++            NtTerminateProcess( GetCurrentProcess(), STATUS_UNSUCCESSFUL );
 +            return;
 +        }
          ERR( "loader_init: calling load_arm64ec_module\n" );

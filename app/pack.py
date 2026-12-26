@@ -59,15 +59,16 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                 if bootstrap:
                     library = (Path(bootstrap) / "libwindows.dylib").read_bytes()
                     state = (Path(bootstrap) / "windows.state").read_bytes()
-                    sources = {name: (Path(bootstrap) / name).read_bytes()
-                               for name in ("ntdll.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll")}
+                    modules = (Path(app).parent / "wine/SignedModules.h").read_text().splitlines()
+                    names = ["ntdll.dll"] + [line.split('"')[1] for line in modules] + ["steam.exe"]
+                    sources = {name: (Path(bootstrap) / name).read_bytes() for name in names}
                     pair = [hashlib.sha256(data).hexdigest() + "  " + name
                             for name, data in [("libwindows.dylib", library), ("windows.state", state), *sources.items()]]
                     if pair != (Path(bootstrap) / "signed-wine.sha256").read_text().splitlines():
                         raise ValueError("Wine library and session state map must come from the same build")
                     add("Frameworks/libwindows.dylib", library, 0o755)
                     add("windows.state", state, 0o644)
-                    add("steam-helper.bin", windows.read("arm64ec-windows/steam.exe"), 0o644)
+                    add("steam-helper.bin", sources["steam.exe"], 0o644)
                 else:
                     sources = {"ntdll.dll": windows.read("arm64ec-windows/ntdll.dll")}
                     add("Frameworks/libwindows.dylib", windows.read("libwindows.dylib"), 0o755)

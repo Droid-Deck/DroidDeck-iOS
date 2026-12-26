@@ -13,7 +13,7 @@ import pefile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("ntdll.dll", "steam.exe", "lsteamclient.dll")
-LOADER_MODULES = ("kernelbase.dll", "kernel32.dll", "ucrtbase.dll")
+LOADER_MODULES = tuple(line.split('"')[1] for line in (ROOT / "wine/SignedModules.h").read_text().splitlines())
 
 
 def require(ok, reason):
@@ -124,7 +124,7 @@ def build(pack, out, llvm, bootstrap=None):
     modules = {}
     with zipfile.ZipFile(pack) as archive:
         for name in MODULES + (LOADER_MODULES if bootstrap else ()):
-            raw = ((bootstrap / name).read_bytes() if bootstrap and name in ("ntdll.dll", *LOADER_MODULES)
+            raw = ((bootstrap / name).read_bytes() if bootstrap and name != "lsteamclient.dll"
                    else archive.read("arm64ec-windows/" + name))
             image, split, relocs, exports, imports = inspect(raw)
             target = out / ("PE-" + Path(name).stem + ".dylib")

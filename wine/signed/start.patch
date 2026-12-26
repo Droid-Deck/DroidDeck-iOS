@@ -1,15 +1,19 @@
 --- loader_ios.c
 +++ loader_ios.c
-@@ -1681,2 +1681,35 @@
+@@ -1681,2 +1681,40 @@
 +static NTSTATUS signed_loader(void *stage)
 +{
 +    extern void (*note)(const char *, ...);
 +    extern int (*dd_guest_main)(void);
++    extern unsigned char **dd_images;
++    extern unsigned dd_image_count;
++    int status;
 +    if (stage == NtCurrentTeb()) {
 +        note("Signed Wine: LdrInitializeThunk reached loader_init with matching TEB");
 +        return 0;
 +    }
 +    if (stage && stage == peb->ProcessHeap) {
++        peb->ImageBaseAddress = dd_images[dd_image_count - 1];
 +        note("Signed Wine: process heap and parameters ready");
 +        return 0;
 +    }
@@ -20,8 +24,6 @@
 +        return 0;
 +    }
 +    if (stage) {
-+        extern unsigned char **dd_images;
-+        extern unsigned dd_image_count;
 +        void **modules = stage;
 +        if (modules[0] != peb || (uintptr_t)modules[1] != dd_image_count) wine_ios_exit(79);
 +        for (unsigned i = 1; i < dd_image_count; ++i) modules[i] = dd_images[i];
@@ -30,7 +32,10 @@
 +    }
 +    note("Signed Wine: kernelbase and kernel32 process attach passed");
 +    note("Signed Wine: ucrtbase process attach passed");
-+    wine_ios_exit(dd_guest_main());
++    status = dd_guest_main();
++    if (status) wine_ios_exit(status);
++    note("Signed Wine: entering Proton steam.exe");
++    return 0;
 +}
 +
 +

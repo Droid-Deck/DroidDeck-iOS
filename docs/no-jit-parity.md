@@ -10,6 +10,7 @@ The JIT baseline comes from the December 23–26 iOS bring-up notes. These are p
 |---|---|---|
 | Steam | Signed-in client with Steam Input and Steam menus | Pinned ARM64 client reached Home. Changing the client build requires signing new components. |
 | Peggle Deluxe | Playable, Steam + X opens the keyboard | Stage 1-1 reached 112,510 and resumed with nine balls. Local WebKit save only. |
+| Bug Fables | Matched baseline pending | Pending installation and Steam launch through FEX/Wasm |
 | Geometry Wars: Retro Evolved | Both sticks worked through DirectInput | Steam launched GeometryWars.exe. Menu and pause controls worked. Empty grid at round start on ST-JIT. |
 | LIMBO | Reached the game after Steam's install script | Reached the loading screen. Guest faulted during loading at 800×600. |
 | Hotline Miami | Install script, launcher and game ran | Original reached interactive tutorial. Steamworks initialization failed. |
@@ -17,6 +18,8 @@ The JIT baseline comes from the December 23–26 iOS bring-up notes. These are p
 | Vampire Survivors | Unity x64 reached title with saves available | Pending |
 | INSIDE, TUNIC, DREDGE | Reported 60 fps in opening scene or menus | Pending |
 | Windows console | Separate diagnostic | On-device FEX decode and Wasm execution of crc.exe and reverse.exe |
+
+For Bug Fables, use the same game build, settings and opening area in both launch modes. Check Steam Play, movement, a timed battle input, overlay focus, save and resume, and return to Steam. Record HUD frame rate and frame times for the same traversal. Check Cloud independently if the title supports it.
 
 ## Signed setup
 
@@ -99,7 +102,7 @@ On the same phone, build 0.3.62 executed [wine-call.exe](../tools/fex-wasm/wine-
 
 Build 0.3.65 ran the [private Wine bootstrap](../tools/fex-wasm/README.md#optional-wine-process-bootstrap) with the phone's Steam-installed Proton 11.0 (ARM64) default prefix copied into a fresh temporary directory. Wine recognized the pinned Proton helper as machine 8664, ARM64EC. The server accepted the initial process and thread with status 0. Both the thread and process environment blocks were present. NtQueryInformationProcess returned the expected process environment block.
 
-Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dispatched LdrInitializeThunk. The diagnostic runs the translated wine-call.exe separately from the initial process image. The WebKit import runs on Wine's initialized thread and the guest return ends the Wine session. The helper's own entry point still has not run.
+Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dispatched LdrInitializeThunk. The diagnostic ran the translated wine-call.exe separately from the initial process image. The WebKit import ran on Wine's initialized thread and the guest return ended the session before the helper's entry point.
 
 | Build | Action in the same app process | Wine session status | Cleanup | Additional open files |
 |---|---|---:|---:|---:|
@@ -111,6 +114,9 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.70 | Wine DLL process attach | 0 | 532 ms | 0 |
 | 0.3.71 | Check DLL entry returns twice | 0, 0 | 587 ms, 590 ms | 0, 0 |
 | 0.3.73 | C runtime attach, cancel during startup, relaunch | 0, 75, 0 | 555 ms, 537 ms, 591 ms | 0, 0, 0 |
+| 0.3.76 | Attach the regular import graph and imm32 | 0 | 567 ms | 0 |
+| 0.3.77 | First Proton command handler run | 0 | 571 ms | 0 |
+| 0.3.78 | Two runs of Proton's no-argument path | 0, 0 | 569 ms, 502 ms | 0, 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -124,6 +130,14 @@ Build 0.3.71 verified that Wine's MODULE_InitDLL called the entry points for ntd
 
 Build 0.3.72 stopped during C runtime startup. Build 0.3.73 ran Wine's load configuration with the early ARM64EC dispatch handlers and verified all four entry returns including ucrtbase. The shell log passed `--ucrt --cancel-relaunch` with debugger 0 throughout. All 32 ucrtbase imports in the pinned Steam helper have native redirect targets in this build. The helper still needs six other direct DLLs plus their dependencies. The test has yet to execute the helper's own calls to the runtime.
 
-The normal windows_start still requires code_pool. Madeira also uses it for executable ARM64EC images. The signed path needs the rest of the loader, per-module state, Windows thread transitions, dependencies beyond ntdll and a guest memory model that supports pointers and callbacks. Full Proton game startup, Steam integration and performance through this backend remain open.
+### Proton helper startup
+
+Build 0.3.74 reached shcore, which called an x64 export thunk as ARM64 after GetProcAddress. Using Wine's ARM64EC redirect for dynamic lookups during native startup let 0.3.75 reach user32's dynamic load of imm32. That image came from disk and its auxiliary import table was read-only. The signed loader now includes imm32 and writes auxiliary slots only for the signed image undergoing import fixups. Build 0.3.76 attached 34 DLLs. Wine reported a missing forwarded export from advapi32, so the next build included cryptbase and the pack test now follows forwarders.
+
+Build 0.3.77 used Proton's unchanged steam_helper/steam.c compiled for ARM64EC with Wine's iOS TEB access. After the translated x86-64 test returned, Wine called the signed helper's own CRT entry. Its no-argument steam_command_handler attempted steam-runtime-steam-remote and steam through Wine's Unix interface. Madeira's iOS implementation returned STATUS_NOT_SUPPORTED (0xc00000bb). Proton returned zero in this case. That status proves neither delivery to the Steam client nor game launch. A repeat run logged both forwarding attempts but lost a concurrent WebKit result line.
+
+Build 0.3.78 logged the WebKit result before releasing Wine's thread. In both runs all 35 signed DLLs returned success during process attach, the x86-64 CRC fixture returned through FEX/Wasm, and Proton's ARM64EC entry reached both forwarding attempts with debugger 0. Both reported the same unsupported native forwarding status. Check the shell log and each run's private Madeira log with `python tools/check_signed_wine.py <shell-log> --helper --wine-log <madeira-log>`. The build test checks 6,652 ordinary imports including forwarders. It does not establish coverage of delay-loaded code.
+
+The regular windows_start still uses code_pool. The private bootstrap currently requires a local signed build, an installed Windows pack and a Steam-installed ARM64 Proton. General Windows thread transitions, shared guest memory, callbacks, game launch through the real Steam session and matched FEX/Wasm performance measurements remain open.
 
 Keep Steam and its controller layout decisions in the existing app. The signed game window participates in the same composition state machine as the native window. [Build notes](signed-steam.md) cover the separate 32-bit Wine and x86-64 console experiments. General Windows support still needs a compatible execution engine, OS calls, threads, graphics and Steam IPC.

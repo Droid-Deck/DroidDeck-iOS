@@ -38,9 +38,9 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     if (self.closed || ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *record = message.body;
     if (record[@"lift"]) {
-        signed_pe_finish([record[@"returned"] boolValue]);
         shell_note("FEX IR: %d bytes matched, Proton cases %d, Wine return %d, debugger %d", [record[@"lift"] intValue],
                    [record[@"proton"] intValue], [record[@"returned"] intValue], shell_unlocked());
+        signed_pe_finish([record[@"returned"] boolValue]);
         return;
     }
     shell_note("Win64 console: %d instructions, %d calls, exit %d, debugger %d, FEX %d", [record[@"instructions"] intValue],

@@ -27,4 +27,5 @@ source <(sed -e 's|O=/work/obj |O=/tmp/obj |' -e 's|$A/lib{ntdll_unix,|/tmp/libn
 link
 cp /ours/out/windows.state /to/
 cd /to
-sha256sum libwindows.dylib windows.state ntdll.dll kernelbase.dll kernel32.dll ucrtbase.dll > signed-wine.sha256
+mapfile -t modules < <(cut -d '"' -f2 /from/SignedModules.h)
+sha256sum libwindows.dylib windows.state ntdll.dll "${modules[@]}" steam.exe > signed-wine.sha256
