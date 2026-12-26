@@ -114,9 +114,22 @@ static bool unpack(NSData *zip, NSString *into, bool (^want)(NSString *name)) {
     return true;
 }
 
+// game_prepare copies this directory and runs the evaluator for install scripts.
+// A receipt or an unrelated surviving file alone cannot establish readiness.
+static bool windows_files(NSString *version) {
+    NSString *dir = at(version, FOR_WINDOWS);
+    struct stat st;
+    for (NSString *name in @[@"legacycompat/iscriptevaluator.exe", @"steamclient.dll", @"steamclient64.dll"])
+        if (lstat([dir stringByAppendingPathComponent:name].fileSystemRepresentation, &st) ||
+            !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
+    return true;
+}
+
 static NSArray<NSString *> *versions(void) {  // complete ones, newest first
     NSMutableArray *a = [NSMutableArray new];
-    for (NSString *v in [FM contentsOfDirectoryAtPath:base error:nil]) if (v.longLongValue && has(v, @"complete")) [a addObject:v];
+    for (NSString *v in [FM contentsOfDirectoryAtPath:base error:nil])
+        if (v.longLongValue && has(v, @"complete") && has(v, [@"have/" stringByAppendingString:FOR_WINDOWS]) &&
+            windows_files(v)) [a addObject:v];
     [a sortUsingComparator:^(NSString *x, NSString *y) { return x.longLongValue < y.longLongValue ? NSOrderedDescending : NSOrderedAscending; }];
     return a;
 }
@@ -155,12 +168,15 @@ static NSString *update(Tell tell) {
     NSString *version = read_list(@"osx", files, hashes, sizes);
     if (!version) return nil;
     NSString *windows = [@"have/" stringByAppendingString:FOR_WINDOWS];
-    if (has(version, @"complete") && has(version, windows)) return version;
-    if (read_list(@"linuxarm64", linux_files, linux_hashes, sizes) && linux_files[FOR_WINDOWS]) {
-        files[FOR_WINDOWS] = linux_files[FOR_WINDOWS];
-        hashes[FOR_WINDOWS] = linux_hashes[FOR_WINDOWS];
-    }
+    if (has(version, @"complete") && has(version, windows) && windows_files(version)) return version;
+    // Do not promote an incomplete update over the last working version.
+    if (![files[@"bins_osx"] length] || !read_list(@"linuxarm64", linux_files, linux_hashes, sizes) ||
+        ![linux_files[FOR_WINDOWS] length] || [linux_hashes[FOR_WINDOWS] length] != 64) return nil;
+    files[FOR_WINDOWS] = linux_files[FOR_WINDOWS];
+    hashes[FOR_WINDOWS] = linux_hashes[FOR_WINDOWS];
 
+    // A failed repair must not leave the old marker covering a partial copy.
+    if (has(version, @"complete") && ![FM removeItemAtPath:at(version, @"complete") error:nil]) return nil;
     NSString *before = versions().firstObject;
     NSArray *names = [[files.allKeys filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *p, NSDictionary *x) { return wanted(p) || [p isEqual:FOR_WINDOWS]; }]]
         sortedArrayUsingSelector:@selector(compare:)];
@@ -174,9 +190,12 @@ static NSString *update(Tell tell) {
         sofar += size;
         // Shared packages overlap in folders, so each is kept apart and they are put together when Steam's folder is laid out.
         NSString *to = at(version, p), *note = [@"have/" stringByAppendingString:p], *hash = hashes[p];
-        if ([[NSString stringWithContentsOfFile:at(version, note) encoding:NSUTF8StringEncoding error:nil] isEqual:hash]) continue;
+        bool windowsPart = [p isEqual:FOR_WINDOWS];
+        if ((!windowsPart || windows_files(version)) &&
+            [[NSString stringWithContentsOfFile:at(version, note) encoding:NSUTF8StringEncoding error:nil] isEqual:hash]) continue;
         [FM removeItemAtPath:to error:nil];
-        if (before && [[NSString stringWithContentsOfFile:at(before, note) encoding:NSUTF8StringEncoding error:nil] isEqual:hash] &&
+        if (before && ![before isEqual:version] && (!windowsPart || windows_files(before)) &&
+            [[NSString stringWithContentsOfFile:at(before, note) encoding:NSUTF8StringEncoding error:nil] isEqual:hash] &&
             !clonefile(at(before, p).fileSystemRepresentation, to.fileSystemRepresentation, 0)) {
             probe_log("update: %s unchanged", p.UTF8String);
         } else {
@@ -189,9 +208,10 @@ static NSString *update(Tell tell) {
             unlink(zip.fileSystemRepresentation);
             probe_log("update: %s, %.1f MB, hash matches", p.UTF8String, d.length / 1e6);
         }
-        [hash writeToFile:at(version, note) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        if (windowsPart && !windows_files(version)) return nil;
+        if (![hash writeToFile:at(version, note) atomically:YES encoding:NSUTF8StringEncoding error:nil]) return nil;
     }
-    mark(version, @"complete");
+    if (![NSData.data writeToFile:at(version, @"complete") atomically:YES]) return nil;
     probe_log("update: Steam %s is ready after %.0f s", version.UTF8String, CFAbsoluteTimeGetCurrent() - began);
     return version;
 }
