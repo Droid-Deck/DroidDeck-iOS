@@ -714,7 +714,7 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
             probe_log("signed launch: %s %s", id ?: "-", program.lastPathComponent.UTF8String);
             // The local port is part of the origin that owns this game's WebKit saves.
             NSDictionary *profiles = @{@"3480":@[@"Peggle.exe",@49348], @"8400":@[@"GeometryWars.exe",@49349],
-                                       @"48000":@[@"limbo.exe",@49350]};
+                                       @"48000":@[@"limbo.exe",@49350], @"219150":@[@"HotlineMiami.exe",@49351]};
             NSArray *profile = id ? profiles[@(id)] : nil;
             NSString *exe = profile.firstObject;
             if (exe && [program.lastPathComponent caseInsensitiveCompare:exe] == NSOrderedSame) {

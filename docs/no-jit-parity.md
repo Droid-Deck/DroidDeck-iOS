@@ -12,7 +12,7 @@ The JIT baseline comes from the December 23–26 iOS bring-up notes. These are p
 | Peggle Deluxe | Playable, Steam + X opens the keyboard | Stage 1-1 reached 112,510 and resumed with nine balls. Local WebKit save only. |
 | Geometry Wars: Retro Evolved | Both sticks worked through DirectInput | Steam launched GeometryWars.exe. Menu and pause controls worked. Empty grid at round start on ST-JIT. |
 | LIMBO | Reached the game after Steam's install script | Reached the loading screen. Guest faulted during loading at 800×600. |
-| Hotline Miami | Install script, launcher and game ran | Pending |
+| Hotline Miami | Install script, launcher and game ran | Original reached interactive tutorial. Steamworks initialization failed. |
 | Portal | Reported 60 fps | Pending |
 | Vampire Survivors | Unity x64 reached title with saves available | Pending |
 | INSIDE, TUNIC, DREDGE | Reported 60 fps in opening scene or menus | Pending |
@@ -51,6 +51,29 @@ The Win32 guest uses SteamClient012 and then SteamClient010. The signed native c
 To check the method order against a local checkout of Valve's Proton, run `python tools/check_webgame_slots.py path/to/Proton`. The check compares assigned slots with generated wrappers in `lsteamclient`. It does not test parameter layout, return values, callback delivery or game behavior.
 
 In 0.3.44 the failure screen returned to Steam after the Wine fault. In the same session Peggle resumed its local board. A right-stick aim and R2 shot took the score to 9,000 with eight balls left. Leaving the board and quitting through Peggle's menu returned to Steam's Play button.
+
+## Hotline Miami device checks
+
+The 565,428,387-byte archive mounted in 123 ms on 0.3.46, excluding file enumeration, checksum calculation, Wine startup and game loading. The .NET launcher failed to import mscoree.dll. In 0.3.47 Steam Play started the original executable directly. The game offered to enable Steamworks after roughly two minutes. Selecting Yes coincided with WebKit termination and Steam returned to Play. There was no matching crash report. In 0.3.48 the updated game failed to import OpenAL32.dll.
+
+The Steam OpenAL installer fixed the missing DLL in 0.3.49. The updated game then faulted in Wine. The reference profile selects HotlineMiami_Original.exe directly when Steam starts the .NET launcher. In 0.3.50 at 1280×768, A selected Yes and started a game. The left stick moved, the right stick aimed and R2 punched. Steam Apps 005 was unavailable and the game disconnected from Steamworks. The later wrapper for its older two-argument depot query still needs in-game verification.
+
+## Frame measurements
+
+On 0.3.54, Steam 1797911173, iPhone 15 Plus, MangoHud level 1, both launches used the same app install. Each row covers four consecutive ten-second windows after the scene settled. Rates are total samples divided by total time. Frame times are ranges of per-window percentiles. Use the Performance menu in Steam to enable the overlay. See `Game frames` in probe.log.
+
+| Peggle Deluxe | Path | Frames/s | Median ms | p95 ms | iOS thermal state |
+|---|---|---:|---:|---:|---|
+| Animated menu | JIT | 50.9 | 19.37–19.74 | 20.46–20.91 | Fair |
+| Animated menu | WebKit reference | 51.6 | 18.64–19.78 | 21.92–24.00 | Nominal |
+| Stage 1-1 idle | JIT | 43.5 | 22.76–22.98 | 23.82–24.13 | Fair |
+| Stage 1-1 idle | WebKit reference | 28.3 | 34.16–35.80 | 40.24–41.44 | Fair |
+
+Native counts submissions before Metal presentation. The WebKit reference counts software copies or direct WebGL flushes. A flush can occur without presentation. Neither counts distinct displayed frames. WebKit GPU work happens outside the app, so do not compare the HUD GPU percentages. Stage 1-1 had ten balls on native and eight on WebKit. The WebKit rate was about 35% lower there. Repeat with identical saves, temperature and scene before drawing conclusions. These are Boxedwine reference numbers. There is no FEX-to-Wasm game measurement yet.
+
+## Upstream integration
+
+Keep the WebKit game profiles as reference tests. The target is the existing Proton launch, prefix, Steam helper, lsteamclient and Wine integration with upstream FEX translating through Wasm. The FEX decoder runs separately today. The ARM64EC and WOW64 modules in `wine/inside.sh` expect native entry points and shared process memory. WebKit has its own address space. A replacement must demonstrate full FEX IR generation, guest memory access, calls into Wine, callbacks and thread state across that boundary. A decoded instruction or a replayed trace does not meet that gate.
 
 ## Gates
 

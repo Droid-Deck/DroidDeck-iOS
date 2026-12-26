@@ -17,6 +17,18 @@ static int finished(DWORD code) {
     return (int)code;
 }
 
+static DWORD run(char *command, const char *folder) {
+    STARTUPINFOA si = {.cb=sizeof(si)};
+    PROCESS_INFORMATION pi = {0};
+    if (!CreateProcessA(NULL,command,NULL,NULL,FALSE,0,NULL,folder,&si,&pi)) return GetLastError();
+    WaitForSingleObject(pi.hProcess,INFINITE);
+    DWORD code=1;
+    GetExitCodeProcess(pi.hProcess,&code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
 int main(void) {
     const char *steam = "Software\\Valve\\Steam";
     const char *active = "Software\\Valve\\Steam\\ActiveProcess";
@@ -31,23 +43,19 @@ int main(void) {
     FILE *launch=fopen("C:\\files\\ddlaunch.ini","r");
     if (!launch || fscanf(launch,"%11[0-9] %127[A-Za-z0-9.]",app,exe)!=2) return finished(2);
     fclose(launch);
+    // The .NET launcher needs Wine Mono, which the web image omits.
+    if (!strcmp(app,"219150") && !stricmp(exe,"HotlineMiami.exe"))
+        strcpy(exe,"HotlineMiami_Original.exe");
     snprintf(cmd,sizeof(cmd),"C:\\files\\%s",exe);
     SetEnvironmentVariableA("SteamAppId",app);
     SetEnvironmentVariableA("SteamGameId",app);
     SetEnvironmentVariableA("SteamPath",folder);
     SetEnvironmentVariableA("PATH","C:\\windows\\system32;C:\\windows;C:\\files");
-    STARTUPINFOA si = {.cb=sizeof(si)};
-    PROCESS_INFORMATION pi = {0};
     if (!strcmp(app,"48000")) {
         const char *dx="C:\\files\\DirectX_Redist";
         char setup[]="C:\\files\\DirectX_Redist\\DXSETUP.exe /silent";
         if (GetFileAttributesA("C:\\windows\\limbo-dx.done")==INVALID_FILE_ATTRIBUTES) {
-            DWORD result=1;
-            if (!CreateProcessA(NULL,setup,NULL,NULL,FALSE,0,NULL,dx,&si,&pi)) return finished(GetLastError());
-            WaitForSingleObject(pi.hProcess,INFINITE);
-            GetExitCodeProcess(pi.hProcess,&result);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
+            DWORD result=run(setup,dx);
             if (result) return finished(result);
             FILE *done=fopen("C:\\windows\\limbo-dx.done","w");
             if (done) fclose(done);
@@ -55,15 +63,7 @@ int main(void) {
         str(HKEY_CURRENT_USER,"Software\\Wine\\DllOverrides","d3dcompiler_43","native,builtin");
         str(HKEY_CURRENT_USER,"Software\\Wine\\DllOverrides","d3dx9_43","native,builtin");
     }
-    if (!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,folder,&si,&pi)) {
-        printf("Game launch error %lu\n",GetLastError());
-        return finished(1);
-    }
-    WaitForSingleObject(pi.hProcess,INFINITE);
-    DWORD code=1;
-    GetExitCodeProcess(pi.hProcess,&code);
+    DWORD code=run(cmd,folder);
     printf("Game exited %lu\n",code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
     return finished(code);
 }

@@ -7,6 +7,8 @@
 typedef struct { void **methods; } Object;
 static void *clientMethods[37], *userMethods[29], *appsMethods[34];
 static Object client={clientMethods}, user={userMethods}, apps={appsMethods};
+static void *apps5Methods[20];
+static Object apps5={apps5Methods};
 static void *oldMethods[24];
 static Object oldClient={oldMethods};
 static int pipeId, userId;
@@ -57,6 +59,8 @@ static Object *METHOD getUser(Object *self,int u,int p,const char *version) {
     return p==pipeId && u==userId && number("user") ? &user : NULL;
 }
 static Object *METHOD getApps(Object *self,int u,int p,const char *version) {
+    if (!strcmp(version,"STEAMAPPS_INTERFACE_VERSION005"))
+        return p==pipeId && u==userId && number("apps") ? &apps5 : NULL;
     if (strcmp(version,"STEAMAPPS_INTERFACE_VERSION008") && strcmp(version,"STEAMAPPS_INTERFACE_VERSION006") &&
         strcmp(version,"STEAMAPPS_INTERFACE_VERSION004") && strcmp(version,"STEAMAPPS_INTERFACE_VERSION003")) return missing(version);
     return p==pipeId && u==userId && number("apps") ? &apps : NULL;
@@ -122,6 +126,9 @@ static unsigned METHOD depots(Object *self,unsigned app,unsigned *out,unsigned s
     }
     return n;
 }
+static unsigned METHOD legacyDepots(Object *self,unsigned *out,unsigned size) {
+    return depots(self,number("appid"),out,size);
+}
 static BOOL METHOD installed(Object *self,unsigned app) { return app==number("appid") && number("installed"); }
 static BOOL METHOD low(Object *self) { return !!number("low"); }
 static BOOL METHOD cafe(Object *self) { return !!number("cafe"); }
@@ -186,6 +193,8 @@ __declspec(dllexport) void * __cdecl CreateInterface(const char *name,int *error
     appsMethods[2]=cafe;
     appsMethods[4]=language;
     appsMethods[6]=owns;
+    memcpy(apps5Methods,appsMethods,sizeof(apps5Methods));
+    apps5Methods[17]=legacyDepots;
     if(error) *error=0;
     if (old) {
         memcpy(oldMethods,clientMethods,sizeof(oldMethods));

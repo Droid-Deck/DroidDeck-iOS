@@ -10,7 +10,8 @@ interfaces = {
     "old": ("ISteamClient", "SteamClient010"),
     "user": ("ISteamUser", "SteamUser014", "SteamUser016", "SteamUser017", "SteamUser019"),
     "apps": ("ISteamApps", "STEAMAPPS_INTERFACE_VERSION003", "STEAMAPPS_INTERFACE_VERSION004", "STEAMAPPS_INTERFACE_VERSION006", "STEAMAPPS_INTERFACE_VERSION008"),
-    "stats": ("ISteamUserStats", "STEAMUSERSTATS_INTERFACE_VERSION009", "STEAMUSERSTATS_INTERFACE_VERSION010"),
+    "apps5": ("ISteamApps", "STEAMAPPS_INTERFACE_VERSION005"),
+    "stats": ("ISteamUserStats", "STEAMUSERSTATS_INTERFACE_VERSION009", "STEAMUSERSTATS_INTERFACE_VERSION010", "STEAMUSERSTATS_INTERFACE_VERSION011"),
     "utils": ("ISteamUtils", "SteamUtils004", "SteamUtils005", "SteamUtils006", "SteamUtils009"),
     "ticket": ("ISteamAppTicket", "STEAMAPPTICKET_INTERFACE_VERSION001"),
 }
@@ -21,17 +22,23 @@ names = dict(requestStats="RequestCurrentStats", shutdownClient="BShutdownIfAllP
              steamId="GetSteamID", subscribed="BIsSubscribed", installDir="GetAppInstallDir", depots="GetInstalledDepots",
              installed="BIsAppInstalled", owner="GetAppOwner", buildId="GetAppBuildId", low="BIsLowViolence",
              cafe="BIsCybercafe", language="GetCurrentGameLanguage", owns="BIsSubscribedApp")
+names["legacyDepots"] = "GetInstalledDepots"
 count = 0
 for table, (interface, *versions) in interfaces.items():
     entries = re.findall(rf"{table}Methods\[(\d+)\]\s*=\s*(\w+);", bridge)
     if not entries:
         raise ValueError(f"No assignments found for {table}")
+    if table == "apps5":
+        shared = {i: fn for i, fn in re.findall(r"appsMethods\[(\d+)\]\s*=\s*(\w+);", bridge) if int(i)<20}
+        entries = (shared | dict(entries)).items()
     if table == "old":
         shared = dict(re.findall(r"clientMethods\[(\d+)\]\s*=\s*(\w+);", bridge))
         entries = (shared | dict(entries)).items()
     for version in versions:
         key = f"{interface}_{version}"
         source = (root / f"cpp{key}.cpp").read_text()
+        if table == "apps5" and "iface->GetInstalledDepots( params->pvecDepots, params->cMaxDepots )" not in source:
+            raise ValueError("Check the Steam Apps 005 depot signature")
         methods = re.findall(rf"^NTSTATUS {key}_(\w+)\(", source, re.M)
         for index, target in entries:
             if target == "unsupported":

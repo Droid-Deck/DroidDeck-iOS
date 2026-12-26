@@ -1,4 +1,27 @@
 (() => {
+    // Boxedwine shares its output canvas between software blits and WebGL swaps.
+    const context = window.CanvasRenderingContext2D?.prototype;
+    if (context) {
+        let pending = [], last = 0;
+        for (const method of ["drawImage","putImageData","transferFromImageBitmap","flush"]) {
+            const proto = method==="flush" ? window.WebGL2RenderingContext?.prototype :
+                method==="transferFromImageBitmap" ? window.ImageBitmapRenderingContext?.prototype : context;
+            const draw = proto?.[method];
+            if (!draw) continue;
+            proto[method] = function(...args) {
+                const result = draw.apply(this,args);
+                if (this.canvas.id!==(method==="flush" ? "canvas" : "boxedwine-webgl-canvas-0")) return result;
+                const now = performance.now();
+                pending.push(now);
+                if (now-last>=100 || pending.length>=60) {
+                    webkit.messageHandlers.deck.postMessage({frames:pending,source:method});
+                    pending=[];
+                    last=now;
+                }
+                return result;
+            };
+        }
+    }
     let lines = 0;
     function log(...values) {
         if (String(values[0]).includes("wine: Unhandled page fault"))
@@ -16,6 +39,48 @@
     const hook = setInterval(() => {
         if (!window.FS?.write) return;
         clearInterval(hook);
+        const create = FS.createDataFile;
+        FS.createDataFile = function(dir,name,bytes,...args) {
+            if (dir!=="/" || name!=="peggle.zip" || bytes?.length!==4)
+                return create.call(this,dir,name,bytes,...args);
+            const size = new DataView(bytes.buffer,bytes.byteOffset,4).getUint32(0,true);
+            const node = FS.create("/"+name,0o444);
+            node.usedBytes = size;
+            const pages = new Map(), block = 256*1024;
+            node.stream_ops = {...node.stream_ops,write:undefined,mmap:undefined,read(stream,out,start,count,pos) {
+                const end = Math.min(pos+count,size);
+                let copied = 0;
+                while (pos<end) {
+                    const index = Math.floor(pos/block);
+                    let bytes = pages.get(index);
+                    if (!bytes) {
+                        let xhr;
+                        for (let attempt=0;attempt<3;attempt++) {
+                            xhr = new XMLHttpRequest();
+                            xhr.open("GET","page/"+index,false);
+                            try { xhr.send(); } catch { continue; }
+                            if (xhr.status===200) break;
+                        }
+                        if (xhr.status!==200) {
+                            webkit.messageHandlers.deck.postMessage("guest-fault");
+                            throw new FS.ErrnoError(29);
+                        }
+                        const raw = atob(xhr.responseText);
+                        if (raw.length!==Math.min(block,size-index*block)) throw new FS.ErrnoError(29);
+                        bytes = new Uint8Array(raw.length);
+                        for (let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
+                        if (pages.size>=32) pages.delete(pages.keys().next().value);
+                    } else pages.delete(index);
+                    pages.set(index,bytes);
+                    const n = Math.min(end-pos,block-pos%block);
+                    out.set(bytes.subarray(pos%block,pos%block+n),start+copied);
+                    pos += n;
+                    copied += n;
+                }
+                return copied;
+            }};
+            log("Paged archive",name,size);
+        };
         const write = FS.write;
         FS.write = function(stream, buffer, offset, length, position, own) {
             if (length === 128 && stream.path?.toLowerCase().endsWith("/ddsteam.bin")) {
@@ -84,7 +149,7 @@
         const app = new URLSearchParams(location.search).get("steamid");
         function updatePad(bits,lt,rt,lx,ly,rx,ry) {
             // Boxedwine's guest exposes keyboard and mouse only.
-            if (app!=="8400" && app!=="48000") return;
+            if (!["8400","48000","219150"].includes(app)) return;
             const next = new Set();
             if (app==="48000") {
                 rx=lx; ry=ly;
@@ -97,7 +162,15 @@
                 if (ly > 11000) next.add(87);
                 if (ly < -11000) next.add(83);
                 if (bits&0x1000) next.add(13);
-                if (lt>120 || rt>120 || bits&0x300) next.add(32);
+                if (app==="219150") {
+                    if (bits&0x4000) next.add(32);
+                    if (bits&0x100) next.add(16);
+                    const aim = Math.hypot(rx,ry)>10000;
+                    const dx = aim ? (0.5-x)*(canvas.width||800)+rx/160 : 0;
+                    const dy = aim ? (0.5-y)*(canvas.height||600)-ry/160 : 0;
+                    window.deckInput("mouse",dx,dy,0,(rt>120?1:0)|(lt>120?2:0));
+                    rx=ry=0;
+                } else if (lt>120 || rt>120 || bits&0x300) next.add(32);
             }
             if (rx < -11000 || bits&4) next.add(37);
             if (rx > 11000 || bits&8) next.add(39);
