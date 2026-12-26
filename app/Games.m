@@ -163,6 +163,11 @@ static char *const *with_settings(NSString *script, char *const env[], NSMutable
         settings[@"WINEDLLOVERRIDES"] = [others stringByAppendingString:@";d3d12,d3d12core=n"];
         if (!settings[@"VKD3D_FEATURE_LEVEL"] && !value(env, "VKD3D_FEATURE_LEVEL")) settings[@"VKD3D_FEATURE_LEVEL"] = @"12_0";  // all but tiled resources, which are asked for apart
     }
+    // Graphics memory is the phone's own, and iOS ends the app at its limit. Told of all of it, Unreal under Direct3D 12 (Severed Steel) fills past that before its menu. A choice in the launch options stays.
+    if (!value(env, "DXVK_CONFIG") && !value(env, "DXVK_CONFIG_FILE")) {
+        size_t video = MAX(((os_proc_available_memory() >> 20) / 3 + 128) / 256, 2) * 256;
+        settings[@"DXVK_CONFIG"] = [NSString stringWithFormat:@"dxgi.maxDeviceMemory = %zu; dxgi.maxSharedMemory = %zu", video, video];
+    }
     // A game that ships dgVoodoo for DirectDraw (Syberia) crashes in it on our Direct3D 11, and Wine's own DirectDraw runs it. A choice in the launch options stays.
     NSString *overrides = settings[@"WINEDLLOVERRIDES"] ?: @(value(env, "WINEDLLOVERRIDES") ?: "");
     if (![overrides containsString:@"ddraw"] && [NSFileManager.defaultManager fileExistsAtPath:[beside stringByAppendingPathComponent:@"dgVoodoo.conf"]])
