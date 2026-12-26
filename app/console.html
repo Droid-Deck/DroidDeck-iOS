@@ -17,16 +17,20 @@ pre{color:#83e0c3;white-space:pre-wrap;overflow-wrap:anywhere;font:18px ui-monos
 <pre id="stdout">Waiting for a program</pre><small id="detail"></small>
 <script>
 /*runtime*/
+/*frontend*/
+const decoder="/*decoder*/";
+let frontend;
 const sample="/*sample*/";
 let program;
 async function execute() {
     if(!program) return;
     detail.textContent="";
     try {
-        const r=await runWindows(program,stdin.value);
+        if(decoder && !frontend) frontend=await fexFrontend(Uint8Array.from(atob(decoder),c=>c.charCodeAt(0)));
+        const r=await runWindows(program,stdin.value,frontend);
         stdout.textContent=r.output || "(no output)";
-        detail.textContent="Exit "+r.exit+"  ·  "+r.instructions+" decoded instructions  ·  "+r.calls+" Windows calls";
-        webkit.messageHandlers.report.postMessage({exit:r.exit,instructions:r.instructions,calls:r.calls});
+        detail.textContent=(frontend?"FEX  ·  ":"")+"Exit "+r.exit+"  ·  "+r.instructions+" decoded instructions  ·  "+r.calls+" Windows calls";
+        webkit.messageHandlers.report.postMessage({exit:r.exit,instructions:r.instructions,calls:r.calls,fex:!!frontend});
     } catch(e) { stdout.textContent=String(e); }
 }
 document.querySelector("form").onsubmit=e=>{e.preventDefault();stdin.blur();execute()};

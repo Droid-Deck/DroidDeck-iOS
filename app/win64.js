@@ -1,5 +1,5 @@
 // PE32+ console subset. Guest addresses stay in a private WASM linear memory.
-async function runWindows(file, input) {
+async function runWindows(file, input, frontend) {
     const fail = message => { throw new Error(message); };
     if(file.byteLength < 64 || file.byteLength > 16*1024*1024) fail("Unsupported file size");
     const pe = new DataView(file);
@@ -88,11 +88,28 @@ async function runWindows(file, input) {
     }
     const queue=[entry], code=new Map();
     function decode(at) {
+        const unsupported=()=>fail("Unsupported instruction at RVA 0x"+at.toString(16));
+        if(frontend) {
+            const end=sections.find(([lo,hi])=>at>=lo && at<hi)[1];
+            const ins=frontend(image.subarray(at,Math.min(at+15,end)),base+BigInt(at),reg,constant,unsupported);
+            const {op,bits,sub,rm,r,value,length}=ins, p=at+length;
+            const next=bytes=>({bytes,to:[p]});
+            if(op===0x90 && length===1) return next([]);
+            if(op>=0xb8 && op<=0xbf) return next(put(rm,bits,constant(value)));
+            if(op>=0x50 && op<=0x57) return next([...reg(4),...constant(8),0x7d,...set(4),
+                ...put({mem:reg(4)},64,reg(rm.r))]);
+            if(op===0x25) return next([...reg(0),...constant(value),0x83,...mask(bits),...set(0)]);
+            if([0x74,0x75,0x73,0xeb].includes(op)) {
+                const target=p+Number(BigInt.asIntN(8,value));
+                return {bytes:[],to:op===0xeb?[target]:[target,p],
+                    test:op===0x74?reg(zero):[...reg(op===0x73?carry:zero),0x45]};
+            }
+            return emit(op,bits,sub,rm,r,()=>value,()=>value,()=>value,next,unsupported);
+        }
         let p=at;
         const byte=()=>view.getUint8(p++);
         const i8=()=>view.getInt8(p++);
         const i32=()=>{p+=4;return view.getInt32(p-4,true);};
-        const unsupported=()=>fail("Unsupported instruction at RVA 0x"+at.toString(16));
         let op=byte(), rex=0;
         if((op&0xf0)===0x40) { rex=op; op=byte(); }
         const bits=rex&8?64:32, ext=(rex&1)*8;
@@ -130,7 +147,10 @@ async function runWindows(file, input) {
         }
         if(!rex && [0x88,0x8a,0xc6,0xfb6].includes(op) &&
             (rm.r>=4 || ([0x88,0x8a].includes(op) && r.r>=4))) unsupported();
-        const a=get(rm,bits), b=get(r,bits);
+        return emit(op,bits,sub,rm,r,byte,i8,i32,next,unsupported);
+    }
+    function emit(op,bits,sub,rm,r,byte,i8,i32,next,unsupported) {
+        const a=get(rm,bits), b=r ? get(r,bits) : [];
         const write=value=>next(put(rm,bits,value));
         switch(op) {
             case 0x8b: return next(put(r,bits,a));
@@ -153,7 +173,7 @@ async function runWindows(file, input) {
             }
             case 0xd1: case 0xc1:
                 if(sub!==5) unsupported();
-                return write([...a,...constant(op===0xd1?1:byte()&(bits-1)),0x88]);
+                return write([...a,...constant(op===0xd1?1:Number(byte())&(bits-1)),0x88]);
             case 0xf7:
                 if(sub===2) return write([...a,...constant(-1),0x85]);
                 if(sub===3) return write([...constant(0),...a,0x7d]);

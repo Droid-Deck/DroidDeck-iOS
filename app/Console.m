@@ -12,8 +12,8 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *record = message.body;
-    shell_note("Win64 console: %d instructions, %d calls, exit %d, debugger %d", [record[@"instructions"] intValue],
-               [record[@"calls"] intValue], [record[@"exit"] intValue], shell_unlocked());
+    shell_note("Win64 console: %d instructions, %d calls, exit %d, debugger %d, FEX %d", [record[@"instructions"] intValue],
+               [record[@"calls"] intValue], [record[@"exit"] intValue], shell_unlocked(), [record[@"fex"] intValue]);
 }
 @end
 

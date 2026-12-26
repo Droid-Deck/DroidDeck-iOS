@@ -1,0 +1,140 @@
+export function decode(dump, address) {
+  const body = dump.split('IR-pre 0x' + address.toString(16) + ':')[1]?.split('@@@@@')[0];
+  if (!body) throw Error('Missing pre-optimization IR');
+  const ops = body.trim().split('\n').map(line => {
+    const m = /^\(?%(\d+)(?:\(R(\d+)\))?(?: i(\d+))?\)? (?:= )?(\w+)(?: (.*))?$/.exec(line.trim());
+    if (!m) throw Error('Cannot parse ' + line);
+    const [,id,reg,width,op,tail] = m;
+    const args = tail ? tail.split(', ').map(s => s.replace(/^(%\d+) i\d+$/, '$1')) : [];
+    return {id:'%'+id, reg:reg && Number(reg), width:Number(width || 0), op, args};
+  });
+  return {version:1, ops};
+}
+
+export function lower({version, ops}) {
+  if (version !== 1) throw Error('Unknown IR version');
+  const blocks = ops.filter(x=>x.op==='BeginBlock').map(x=>x.args[0]);
+  if (blocks.length!==2) throw Error('Expected loop and exit');
+  const locals = new Set(['r0','r1','r2','r4','r7','af','pf','nzcv']);
+  const code = [];
+  const emit = s => code.push(s);
+  const get = key => {
+    if (!locals.has(key)) throw Error('Undefined local '+key);
+    return '(local.get $'+key+')';
+  };
+  const set = (key,expr) => {
+    locals.add(key);
+    emit('(local.set $'+key+' '+expr+')');
+  };
+  const c = n => '(i64.const '+n+')';
+  const u32 = e => '(i64.and '+e+' '+c('0xffffffff')+')';
+  const addr = e => '(i32.wrap_i64 '+e+')';
+  set('r0', '(i64.extend_i32_u (local.get $seed))');
+  set('r1', '(i64.extend_i32_u (local.get $count))');
+  set('r4', c(8192));
+  set('r7', c(4096));
+  let flagsValid=false;
+  let branches=0, returns=0;
+  for (const {id,reg,width,op,args} of ops) {
+    const [a,b,d] = args;
+    const fail = () => { throw Error('Unsupported '+op+' '+args.join(', ')); };
+    const imm = s => /^#0x[a-f0-9]+$/.test(s) ? s.slice(1) : fail();
+    const put = e => set(id,width===32 ? u32(e) : e);
+    const bin = command => '(i64.'+command+' '+get(a)+' '+get(b)+')';
+    const requireFlags = () => { if (!flagsValid) fail(); };
+    switch (op) {
+      case 'IRHeader': case 'CodeBlock': case 'GuestOpcode': case 'EndBlock': break;
+      case 'BeginBlock':
+        if (a===blocks[0]) emit('(loop $again');
+        break;
+      case 'LoadRegister':
+        if (b!=='GPR') fail();
+        put(get('r'+Number(imm(a))));
+        break;
+      case 'StoreRegister':
+        if (!locals.has('r'+reg)) fail();
+        set('r'+reg,get(a));
+        break;
+      case 'Constant': case 'InlineConstant': put(c(imm(a))); break;
+      case 'Bfe': {
+        const mask=(1n<<BigInt(imm(a)))-1n;
+        put('(i64.and (i64.shr_u '+get(d)+' '+c(imm(b))+') '+c(mask)+')');
+        break;
+      }
+      case 'Lshl': case 'Lshr': case 'And': case 'Or': case 'Xor': case 'Add': case 'Sub':
+        put(bin(({Lshl:'shl',Lshr:'shr_u'})[op] || op.toLowerCase()));
+        break;
+      case 'Not': put('(i64.xor '+get(a)+' '+c(-1)+')'); break;
+      case 'Orlshl': case 'Orlshr': case 'Ornror': {
+        const shift = {Orlshl:'shl',Orlshr:'shr_u',Ornror:'rotr'}[op];
+        let t = '(i64.'+shift+' '+get(b)+' '+c(imm(d))+')';
+        if (op==='Ornror') t='(i64.xor '+t+' '+c(-1)+')';
+        put('(i64.or '+get(a)+' '+t+')');
+        break;
+      }
+      // Dead intermediate flags may be discarded only until a new full producer.
+      case 'SubNZCV': case 'RmifNZCV': case 'InvalidateFlags': flagsValid=false; break;
+      case 'AddWithFlags': put(bin('add')); flagsValid=false; break;
+      case 'SubWithFlags': {
+        if (width!==32) fail();
+        put(bin('sub'));
+        const x=u32(get(a)), y=u32(get(b)), z=get(id);
+        const n='(i64.and '+z+' '+c('0x80000000')+')';
+        const zero='(i64.shl (i64.extend_i32_u (i64.eqz '+z+')) '+c(30)+')';
+        const carry='(i64.shl (i64.extend_i32_u (i64.ge_u '+x+' '+y+')) '+c(29)+')';
+        const ov='(i64.shr_u (i64.and (i64.and (i64.xor '+x+' '+y+') (i64.xor '+x+' '+z+')) '+c('0x80000000')+') '+c(3)+')';
+        set('nzcv','(i64.or (i64.or '+n+' '+zero+') (i64.or '+carry+' '+ov+'))');
+        flagsValid=true;
+        break;
+      }
+      case 'StorePF': case 'StoreAF': set(op.slice(-2).toLowerCase(),get(a)); break;
+      case 'LoadPF': case 'LoadAF': put(get(op.slice(-2).toLowerCase())); break;
+      case 'LoadNZCV': requireFlags(); put(get('nzcv')); break;
+      case 'NZCVSelect': {
+        requireFlags();
+        if (a!=='ULT' && a!=='FU') fail();
+        const test='(i64.and '+get('nzcv')+' '+c(a==='ULT'?'0x20000000':'0x10000000')+')';
+        put('(select '+get(b)+' '+get(d)+' (i64.'+(a==='ULT'?'eq':'ne')+' '+test+' '+c(0)+'))');
+        break;
+      }
+      case 'Parity':
+        if (b!=='#0x0'||d!=='#0x0') fail();
+        put('(i64.and (i64.popcnt (i64.and '+get(a)+' '+c(255)+')) '+c(1)+')');
+        break;
+      case 'LoadDF': put(c(1)); break;
+      case 'LoadContext':
+        if (width!==8 || a!=='GPR' || Number(imm(b))<1016 || Number(imm(b))>1029) fail();
+        put('(i64.load8_u (i32.const '+imm(b)+'))');
+        break;
+      case 'CondJump':
+        requireFlags();
+        if (args.join()!==['%Invalid','%Invalid',...blocks,'NEQ','Invalid','#0x1'].join() || branches++) fail();
+        emit('(br_if $again (i64.eqz (i64.and '+get('nzcv')+' '+c('0x40000000')+'))))');
+        break;
+      case 'StoreMemTSO':
+        if (a!=='GPR'||args.slice(3).join()!=='%Invalid,i8,SXTX,#0x1'||![32,64].includes(width)) fail();
+        emit('(i64.store'+(width===32?'32':'')+' '+addr(get(d))+' '+get(b)+')');
+        break;
+      case 'Push':
+        if (a!=='i64') fail();
+        put('(i64.sub '+get(d)+' '+c(8)+')');
+        emit('(i64.store '+addr(get(id))+' '+get(b)+')');
+        break;
+      case 'RMWHandle': put(get(a)); break;
+      case 'AllocateGPR': put(c(0)); break;
+      case 'Pop':
+        if (a!=='i64') fail();
+        set(d,'(i64.load '+addr(get(b))+')');
+        set(b,'(i64.add '+get(b)+' '+c(8)+')');
+        break;
+      case 'ExitFunction':
+        if (b!=='Return'||returns++) fail();
+        emit('(return '+get(a)+' '+get('r4')+')');
+        break;
+      default: fail();
+    }
+  }
+  if (!returns||!branches) throw Error('Incomplete control flow');
+  return '(module (memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64)\n'+
+    [...locals].map(k=>'(local $'+k+' i64)').join(' ')+'\n'+code.join('\n')+'))';
+}

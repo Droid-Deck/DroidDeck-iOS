@@ -1,0 +1,146 @@
+IR-pre 0x401040:
+	(%0) IRHeader %2, #0x401040, #2, #14
+	(%2) CodeBlock %3, %4
+		(%3 i0) BeginBlock %2
+		%8 i64 = LoadRegister #0x0, GPR
+		%9 i64 = Bfe #0x20, #0x0, %8 i64
+		%10(R2) i64 = StoreRegister %9 i64
+		%11 i64 = LoadRegister #0x2, GPR
+		%12 i64 = Constant #0x9, NoPad, #0x0
+		(%13 i64) InlineConstant #0x9
+		%14 i32 = Lshl %11 i64, %13
+		%15 i64 = Constant #0x0, NoPad, #0x0
+		(%16 i64) InlineConstant #0x0
+		(%17 i32) SubNZCV %14 i32, %16
+		(%18 i64) InlineConstant #0x800000
+		%19 i64 = Xor %11 i64, %18
+		(%20 i0) RmifNZCV %19 i64, #0x16, #0x2
+		(%21 i0) InvalidateFlags #0x10
+		(%22 i64) StorePF %14 i32
+		%23(R2) i64 = StoreRegister %14 i32
+		%24 i64 = LoadRegister #0x2, GPR
+		%25 i64 = LoadRegister #0x0, GPR
+		%26 i32 = Or %25 i64, %24 i64
+		(%27 i0) InvalidateFlags #0x10
+		(%28 i64) InlineConstant #0x0
+		%29 i32 = SubWithFlags %26 i32, %28
+		(%30 i64) StorePF %29 i32
+		%31(R0) i64 = StoreRegister %26 i32
+		%32 i64 = Constant #0x18273541, NoPad, #0x0
+		%33 i64 = LoadRegister #0x0, GPR
+		%34 i32 = Sub %33 i64, %32 i64
+		%35 i32 = SubWithFlags %33 i64, %32 i64
+		(%36 i64) StoreAF %33 i64
+		(%37 i64) StorePF %35 i32
+		%38(R0) i64 = StoreRegister %35 i32
+		%39 i64 = LoadRegister #0x1, GPR
+		%40 i64 = LoadRegister #0x0, GPR
+		%41 i32 = Add %40 i64, %39 i64
+		%42 i64 = Xor %40 i64, %39 i64
+		%43 i32 = AddWithFlags %40 i64, %39 i64
+		(%44 i64) StoreAF %42 i64
+		(%45 i64) StorePF %43 i32
+		%46(R0) i64 = StoreRegister %43 i32
+		%47 i64 = Constant #0x1, NoPad, #0x0
+		%48 i64 = LoadRegister #0x1, GPR
+		(%49 i64) InlineConstant #0x1
+		%50 i32 = Sub %48 i64, %49
+		(%51 i64) InlineConstant #0x1
+		%52 i32 = SubWithFlags %48 i64, %51
+		(%53 i64) StoreAF %48 i64
+		(%54 i64) StorePF %52 i32
+		%55(R1) i64 = StoreRegister %52 i32
+		(%56 i0) GuestOpcode #0x11
+		(%57 i0) CondJump %Invalid, %Invalid, %2, %5, NEQ, Invalid, #0x1
+		(%4 i0) EndBlock %2
+	(%5) CodeBlock %6, %7
+		(%6 i0) BeginBlock %5
+		%58 i64 = Constant #0x63218745, NoPad, #0x0
+		%59 i64 = LoadRegister #0x0, GPR
+		%60 i32 = SubWithFlags %59 i64, %58 i64
+		(%61 i64) StoreAF %59 i64
+		(%62 i64) StorePF %60 i32
+		(%63 i0) GuestOpcode #0x18
+		%64 i64 = LoadRegister #0x0, GPR
+		%65 i64 = LoadRegister #0x7, GPR
+		(%66 i32) StoreMemTSO GPR, %64 i64, %65 i64, %Invalid, i8, SXTX, #0x1
+		(%67 i0) GuestOpcode #0x1a
+		%68 i64 = LoadRegister #0x1, GPR
+		%69 i64 = LoadRegister #0x7, GPR
+		%70 i64 = Constant #0x4, NoPad, #0x0
+		(%71 i64) InlineConstant #0x4
+		%72 i64 = Add %69 i64, %71
+		(%73 i32) StoreMemTSO GPR, %68 i64, %72 i64, %Invalid, i8, SXTX, #0x1
+		(%74 i64) InlineConstant #0x1
+		(%75 i64) InlineConstant #0x0
+		%76 i64 = NZCVSelect ULT, %74, %75
+		%77 i64 = LoadAF
+		%78 i64 = LoadPF
+		%79 i64 = Xor %77 i64, %78 i64
+		%80 i32 = Bfe #0x1, #0x4, %79 i64
+		%81 i64 = Orlshl %76 i64, %80 i32, #0x4
+		%82 i8 = LoadContext GPR, #0x3f8
+		%83 i64 = Orlshl %81 i64, %82 i8, #0x8
+		%84 i8 = LoadContext GPR, #0x3f9
+		%85 i64 = Orlshl %83 i64, %84 i8, #0x9
+		%86 i64 = LoadDF
+		%87 i64 = Constant #0x3f, NoPad, #0x0
+		(%88 i64) InlineConstant #0x3f
+		%89 i64 = Lshr %86 i64, %88
+		%90 i64 = Orlshl %85 i64, %89 i64, #0xa
+		(%91 i64) InlineConstant #0x1
+		(%92 i64) InlineConstant #0x0
+		%93 i64 = NZCVSelect FU, %91, %92
+		%94 i64 = Orlshl %90 i64, %93 i64, #0xb
+		%95 i8 = LoadContext GPR, #0x3fc
+		%96 i64 = Orlshl %94 i64, %95 i8, #0xc
+		%97 i8 = LoadContext GPR, #0x3fe
+		%98 i64 = Orlshl %96 i64, %97 i8, #0xe
+		%99 i8 = LoadContext GPR, #0x400
+		%100 i64 = Orlshl %98 i64, %99 i8, #0x10
+		%101 i8 = LoadContext GPR, #0x401
+		%102 i64 = Orlshl %100 i64, %101 i8, #0x11
+		%103 i8 = LoadContext GPR, #0x402
+		%104 i64 = Orlshl %102 i64, %103 i8, #0x12
+		%105 i8 = LoadContext GPR, #0x403
+		%106 i64 = Orlshl %104 i64, %105 i8, #0x13
+		%107 i8 = LoadContext GPR, #0x404
+		%108 i64 = Orlshl %106 i64, %107 i8, #0x14
+		%109 i8 = LoadContext GPR, #0x405
+		%110 i64 = Orlshl %108 i64, %109 i8, #0x15
+		%111 i32 = Parity %78 i64, #0x0, #0x0
+		(%112 i64) InlineConstant #0xfffffffffffffffe
+		%113 i64 = Or %111 i32, %112
+		%114 i64 = Ornror %110 i64, %113 i64, #0x3e
+		%115 i32 = LoadNZCV
+		(%116 i64) InlineConstant #0xc0000000
+		%117 i64 = And %115 i32, %116
+		%118 i64 = Orlshr %114 i64, %117 i64, #0x18
+		(%119 i64) InlineConstant #0x2
+		%120 i64 = Or %118 i64, %119
+		%121 i64 = LoadRegister #0x4, GPR
+		%122 i64 = Push i64, %120 i64, %121 i64
+		%123(R4) i64 = StoreRegister %122 i64
+		(%124 i0) GuestOpcode #0x1e
+		%125 i64 = LoadRegister #0x4, GPR
+		%126 i64 = RMWHandle %125 i64
+		%127 i64 = AllocateGPR #0x0
+		(%128 i64) Pop i64, %126 i64, %127 i64
+		%129(R4) i64 = StoreRegister %126 i64
+		%130(R2) i64 = StoreRegister %127 i64
+		(%131 i0) GuestOpcode #0x1f
+		%132 i64 = LoadRegister #0x2, GPR
+		%133 i64 = LoadRegister #0x7, GPR
+		%134 i64 = Constant #0x8, NoPad, #0x0
+		(%135 i64) InlineConstant #0x8
+		%136 i64 = Add %133 i64, %135
+		(%137 i64) StoreMemTSO GPR, %132 i64, %136 i64, %Invalid, i8, SXTX, #0x1
+		(%138 i0) GuestOpcode #0x23
+		%139 i64 = LoadRegister #0x4, GPR
+		%140 i64 = RMWHandle %139 i64
+		%141 i64 = AllocateGPR #0x0
+		(%142 i64) Pop i64, %140 i64, %141 i64
+		%143(R4) i64 = StoreRegister %140 i64
+		(%144 i64) ExitFunction %141 i64, Return, %Invalid, %Invalid, #0x0, #0x0
+		(%7 i0) EndBlock %5
+@@@@@

@@ -24,6 +24,18 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         page = f.read()
     with open(os.path.join(app, "win64.js"), "rb") as f:
         page = page.replace(b"/*runtime*/", f.read())
+    decoder = os.environ.get("FEX_DECODER")
+    if decoder:
+        with open(decoder, "rb") as f:
+            module = f.read()
+        if not module.startswith(bytes.fromhex("0061736d01000000")):
+            raise ValueError("Expected a FEX Wasm decoder")
+        with open(decoder + ".LICENSE", "rb") as f:
+            add("FEX-LICENSE.txt", f.read(), 0o644)
+        with open(os.path.join(app, "fex.js"), "rb") as f:
+            page = page.replace(b"/*frontend*/", f.read()).replace(b"/*decoder*/", base64.b64encode(module))
+    else:
+        page = page.replace(b"/*decoder*/", b"")
     if os.environ.get("WIN64_SAMPLE"):
         with open(os.environ["WIN64_SAMPLE"], "rb") as f:
             page = page.replace(b"/*sample*/", base64.b64encode(f.read()))
