@@ -1,5 +1,31 @@
 --- loader_ios.c
 +++ loader_ios.c
+@@ -1681,2 +1681,21 @@
++static NTSTATUS signed_loader(void *stage)
++{
++    extern void (*note)(const char *, ...);
++    extern int (*dd_guest_main)(void);
++    if (stage == NtCurrentTeb()) {
++        note("Signed Wine: LdrInitializeThunk reached loader_init with matching TEB");
++        return 0;
++    }
++    if (stage && stage == peb->ProcessHeap) {
++        note("Signed Wine: process heap and parameters ready");
++        return 0;
++    }
++    if (stage != peb || !peb->ProcessHeap || !peb->LdrData || !peb->ProcessParameters || !peb->ApiSetMap)
++        wine_ios_exit(78);
++    note("Signed Wine: loader initialized main module, ntdll, TLS and locale, API set mapped");
++    wine_ios_exit(dd_guest_main());
++}
++
++
+ static const unixlib_entry_t unix_call_funcs[] =
+ {
+@@ -1688,2 +1707,3 @@
+     ios_wrap_14,
++    signed_loader,
+ };
 @@ -3494,3 +3494,11 @@
      WINE_IOS_LOG("load_ntdll...");
 -    load_ntdll();
@@ -26,7 +52,25 @@
 +        status = NtQueryInformationProcess(NtCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL);
 +        note("Signed Wine: process query %x, matching PEB %d", status, !status && info.PebBaseAddress == peb);
 +        if (status || info.PebBaseAddress != peb) wine_ios_exit(74);
-+        wine_ios_exit(dd_guest_main());
++        note("Signed Wine: entering Windows loader");
 +    }
  #ifdef WINE_IOS
      /* On iOS, the parent's PE code (CreateProcessInternalW) should call
+@@ -6767,2 +6778,3 @@
++#if 0
+         /* Watchdog: suspend thread and sample registers at 2s and 4s */
+         {
+@@ -7143,2 +7155,3 @@
+         }
++#endif
+     }
+--- signal_arm64_ios.c
++++ signal_arm64_ios.c
+@@ -16869,2 +16869,3 @@
++#if 0 /* Signed ntdll reads the TEB from TLS and needs no debugger or JIT trampoline. */
+     /* Allocate per-thread trampoline slot in JIT pool */
+     {
+@@ -17083,2 +17084,3 @@
+     }
++#endif
+     /* Register this thread with the shared Mach exception handler.

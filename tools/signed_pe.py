@@ -116,20 +116,23 @@ def import_stub(image, split, slot, continuation):
     return rva
 
 
-def build(pack, out, llvm):
+def build(pack, out, llvm, bootstrap=None):
     pin = json.loads((ROOT / "app/windows-pack.json").read_bytes())["sha256"]
     require(hashlib.sha256(pack.read_bytes()).hexdigest() == pin, "Unexpected Windows pack")
     out.mkdir(parents=True, exist_ok=True)
     modules = {}
     with zipfile.ZipFile(pack) as archive:
         for name in MODULES:
-            image, split, relocs, exports, imports = inspect(archive.read("arm64ec-windows/" + name))
+            raw = ((bootstrap / name).read_bytes() if bootstrap and name == "ntdll.dll"
+                   else archive.read("arm64ec-windows/" + name))
+            image, split, relocs, exports, imports = inspect(raw)
             target = out / ("PE-" + Path(name).stem + ".dylib")
             link(image, split, relocs, target, llvm)
             if name == "ntdll.dll":
                 native = exports
             slots = {symbol: [slot, native[symbol]] for symbol, slot in imports.items()}
             modules[name] = dict(library=target.name, split=split, size=len(image), imports=slots,
+                                 source=hashlib.sha256(raw).hexdigest(),
                                  header=struct.unpack_from("<I", image, 60)[0],
                                  rebases=sorted(relocs.items()), sha256=hashlib.sha256(target.read_bytes()).hexdigest())
             if name == "lsteamclient.dll":
@@ -144,6 +147,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pack", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--bootstrap", type=Path)
     parser.add_argument("--llvm", type=Path, default=Path("C:/Program Files/LLVM/bin"))
     args = parser.parse_args()
-    build(args.pack, args.out, args.llvm.resolve())
+    build(args.pack, args.out, args.llvm.resolve(), args.bootstrap)

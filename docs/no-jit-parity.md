@@ -99,14 +99,20 @@ On the same phone, build 0.3.62 executed [wine-call.exe](../tools/fex-wasm/wine-
 
 Build 0.3.65 ran the [private Wine bootstrap](../tools/fex-wasm/README.md#optional-wine-process-bootstrap) with the phone's Steam-installed Proton 11.0 (ARM64) default prefix copied into a fresh temporary directory. Wine recognized the pinned Proton helper as machine 8664, ARM64EC. The server accepted the initial process and thread with status 0. Both the thread and process environment blocks were present. NtQueryInformationProcess returned the expected process environment block.
 
-The diagnostic takes control after the server registers the process, before Wine dispatches LdrInitializeThunk. It runs the translated wine-call.exe separately from the initial process image. The WebKit import runs on Wine's initialized thread and the guest return ends the Wine session. The helper's own entry point still has not run.
+Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dispatched LdrInitializeThunk. The diagnostic runs the translated wine-call.exe separately from the initial process image. The WebKit import runs on Wine's initialized thread and the guest return ends the Wine session. The helper's own entry point still has not run.
 
 | Build | Action in the same app process | Wine session status | Cleanup | Additional open files |
 |---|---|---:|---:|---:|
 | 0.3.64 | Run, then run again | 0, 0 | 527 ms, 581 ms | 0, 0 |
 | 0.3.65 | Close during startup, then run again | 75, 0 | 553 ms, 491 ms | 0, 0 |
+| 0.3.67 | Run twice through LdrInitializeThunk | 0, 0 | 551 ms, 583 ms | 0, 0 |
+| 0.3.68 | Load Steam-installed Proton API set schema | 0 | 521 ms | 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
+
+Build 0.3.67 passed twice in one process with debugger 0. The signed ARM64EC ntdll entered Wine's loader with the expected TEB, initialized the heap and parameters, registered the main image and ntdll, and reached TLS and early locale initialization. Use `--loader` to check those markers. Wine logged a missing API set schema. The diagnostic hands off before the native FEX JIT would load. Kernel32 initialization and the helper entry point remain open.
+
+Build 0.3.68 staged apisetschema.dll from the phone's Proton installation. Wine confirmed a populated PEB ApiSetMap, and the missing schema error disappeared. The FEX/Wasm tests and Wine CRC call passed with debugger 0. Use `--apiset` to require the mapping as well as the loader markers. Cleanup timings measure teardown only.
 
 The normal windows_start still requires code_pool. Madeira also uses it for executable ARM64EC images. The signed path needs the rest of the loader, per-module state, Windows thread transitions, dependencies beyond ntdll and a guest memory model that supports pointers and callbacks. Full Proton game startup, Steam integration and performance through this backend remain open.
 

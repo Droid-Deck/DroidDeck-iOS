@@ -1,0 +1,71 @@
+--- include/winnt.h
++++ include/winnt.h
+@@ -2587,2 +2587,11 @@
++#elif defined(__arm64ec__) && defined(__clang__) && defined(_NTSYSTEM_)
++extern unsigned int ios_teb_tsd_offset;
++static FORCEINLINE struct _TEB * WINAPI NtCurrentTeb(void)
++{
++    ULONG_PTR tsd;
++    __asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(tsd));
++    return *(struct _TEB *volatile *)((tsd & ~(ULONG_PTR)7) + ios_teb_tsd_offset);
++}
++
+ #elif (defined(__aarch64__) || defined(__arm64ec__)) && defined(__GNUC__)
+ register struct _TEB *__wine_current_teb __asm__("x18");
+--- dlls/ntdll/unixlib.h
++++ dlls/ntdll/unixlib.h
+@@ -171,2 +171,3 @@
+     unix_steamclient_setup_trampolines,
++    unix_signed_loader,
+ };
+--- dlls/ntdll/loader.c
++++ dlls/ntdll/loader.c
+@@ -3092,8 +3092,5 @@
+-    MEMORY_BASIC_INFORMATION meminfo;
++    extern IMAGE_DOS_HEADER __ImageBase;
+     WINE_MODREF *wm;
+-    void *module;
+-
+-    NtQueryVirtualMemory( GetCurrentProcess(), LdrInitializeThunk, MemoryBasicInformation,
+-                          &meminfo, sizeof(meminfo), NULL );
+-    module = meminfo.AllocationBase;
++    void *module = &__ImageBase;
++
+     wm = alloc_module( module, &nt_name, TRUE );
+@@ -5851,1 +5851,2 @@
++    WINE_UNIX_CALL( unix_signed_loader, NtCurrentTeb() );
+     if (process_detaching) NtTerminateThread( GetCurrentThread(), 0 );
+@@ -5956,3 +5957,4 @@
++        WINE_UNIX_CALL( unix_signed_loader, peb->ProcessHeap );
+         wm = build_main_module();
+         build_ntdll_module();
+ #ifdef __arm64ec__
+@@ -5984,3 +5986,4 @@
+         ERR( "loader_init: [iOS] early locale_init done (casemap wired before arm64ec module)\n" );
++        WINE_UNIX_CALL( unix_signed_loader, peb );
+         ERR( "loader_init: calling load_arm64ec_module\n" );
+         load_arm64ec_module();
+--- dlls/ntdll/signal_arm64ec.c
++++ dlls/ntdll/signal_arm64ec.c
+@@ -4080 +4080,2 @@
+-                   "ldr x3, [x18, 0x60]\n\t"      /* peb */
++                   "adrp x3, dd_signed_peb\n\t"
++                   "ldr x3, [x3, #:lo12:dd_signed_peb]\n\t"
+@@ -4900 +4901,2 @@
+-         "ldr x16, [x18, #0x60]\n\t"        /* peb -- see above, intentionally x18 */
++         "adrp x16, dd_signed_peb\n\t"
++         "ldr x16, [x16, #:lo12:dd_signed_peb]\n\t"
+@@ -5060 +5062,2 @@
+-         "ldr x3, [x18, #0x60]\n\t"    /* peb */
++         "adrp x3, dd_signed_peb\n\t"
++         "ldr x3, [x3, #:lo12:dd_signed_peb]\n\t"
+@@ -5130,3 +5133,5 @@
++PEB *dd_signed_peb;
+ void WINAPI LdrInitializeThunk( CONTEXT *arm_context, ULONG_PTR unk2, ULONG_PTR unk3, ULONG_PTR unk4 )
+ {
+     ARM64EC_NT_CONTEXT context;
++    dd_signed_peb = NtCurrentTeb()->Peb;
+@@ -5176 +5181,2 @@
+-         "ldr x0, [x18, #0x60]\n\t"  /* NtCurrentTeb()->Peb */
++         "adrp x0, dd_signed_peb\n\t"
++         "ldr x0, [x0, #:lo12:dd_signed_peb]\n\t"

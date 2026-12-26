@@ -8,7 +8,7 @@ mkdir -p /ours/out /tmp/obj
 cp /from/*.m /from/*.h /from/state.py /ours/
 cp /work/obj/*.o /tmp/obj/
 cp app/Madeira/libntdll_unix.a /tmp/
-cp build/ntdll-unix/{loader,server}_ios.c /tmp/
+cp build/ntdll-unix/{loader,server,signal_arm64}_ios.c /tmp/
 patch -F0 -d /tmp -p0 < /from/signed/start.patch
 patch -F0 -d /ours -p0 < /from/signed/windows.patch
 (
@@ -17,14 +17,14 @@ patch -F0 -d /ours -p0 < /from/signed/windows.patch
     WINE_SRC=$W WINE_BUILD=$W/build-macos SDK=$IPHONE_SDK OBJ_DIR=/tmp
     SUCCEEDED=0 FAILED=0
     source <(awk '/^compile_one\(\)/ {copy=1} copy {print} copy && /^}/ {exit}' "$BUILD_DIR/build.sh")
-    for name in loader server; do
+    for name in loader server signal_arm64; do
         compile_one /tmp/${name}_ios.c "$name" -I"$BUILD_DIR"
         if (( FAILED )); then head -40 /tmp/"$name".err; exit 1; fi
     done
-    llvm-ar-19 rcs /tmp/libntdll_unix.a /tmp/{loader,server}.o
+    llvm-ar-19 rcs /tmp/libntdll_unix.a /tmp/{loader,server,signal_arm64}.o
 )
 source <(sed -e 's|O=/work/obj |O=/tmp/obj |' -e 's|$A/lib{ntdll_unix,|/tmp/libntdll_unix.a $A/lib{|' /from/link.sh)
 link
 cp /ours/out/windows.state /to/
 cd /to
-sha256sum libwindows.dylib windows.state > signed-wine.sha256
+sha256sum libwindows.dylib windows.state ntdll.dll > signed-wine.sha256

@@ -59,14 +59,16 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                 if bootstrap:
                     library = (Path(bootstrap) / "libwindows.dylib").read_bytes()
                     state = (Path(bootstrap) / "windows.state").read_bytes()
+                    ntdll = (Path(bootstrap) / "ntdll.dll").read_bytes()
                     pair = [hashlib.sha256(data).hexdigest() + "  " + name
-                            for data, name in ((library, "libwindows.dylib"), (state, "windows.state"))]
+                            for data, name in ((library, "libwindows.dylib"), (state, "windows.state"), (ntdll, "ntdll.dll"))]
                     if pair != (Path(bootstrap) / "signed-wine.sha256").read_text().splitlines():
                         raise ValueError("Wine library and session state map must come from the same build")
                     add("Frameworks/libwindows.dylib", library, 0o755)
                     add("windows.state", state, 0o644)
                     add("steam-helper.bin", windows.read("arm64ec-windows/steam.exe"), 0o644)
                 else:
+                    ntdll = windows.read("arm64ec-windows/ntdll.dll")
                     add("Frameworks/libwindows.dylib", windows.read("libwindows.dylib"), 0o755)
         if os.environ.get("LOCAL_SIGNED_PE"):
             folder = Path(os.environ["LOCAL_SIGNED_PE"])
@@ -74,6 +76,8 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             index = json.loads(raw)
             if index["pack"] != manifest["sha256"] or set(index["modules"]) != {"ntdll.dll", "steam.exe", "lsteamclient.dll"}:
                 raise ValueError("Mismatched signed Windows images")
+            if index["modules"]["ntdll.dll"]["source"] != hashlib.sha256(ntdll).hexdigest():
+                raise ValueError("Signed ntdll must match the Wine runtime")
             for name, module in index["modules"].items():
                 library = "PE-" + Path(name).stem + ".dylib"
                 data = (folder / library).read_bytes()

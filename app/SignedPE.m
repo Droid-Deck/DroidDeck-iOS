@@ -147,7 +147,24 @@ static NSString *bootstrap(void *wine, uint8_t *nt) {
         [fm removeItemAtPath:root error:nil];
         return @" · Prefix staging failed";
     }
-    for (NSString *dir in @[@"arm64ec-windows", @"aarch64-windows", @"i386-windows", @"compat"])
+    NSString *schema = [share.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"lib/wine/aarch64-windows/apisetschema.dll"];
+    for (NSString *dir in @[@"arm64ec-windows", @"aarch64-windows"]) {
+        NSString *src = [own stringByAppendingPathComponent:dir];
+        NSString *dst = [files stringByAppendingPathComponent:dir];
+        NSArray *names = [fm contentsOfDirectoryAtPath:src error:nil];
+        BOOL ok = names.count && [fm createDirectoryAtPath:dst withIntermediateDirectories:NO attributes:nil error:nil];
+        for (NSString *name in names) {
+            if (!ok) break;
+            ok = [fm createSymbolicLinkAtPath:[dst stringByAppendingPathComponent:name]
+                          withDestinationPath:[src stringByAppendingPathComponent:name] error:nil];
+        }
+        if (!ok || (![names containsObject:@"apisetschema.dll"] &&
+                    ![fm copyItemAtPath:schema toPath:[dst stringByAppendingPathComponent:@"apisetschema.dll"] error:nil])) {
+            [fm removeItemAtPath:root error:nil];
+            return @" · Wine modules unavailable";
+        }
+    }
+    for (NSString *dir in @[@"i386-windows", @"compat"])
         [fm createSymbolicLinkAtPath:[files stringByAppendingPathComponent:dir] withDestinationPath:[own stringByAppendingPathComponent:dir] error:nil];
     [fm createSymbolicLinkAtPath:[files stringByAppendingPathComponent:@"nls"] withDestinationPath:[share stringByAppendingPathComponent:@"wine/nls"] error:nil];
     if (![fm copyItemAtPath:[NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"]

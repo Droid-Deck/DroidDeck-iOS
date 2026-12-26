@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 
-def sessions(text):
+def sessions(text, loader=False, apiset=False):
     starts = text.split("Signed Wine: starting server")[1:]
     if not starts:
         raise ValueError("No Wine process start")
@@ -20,6 +20,13 @@ def sessions(text):
                   "Signed Wine: dispatchers bound, TEB 1 PEB 1",
                   "Signed Wine: init_process_done status 0, TEB 1 PEB 1",
                   "Signed Wine: process query 0, matching PEB 1"]
+        if loader or apiset:
+            stages += ["Signed Wine: entering Windows loader",
+                       "Signed Wine: LdrInitializeThunk reached loader_init with matching TEB",
+                       "Signed Wine: process heap and parameters ready",
+                       "Signed Wine: loader initialized main module, ntdll, TLS and locale"]
+            if apiset:
+                stages.append(", API set mapped")
         if code == 0:
             stages += ["Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0",
                        "FEX IR: 800 bytes matched, Proton cases 54, Wine return 1, debugger 0"]
@@ -37,8 +44,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--cancel-relaunch", action="store_true")
+    parser.add_argument("--loader", action="store_true", help="require Windows loader initialization")
+    parser.add_argument("--apiset", action="store_true", help="require loader initialization and API set mapping")
     args = parser.parse_args()
-    results = sessions(args.log.read_text(encoding="utf-8", errors="replace"))
+    results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset)
     if results[-1] != 0 or (args.cancel_relaunch and [75, 0] != results[-2:]):
         parser.error("Expected a successful final session after the requested lifecycle")
     print("Verified session exit codes", results)

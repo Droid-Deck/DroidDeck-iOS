@@ -15,7 +15,8 @@ class SignedImages(unittest.TestCase):
         with zipfile.ZipFile(pack) as archive:
             for name, module in index["modules"].items():
                 with self.subTest(name=name):
-                    raw = archive.read("arm64ec-windows/" + name)
+                    raw = ((bootstrap / name).read_bytes() if bootstrap and name == "ntdll.dll"
+                           else archive.read("arm64ec-windows/" + name))
                     data, split, relocs, _, imports = inspect(raw)
                     self.assertEqual(module["rebases"], [list(pair) for pair in sorted(relocs.items())])
                     self.assertEqual(imports, {s: pair[0] for s, pair in module["imports"].items()})
@@ -44,6 +45,7 @@ class SignedImages(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    pack, out = map(Path, sys.argv[1:])
+    pack, out = map(Path, sys.argv[1:3])
+    bootstrap = Path(sys.argv[3]) if len(sys.argv) == 4 else None
     index = json.loads((out / "signed-pe.json").read_bytes())
     unittest.main(argv=sys.argv[:1])

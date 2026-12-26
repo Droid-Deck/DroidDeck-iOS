@@ -51,13 +51,17 @@ Use a local completed Wine build from wine/make.sh for the matching Windows pack
 
 ```powershell
 New-Item -ItemType Directory -Force build/signed-wine | Out-Null
+docker run --rm -v ios-wine-work:/work:ro -v "${PWD}/wine:/from:ro" -v "${PWD}/build/signed-wine:/to" droiddeck-ios-wine bash /from/signed/pe.sh
 docker run --rm -v ios-wine-work:/work:ro -v "${PWD}/wine:/from:ro" -v "${PWD}/build/signed-wine:/to" droiddeck-ios-wine bash /from/signed/build.sh
 $env:LOCAL_WINE_BOOT = "build/signed-wine"
+$env:LOCAL_SIGNED_PE = "build/pe-boot"
+python tools/signed_pe.py build/wine-pinned.zip build/pe-boot --bootstrap build/signed-wine
+python tools/test_signed_pe.py build/wine-pinned.zip build/pe-boot build/signed-wine
 ```
 
 Set this alongside LOCAL_SIGNED_PE and its prerequisites. The packer checks the matching windows.state and library hashes. The iPhone needs the existing Windows pack under Documents/windows and Steam's installed ARM64 Proton. A fresh copy of Proton's default prefix goes under the app's temporary directory. A private copy of the pinned Proton helper named ddsteam.exe selects the real ARM64EC Wine startup path. The probe uses the same server, process bridge, NT initialization and session cleanup as the normal game path. The loader gets signed ntdll directly. Wine checks the PEB via NtQueryInformationProcess and enters a request loop on its initial Wine thread after the server's init_process_done reply.
 
-This diagnostic intercepts the handoff before LdrInitializeThunk. It does not run Proton's main function. The separate translated wine-call.exe supplies the guest call. A successful guest return ends the Wine session. Dismissing the console cancels the loop, and an idle timeout guards against a lost WebKit client. The regular Wine build does not apply these patches.
+The private ARM64EC ntdll uses Madeira's thread-local TEB slot because iOS reserves x18. The packer matches this PE to the Unix library and state file. Wine runs LdrInitializeThunk through heap setup, module registration, TLS and locale initialization. A callback before native ARM64EC emulator loading services the separate translated wine-call.exe. Proton's main function has yet to run. A successful guest return ends the Wine session. Dismissing the console cancels the loop, and an idle timeout guards against a lost WebKit client. The regular Wine build does not apply these patches.
 
 ### Translated Win64 call into Wine
 
