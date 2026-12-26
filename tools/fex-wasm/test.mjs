@@ -1,19 +1,31 @@
 import {readFileSync,writeFileSync,mkdirSync,copyFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
+import {resolve} from 'node:path';
 import wabt from 'wabt';
 import {decode,lower} from './adapter.mjs';
 import {verify} from './verify.mjs';
 
+const live = process.argv.includes('--lift') ? resolve(process.argv[process.argv.indexOf('--lift')+1]) : null;
 process.chdir(fileURLToPath(new URL('.',import.meta.url)));
 const read = name=>readFileSync(name,'utf8');
-const fixtures = ['kernel','variant'].map(name=>[read(name+'.ir'),JSON.parse(read(name+'.json'))]);
+const dumps = live && execFileSync(resolve(live,'lift'),{encoding:'utf8'}).trim().split(/(?=^IR-pre 0x)/m).map(text=>text.trim());
+if (live) {
+  assert.equal(dumps.length,4);
+  assert.deepEqual(dumps.slice(0,2),dumps.slice(2));
+}
+const fixtures = ['kernel','variant'].map((name,i)=>[
+  live ? dumps[i] : read(name+'.ir'),
+  JSON.parse(read(name+'.json'))
+]);
 const [[text,expected],[other]] = fixtures;
 const compiler = await wabt();
 for (const pair of fixtures) console.log(await verify(compiler,...pair));
 await assert.rejects(verify(compiler,other,expected),/Mismatch/);
-assert.throws(()=>lower(decode(text.replace('Lshl','UnknownOp'),0x401040)),/Unsupported/);
-assert.throws(()=>lower(decode(text.replace('NEQ','EQ'),0x401040)),/Unsupported/);
+const address=BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(text)[1]);
+assert.throws(()=>lower(decode(text.replace('Lshl','UnknownOp'),address)),/Unsupported/);
+assert.throws(()=>lower(decode(text.replace('NEQ','EQ'),address)),/Unsupported/);
 assert.throws(()=>lower({version:2}),/version/);
 if (process.argv.includes('--web')) {
   mkdirSync('web',{recursive:true});

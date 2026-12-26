@@ -1,0 +1,79 @@
+#include "Interface/Context/Context.h"
+#include "Interface/Core/CPUBackend.h"
+#include "Interface/Core/Dispatcher/Dispatcher.h"
+#include "Interface/Core/Frontend.h"
+#include "Interface/Core/LookupCache.h"
+#include "Interface/Core/OpcodeDispatcher.h"
+#include "Interface/IR/PassManager.h"
+#include <FEXCore/Core/HostFeatures.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/HLE/SyscallHandler.h>
+#include <FEXCore/fextl/sstream.h>
+#include <cstdio>
+
+namespace {
+#include "kernels.h"
+struct Image final : FEXCore::HLE::SyscallHandler {
+    uintptr_t base;
+    explicit Image(uintptr_t addr) : base(addr) { OSABI = FEXCore::HLE::SyscallOSABI::OS_GENERIC; }
+    uint64_t HandleSyscall(FEXCore::Core::CpuStateFrame*, FEXCore::HLE::SyscallArguments*) override { std::abort(); }
+    std::optional<FEXCore::ExecutableFileSectionInfo>
+    LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+    FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(FEXCore::Core::InternalThreadState*, uint64_t pc) override {
+        if (pc - base >= 4096) return {};
+        return {base,4096,false};
+    }
+};
+}
+
+extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned index) {
+    if (index > 1) return nullptr;
+    static const bool initialized = [] {
+        FEXCore::Config::Initialize();
+        FEXCore::Config::Load();
+        FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
+        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+        return true;
+    }();
+    (void)initialized;
+    Image image(uintptr_t(index ? variant : kernel));
+    FEXCore::HostFeatures features{};
+    features.SupportsFlagM = true;
+    auto context = fextl::make_unique<FEXCore::Context::ContextImpl>(features);
+    context->SetSyscallHandler(&image);
+    using State = FEXCore::Core::CPUState;
+    State::gdt_segment gdt[32]{};
+    auto holder = fextl::unique_ptr<FEXCore::Core::InternalThreadState>(
+        new FEXCore::Core::InternalThreadState{.CTX=context.get()});
+    auto &thread = *holder;
+    thread.CurrentFrame->Thread = &thread;
+    auto &state = thread.CurrentFrame->State;
+    state.segment_arrays[State::SEGMENT_ARRAY_INDEX_GDT] = gdt;
+    state.cs_idx = State::DEFAULT_USER_CS << 3;
+    gdt[State::DEFAULT_USER_CS].L = 1;
+    thread.OpDispatcher = fextl::make_unique<FEXCore::IR::OpDispatchBuilder>(context.get(), &thread);
+    thread.OpDispatcher->SetMultiblock(true);
+    thread.FrontendDecoder = fextl::make_unique<FEXCore::Frontend::Decoder>(&thread);
+    thread.PassManager = fextl::make_unique<FEXCore::IR::PassManager>();
+    auto block = context->GenerateIR(&thread,image.base,false,64);
+    if (!block.IRView || block.TotalInstructions != 14 || thread.CPUBackend ||
+        block.TotalInstructionsLength != (index ? variant_size : kernel_size)) return nullptr;
+    fextl::stringstream out;
+    out << "IR-pre 0x" << std::hex << image.base << std::dec << ":\n";
+    FEXCore::IR::Dump(&out,&*block.IRView);
+    static fextl::string result;
+    result = out.str();
+    return result.c_str();
+}
+#ifdef __APPLE__
+// No generated ARM code should ever reach the instruction cache.
+extern "C" void __clear_cache(void *, void *) { std::abort(); }
+#else
+int main() {
+    for (unsigned index : {0u, 1u, 0u, 1u}) {
+        const char *result = fex_lift(index);
+        if (!result) return 1;
+        std::puts(result);
+    }
+}
+#endif

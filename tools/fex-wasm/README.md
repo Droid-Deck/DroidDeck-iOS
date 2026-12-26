@@ -2,7 +2,27 @@
 
 The [Windows console](../../docs/signed-steam.md#on-device-fex-decoder) uses the single-instruction decoder built by `decoder.py` directly from upstream FEX. It reads PE32+ machine code on the phone. The IR files below belong to a separate test and are excluded from the app.
 
-## Pre-optimization IR to WebAssembly
+## Live FEXCore frontend
+
+`lift.py` uses the same unmodified FEX submodule as Madeira (tested at 1dc6ed4932bd231df1c53dd7b8043ffdee0ac34a).
+The adapter builds an x86-64 guest thread with FEX's decoder, opcode dispatcher and empty pass manager.
+It calls GenerateIR directly, checks the consumed bytes and instruction count and rejects a populated CPU backend.
+FEX's native JIT is linked as part of FEXCore. The adapter never initializes it. An ARM instruction cache flush aborts the diagnostic.
+
+From this directory on x86-64 Linux, use GCC, binutils, Clang 18, CMake, Ninja, Node and the FEX build prerequisites. Use separate output directories for host and device.
+
+```sh
+npm ci --ignore-scripts
+python3 lift.py "$MADEIRA/FEX" ~/fex-host
+python3 lift.py "$MADEIRA/FEX" ~/fex-phone --ios-sdk "$SDK" --libcxx "$LIBCXX"
+```
+
+The host test translates both loops twice in one process and compares the dumps before running the same Wasm checks as the captured tests.
+The Linux cross build uses llvm-ar-14, llvm-ranlib-14, ld64.lld-18, libc++ 20 headers (the directory ending in `include/c++/v1`) and an iPhoneOS SDK with libc++ memory resource symbols. The SDK directory name must match `iPhoneOS*.sdk`. Package locally with `LOCAL_FEX_LIFT` pointing to the resulting FEXLift.dylib. For the optional signed Wine load test set `LOCAL_WINDOWS_PACK` to the archive pinned by app/windows-pack.json. The packer checks its SHA-256 and includes only the native library. Keep these test builds private.
+
+Open Windows console → FEX IR. The signed library contains read-only x86 bytes assembled from kernel.S. The phone generates the IR, serializes it and assembles the Wasm locally in WKWebView. The diagnostic needs no network, Thor trace, prebuilt guest Wasm or debugger. The expected x86 results are only used for comparison.
+
+## Captured pre-optimization IR to WebAssembly
 
 This standalone experiment tests the boundary before FEX allocates host registers. It leaves DroidDeck's Steam, Peggle and native FEX paths unchanged.
 
@@ -33,6 +53,6 @@ Each case compares EAX, ECX and the flags stored by PUSHFQ/POP after a compare. 
 
 ## Limits
 
-Only use these trusted fixtures. The decoder runs on the Thor. The text dump is an internal FEX format and still exposes FEX-specific operations and context offsets. Version 1 separates parsing from emission but retains those dependencies. The emitter assumes a two-block loop, 32-bit guest addresses in one Wasm page, a single thread, forward direction, fixed initial flag context and no faults. Intermediate flag results overwritten by later operations are discarded. Unknown inputs could hang or miscompile. These tests measure correctness for two functions only.
+Only use these trusted fixtures. The captured tests use Thor dumps. The live frontend generates its own. The text dump is an internal FEX format and still exposes FEX-specific operations and context offsets. Version 1 separates parsing from emission but retains those dependencies. The emitter assumes a two-block loop, 32-bit guest addresses in one Wasm page, a single thread, forward direction, fixed initial flag context and no faults. Intermediate flag results overwritten by later operations are discarded. Unknown inputs could hang or miscompile. These tests measure correctness for two functions only.
 
-The on-device console uses decoded operands directly. Using the upstream IR builder would still require a structured export from FEX's frontend. Guest address translation, Wine transitions, exceptions, threading and code invalidation remain open.
+The separate PE console still uses decoded operands directly. Generalizing the live frontend requires a stable structured export, guest address translation, Wine transitions, exceptions, threading and code invalidation.

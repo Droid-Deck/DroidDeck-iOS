@@ -1,6 +1,8 @@
 import {decode,lower} from './adapter.mjs';
 export async function verify(wabt, text, expected) {
-  const ir = decode(text,0x401040);
+  const entry = /^IR-pre (0x[0-9a-f]+):/m.exec(text);
+  if (!entry) throw Error("Missing FEX entry");
+  const ir = decode(text,BigInt(entry[1]));
   const wat = lower(JSON.parse(JSON.stringify(ir)));
   const mod = wabt.parseWat('kernel.wat',wat);
   mod.validate();

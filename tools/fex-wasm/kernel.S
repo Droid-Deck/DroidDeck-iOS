@@ -1,9 +1,15 @@
 .intel_syntax noprefix
+#ifdef FEX_LIFT
+.section .rodata
+.balign 4096
+.global kernel, kernel_end
+#else
 .global _start, kernel
 .text
 _start:
     jmp run
 .org 64
+#endif
 kernel:
     mov edx, eax
 #ifdef VARIANT
@@ -26,6 +32,11 @@ kernel:
     pop rdx
     mov [rdi+8], rdx
     ret
+#ifdef FEX_LIFT
+kernel_end:
+.balign 4096
+.section .note.GNU-stack,"",@progbits
+#else
 run:
     lea rdi, [rip+output]
     .irp seed,12345,0,0x7fffffff,0x80000000,0xffffffff
@@ -46,3 +57,4 @@ run:
     syscall
 .bss
 output: .skip 400
+#endif

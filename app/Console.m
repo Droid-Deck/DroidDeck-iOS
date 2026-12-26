@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#include <dlfcn.h>
 
 extern bool shell_unlocked(void);
 extern void shell_note(const char *, ...);
@@ -12,10 +13,32 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *record = message.body;
+    if (record[@"lift"]) {
+        shell_note("FEX IR: %d bytes matched, debugger %d", [record[@"lift"] intValue], shell_unlocked());
+        return;
+    }
     shell_note("Win64 console: %d instructions, %d calls, exit %d, debugger %d, FEX %d", [record[@"instructions"] intValue],
                [record[@"calls"] intValue], [record[@"exit"] intValue], shell_unlocked(), [record[@"fex"] intValue]);
 }
 @end
+
+static NSString *probeWine(void) {
+    NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libwindows.dylib"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return @"";
+    if (shell_unlocked() || getenv("WINE_IOS_JIT_SIZE")) return @"Wine probe skipped in JIT session";
+    static void *wine;
+    if (!wine) wine = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    if (!wine) {
+        shell_note("Wine probe: %s", dlerror());
+        return @"Wine load failed";
+    }
+    int (*running)(void) = dlsym(wine, "wine_process_is_running");
+    bool (*ready)(void) = dlsym(wine, "windows_can_start");
+    bool bridge = dlsym(wine, "lsteamclient_unix_call_funcs") && dlsym(wine, "lsteamclient_unix_call_wow64_funcs");
+    bool idle = running && !running() && ready && ready() && dlsym(wine, "windows_start");
+    shell_note("Wine probe: idle %d, Proton tables %d, debugger %d", idle, bridge, shell_unlocked());
+    return idle && bridge ? @"Wine loaded · Proton bridge exports found · No guest started" : @"Wine runtime check failed";
+}
 
 @interface WinConsole : UIViewController
 @property(nonatomic, weak) UIWindow *controls;
@@ -35,6 +58,40 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     active = false;
 }
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)lift {
+    self.navigationItem.leftBarButtonItem.enabled = NO;
+    self.title = @"Lifting x86-64…";
+    NSThread *worker = [[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            NSMutableArray *dumps = [NSMutableArray array];
+            NSString *wine;
+            @synchronized (WinConsole.class) {
+                wine = probeWine();
+                static void *handle;
+                if (!handle) handle = dlopen([NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"FEXLift.dylib"].fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+                const char *(*lift)(unsigned) = handle ? dlsym(handle, "fex_lift") : NULL;
+                if (!lift) shell_note("FEX IR: %s", dlerror());
+                for (unsigned i = 0; lift && i < 2; ++i) {
+                    const char *dump = lift(i);
+                    if (!dump) break;
+                    [dumps addObject:[NSString stringWithUTF8String:dump]];
+                }
+            }
+            NSString *page = [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"lift" ofType:@"html"] encoding:NSUTF8StringEncoding error:nil];
+            page = [page stringByReplacingOccurrencesOfString:@"<!--wine-->" withString:wine];
+            NSData *data = [NSJSONSerialization dataWithJSONObject:dumps options:0 error:nil];
+            NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            json = [json stringByReplacingOccurrencesOfString:@"<" withString:@"\\u003c"];
+            NSString *html = dumps.count == 2 ? [page stringByReplacingOccurrencesOfString:@"/*dumps*/" withString:json] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.title = html ? @"FEX IR" : @"FEX lift failed";
+                if (html) [(WKWebView *)self.view loadHTMLString:html baseURL:nil];
+            });
+        }
+    }];
+    worker.stackSize = 8 * 1024 * 1024;
+    [worker start];
+}
 - (void)loadView {
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
@@ -42,6 +99,8 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
     self.view = web;
     self.title = @"Windows console";
+    if ([NSBundle.mainBundle pathForResource:@"lift" ofType:@"html"])
+        self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"FEX IR" style:UIBarButtonItemStylePlain target:self action:@selector(lift)];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
     NSString *html = [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"console" ofType:@"html"] encoding:NSUTF8StringEncoding error:nil];
     [web loadHTMLString:html baseURL:nil];

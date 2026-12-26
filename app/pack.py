@@ -1,10 +1,12 @@
 """pack.py <out.ipa> <version>: puts the built program and its files into an app package."""
 import base64
+import hashlib
 import json
 import os
 import plistlib
 import sys
 import zipfile
+from pathlib import Path
 
 app, build = os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build")
 out, version = sys.argv[1:]
@@ -41,6 +43,30 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         with open(os.environ["WIN64_SAMPLE"], "rb") as f:
             page = page.replace(b"/*sample*/", base64.b64encode(f.read()))
     add("console.html", page.replace(b"/*sample*/", b""), 0o644)
+    if os.environ.get("LOCAL_WINDOWS_PACK"):
+        if os.environ.get("CI") or not os.environ.get("LOCAL_FEX_LIFT"):
+            raise RuntimeError("Signed Wine probe requires a local FEX build")
+        manifest = json.loads((Path(app) / "windows-pack.json").read_bytes())
+        with open(os.environ["LOCAL_WINDOWS_PACK"], "rb") as pack:
+            if hashlib.sha256(pack.read()).hexdigest() != manifest["sha256"]:
+                raise ValueError("Windows pack does not match windows-pack.json")
+            with zipfile.ZipFile(pack) as windows:
+                add("Frameworks/libwindows.dylib", windows.read("libwindows.dylib"), 0o755)
+    if os.environ.get("LOCAL_FEX_LIFT"):
+        if os.environ.get("CI"):
+            raise RuntimeError("FEX lift is only enabled in local builds")
+        root = Path(app).parent / "tools/fex-wasm"
+        wabt = root / "node_modules/wabt"
+        add("Frameworks/FEXLift.dylib", Path(os.environ["LOCAL_FEX_LIFT"]).read_bytes(), 0o755)
+        add("WABT-LICENSE.txt", (wabt / "LICENSE").read_bytes(), 0o644)
+        verify = (root / "verify.mjs").read_text().splitlines()
+        if verify.pop(0) != "import {decode,lower} from './adapter.mjs';":
+            raise ValueError("Unexpected FEX adapter import")
+        expected = [json.loads((root / name).read_bytes()) for name in ("kernel.json", "variant.json")]
+        test = (root / "lift.html").read_bytes().replace(b"/*expected*/", json.dumps(expected).encode())
+        test = test.replace(b"/*adapter*/", (root / "adapter.mjs").read_bytes())
+        test = test.replace(b"/*verify*/", "\n".join(verify).encode())
+        add("lift.html", test.replace(b"/*wabt*/", base64.b64encode((wabt / "index.js").read_bytes())), 0o644)
     stage = os.environ.get("LOCAL_SIGNED_STEAM")
     web = os.environ.get("LOCAL_BOXEDWINE")
     if web:
