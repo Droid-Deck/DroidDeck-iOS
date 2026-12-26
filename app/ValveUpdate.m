@@ -2,7 +2,9 @@
 // them, unpacks them unchanged into Documents/valve/<version>. A new version is used from the next start; one that never drew is not used again.
 #import <Foundation/Foundation.h>
 #include <CommonCrypto/CommonDigest.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <sys/clonefile.h>
 #include <sys/mman.h>
@@ -204,8 +206,10 @@ static bool lay(NSString *from, NSString *to) {
         unlink(to.fileSystemRepresentation);
         return !clonefile(from.fileSystemRepresentation, to.fileSystemRepresentation, CLONE_NOFOLLOW);
     }
+    NSArray *children = [FM contentsOfDirectoryAtPath:from error:nil];
+    if (!children) return false;
     bool ok = true;
-    for (NSString *n in [FM contentsOfDirectoryAtPath:from error:nil])
+    for (NSString *n in children)
         ok &= lay([from stringByAppendingPathComponent:n], [to stringByAppendingPathComponent:n]);
     return ok;
 }
@@ -214,15 +218,23 @@ static bool lay_shared(NSString *version, NSString *steam) {
     NSString *note = [steam stringByAppendingPathComponent:@"laid_out"];
     if ([[NSString stringWithContentsOfFile:note encoding:NSUTF8StringEncoding error:nil] isEqual:version]) return true;
     NSArray *packages = [[FM contentsOfDirectoryAtPath:at(version, @"") error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *p, NSDictionary *x) { return shared(p); }]];
-    for (NSString *p in packages) for (NSString *n in [FM contentsOfDirectoryAtPath:at(version, p) error:nil]) {
-        BOOL folder = NO;
+    if (!packages.count) return false;
+    NSMutableDictionary *entries = [NSMutableDictionary new];
+    for (NSString *p in packages) {
+        NSArray *names = [FM contentsOfDirectoryAtPath:at(version, p) error:nil];
+        if (!names) return false;
+        entries[p] = names;
+    }
+    // A failed switch must not make the previous version skip its own repair.
+    if (unlink(note.fileSystemRepresentation) && errno != ENOENT) return false;
+    for (NSString *p in packages) for (NSString *n in entries[p]) {
         NSString *old = [steam stringByAppendingPathComponent:n];
-        if ([FM fileExistsAtPath:old isDirectory:&folder]) [FM removeItemAtPath:old error:nil];
+        if ([FM fileExistsAtPath:old] && ![FM removeItemAtPath:old error:nil]) return false;
     }
     bool ok = true;
-    for (NSString *p in packages) for (NSString *n in [FM contentsOfDirectoryAtPath:at(version, p) error:nil])
+    for (NSString *p in packages) for (NSString *n in entries[p])
         ok &= lay([at(version, p) stringByAppendingPathComponent:n], [steam stringByAppendingPathComponent:n]);
-    if (ok) [version writeToFile:note atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (ok) ok = [version writeToFile:note atomically:YES encoding:NSUTF8StringEncoding error:nil];
     probe_log("update: %lu shared packages laid out: %s", packages.count, ok ? "ok" : "FAILED");
     return ok;
 }
@@ -244,7 +256,17 @@ bool valve_download(Tell tell) { set_base(); return update(tell); }
 NSString *valve_use(NSString *steam) {
     set_base();
     NSString *use = choose();
-    if (!use || !lay_shared(use, steam)) return nil;
+    if (!use) return nil;
+    if (!lay_shared(use, steam)) {
+        // An incomplete layout hasn't run yet. Keep it eligible for a retry,
+        // but let the last working version restore its shared files now.
+        if (has(use, @"good")) return nil;
+        NSString *previous = nil;
+        for (NSString *v in versions())
+            if (v.longLongValue < use.longLongValue && has(v, @"good")) { previous = v; break; }
+        if (!previous || !lay_shared(previous, steam)) return nil;
+        use = previous;
+    }
     mark(use, @"tried");
     in_use = use;
     probe_log("Steam %s%s", use.UTF8String, has(use, @"good") ? "" : ", first start");
