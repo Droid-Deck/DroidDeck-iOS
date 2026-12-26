@@ -32,12 +32,14 @@ The signed client uses resources from the matching downloaded Steam build. Repea
 
 ## Peggle Deluxe
 
-The optional 32-bit game runtime uses [Boxedwine 26.1.1](https://github.com/danoon2/Boxedwine/releases/tag/26.1.1) and Wine 11 in WKWebView. Extract `Boxedwine-26R2-Web.zip` into `build/boxed`. Run these commands before the signed build above, in the same shell.
+The optional 32-bit game runtime uses [Boxedwine 26.1.1](https://github.com/danoon2/Boxedwine/releases/tag/26.1.1) and Wine 11 in WKWebView. Save `Boxedwine-26R2-Web.zip` in `build/boxed`. Run these commands after preparing Steam and before packing the signed build above, in the same shell.
 
 ```bash
 wsl i686-w64-mingw32-gcc -Os -s -Wall -shared tools/webgame-steam.c -o build/lsteamclient.dll
 wsl i686-w64-mingw32-gcc -Os -s -Wall tools/webgame-start.c -ladvapi32 -o build/webgame-start.exe
-export LOCAL_BOXEDWINE="$PWD/build/boxed/Boxedwine-26R2-Web-build28/www"
+export LOCAL_BOXEDWINE=build/boxed/Boxedwine-26R2-Web.zip
+echo "92c72598e456c97494e07a3cb82d677f665e4aae587926b7c239ad991fefbafa  $LOCAL_BOXEDWINE" | sha256sum -c -
+"$PY" app/web_runtime.py "$LOCAL_BOXEDWINE"
 ```
 
 Use Steam to install Peggle Deluxe (3480), then press Play in the signed client. DroidDeck mounts the installed Windows files and Valve's legacy Steam.dll in Wine. A small Win32 library relays the required Steam interfaces over loopback to the native Steam client. The game stays on the phone. WebKit compiles WebAssembly in its web content process. No debugger or JIT unlock is needed in DroidDeck. This experimental path is specific to Peggle and requires the private signed build. Keep the IPA private.
@@ -45,6 +47,14 @@ Use Steam to install Peggle Deluxe (3480), then press Play in the signed client.
 Tap the keyboard icon on the left to enter a profile name. Tap again to hide the keys. Drag on the playfield to preview the aim and lift to fire. A short tap aims and fires in one gesture. To save, use **Menu → Main Menu → Leave** and wait for the main menu before closing with **×**. Reopen **Adventure → Continue** to resume. Wine stores changes locally in WebKit's IndexedDB on port 49348. Clearing website data can remove these saves. Steam Cloud sync is unverified.
 
 On an iPhone 15 Plus with iOS 27.3.1 and Steam 1797911173, the first shot in Adventure 1-1 scored 3,240. Reopening from Steam restored the score and nine balls. A drag aimed at a right-side orange peg brought the total to 112,510 with a free ball. Allow about a minute for Wine and the game to load after pressing Play. The blue Wine desktop appears briefly during startup.
+
+## Tracking upstream
+
+The packer reads the upstream web archive directly or accepts the extracted `www` directory. For a candidate release, verify the download against its own published digest and run `app/web_runtime.py` to inspect file hashes and check the JS hooks. The check catches known layout changes only. Before changing the tested version, repeat the ownership check, cold launch, profile creation, aimed shot and save restoration on device. Keep the Wine image paired with its release. The adapter lives in WebGame.m, webgame.js and the two Win32 helpers. There are no edits to Boxedwine or Wine in this path.
+
+For FEX updates run `python tools/compare_fex.py path/to/Madeira/FEX path/to/upstream/FEX --details`. This reports source changes, without proving ABI or semantic compatibility. Madeira fbad430 pins [FEX 1dc6ed4](https://github.com/willfaust/FEX/blob/1dc6ed4932bd231df1c53dd7b8043ffdee0ac34a/FEXCore/Source/Interface/Core/Core.cpp). Its backend call is CompileCode. [FEX 1a5f14a](https://github.com/FEX-Emu/FEX/blob/1a5f14aa06f4afc078faaf7ac24455f6da3680b3/FEXCore/Source/Interface/Core/Core.cpp) uses EmitJITCode. Both select an ARM64 backend and dispatch through native entry pointers. A preload returning Wasm bytes cannot satisfy this contract.
+
+The next experiment should capture the decoded IR before host register allocation, translate a small supported subset into an explicitly versioned format, and run a batch of blocks in WebKit with guest memory and register state in the same process as the Wasm dispatcher. Compare register, flag and memory results against native FEX with the same inputs. Reject unsupported instructions explicitly. Wine callbacks, exceptions, threads and code invalidation would still require integration. Keep the adapter separate from the existing native Wine and FEX build until those boundaries work.
 
 ## Windows console support and limits
 

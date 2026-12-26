@@ -33,11 +33,9 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     if web:
         if not stage or os.environ.get("CI"):
             raise RuntimeError("Boxedwine is only enabled in local signed builds")
-        for name in ("boxedwine.html", "boxedwine.css", "boxedwine-shell.js", "boxedwine.js", "boxedwine.wasm", "fsfs.js"):
-            with open(os.path.join(web, "st-jit", name), "rb") as f:
-                add("WebGame/" + name, f.read(), 0o644)
-        with open(os.path.join(web, "data", "TinyCore15Wine11.0-web.zip"), "rb") as f:
-            add("WebGame/wine.zip", f.read(), 0o644)
+        from web_runtime import runtime
+        for name, data in runtime(web).items():
+            add("WebGame/" + name, data, 0o644)
         with open(os.path.join(app, "webgame.js"), "rb") as f:
             add("WebGame/webgame.js", f.read(), 0o644)
         with open(os.path.join(build, "webgame-start.exe"), "rb") as f:
