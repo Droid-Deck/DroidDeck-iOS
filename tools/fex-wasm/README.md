@@ -47,7 +47,7 @@ This tests only the pinned build and one instance of each module. The remaining 
 
 ### Optional Wine process bootstrap
 
-This variant also signs kernelbase.dll and kernel32.dll from the pinned pack. The shell passes their bases to Wine, which registers both with alloc_module and processes the import tables with fixup_imports. The shell restores all three Wine images' writable sections on teardown. The bootstrap stops short of DLL process attach. Use `python tools/check_signed_wine.py <shell-log> --kernel` on the private device log.
+This variant rebuilds ntdll, kernelbase and kernel32 from the same Madeira Wine tree. The shell passes their signed bases to Wine. Wine registers the kernel DLLs with alloc_module, processes their imports with fixup_imports and redirects the native auxiliary slots with arm64ec_redirect_ptr. The public x64 slots retain Madeira's normal handling. Each DLL uses the same iOS TEB slot. Wine allocates thread TLS and calls process_attach before entering the test. The shell restores all three images' writable sections on teardown. Check private device logs with `python tools/check_signed_wine.py <shell-log> --wine-log <madeira-log>` to require successful DLL entry returns in order.
 
 Use a local completed Wine build from wine/make.sh for the matching Windows pack. From the repository root in PowerShell, build a second private library in an ephemeral container. The normal build volume is mounted read-only.
 

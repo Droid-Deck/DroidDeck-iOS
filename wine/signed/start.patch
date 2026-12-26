@@ -1,6 +1,6 @@
 --- loader_ios.c
 +++ loader_ios.c
-@@ -1681,2 +1681,30 @@
+@@ -1681,2 +1681,34 @@
 +static NTSTATUS signed_loader(void *stage)
 +{
 +    extern void (*note)(const char *, ...);
@@ -15,6 +15,10 @@
 +    }
 +    if (!peb->ProcessHeap || !peb->LdrData || !peb->ProcessParameters || !peb->ApiSetMap)
 +        wine_ios_exit(78);
++    if (stage == peb) {
++        note("Signed Wine: Wine resolved kernelbase and kernel32 imports");
++        return 0;
++    }
 +    if (stage) {
 +        extern void *dd_kernelbase, *dd_kernel32;
 +        void **modules = stage;
@@ -24,7 +28,7 @@
 +        note("Signed Wine: loader initialized main module, ntdll, TLS and locale, API set mapped");
 +        return 0;
 +    }
-+    note("Signed Wine: Wine resolved kernelbase and kernel32 imports");
++    note("Signed Wine: kernelbase and kernel32 process attach passed");
 +    wine_ios_exit(dd_guest_main());
 +}
 +

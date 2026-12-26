@@ -1,5 +1,6 @@
 """Check linked ARM64EC inputs against the exact local Windows pack."""
 import json
+import struct
 from pathlib import Path
 import sys
 import unittest
@@ -19,21 +20,30 @@ class SignedImages(unittest.TestCase):
         if not bootstrap:
             return
         import pefile
-        with zipfile.ZipFile(pack) as archive:
-            for name, dependencies in (("kernelbase.dll", {"ntdll.dll"}),
-                                       ("kernel32.dll", {"kernelbase.dll", "ntdll.dll"})):
-                pe = pefile.PE(data=archive.read("arm64ec-windows/" + name))
+        for name, dependencies in (("kernelbase.dll", {"ntdll.dll"}),
+                                   ("kernel32.dll", {"kernelbase.dll", "ntdll.dll"})):
+            with self.subTest(name=name):
+                raw = (bootstrap / name).read_bytes()
+                pe = pefile.PE(data=raw)
+                image, split, relocs, _, _ = inspect(raw)
+                offset = pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct.CHPEMetadataPointer - pe.OPTIONAL_HEADER.ImageBase
+                aux = struct.unpack_from("<24I", image, offset)[11]
+                iat = pe.OPTIONAL_HEADER.DATA_DIRECTORY[12].VirtualAddress
+                tsd = next(s.address for s in pe.DIRECTORY_ENTRY_EXPORT.symbols if s.name == b"ios_teb_tsd_offset")
+                self.assertTrue(split <= tsd <= len(image) - 4)
                 self.assertEqual({lib.dll.decode().lower() for lib in pe.DIRECTORY_ENTRY_IMPORT}, dependencies)
                 module = index["modules"][name]
                 for lib in pe.DIRECTORY_ENTRY_IMPORT:
                     self.assertGreaterEqual(lib.struct.FirstThunk, module["split"])
                     self.assertLessEqual(lib.struct.FirstThunk + 8 * (1 + len(lib.imports)), module["size"])
+                    for item in lib.imports:
+                        self.assertIn(aux + item.address - pe.OPTIONAL_HEADER.ImageBase - iat, relocs)
 
     def test_modules(self):
         with zipfile.ZipFile(pack) as archive:
             for name, module in index["modules"].items():
                 with self.subTest(name=name):
-                    raw = ((bootstrap / name).read_bytes() if bootstrap and name == "ntdll.dll"
+                    raw = ((bootstrap / name).read_bytes() if bootstrap and name in {"ntdll.dll", "kernelbase.dll", "kernel32.dll"}
                            else archive.read("arm64ec-windows/" + name))
                     data, split, relocs, _, imports = inspect(raw)
                     self.assertEqual(module["rebases"], [list(pair) for pair in sorted(relocs.items())])

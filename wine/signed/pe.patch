@@ -1,7 +1,7 @@
 --- include/winnt.h
 +++ include/winnt.h
 @@ -2587,2 +2587,11 @@
-+#elif defined(__arm64ec__) && defined(__clang__) && defined(_NTSYSTEM_)
++#elif defined(__arm64ec__) && defined(__clang__)
 +extern unsigned int ios_teb_tsd_offset;
 +static FORCEINLINE struct _TEB * WINAPI NtCurrentTeb(void)
 +{
@@ -12,6 +12,26 @@
 +
  #elif (defined(__aarch64__) || defined(__arm64ec__)) && defined(__GNUC__)
  register struct _TEB *__wine_current_teb __asm__("x18");
+--- dlls/kernelbase/main.c
++++ dlls/kernelbase/main.c
+@@ -42,1 +42,2 @@
++unsigned int ios_teb_tsd_offset;
+ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
+--- dlls/kernel32/kernel_main.c
++++ dlls/kernel32/kernel_main.c
+@@ -158,1 +158,2 @@
++unsigned int ios_teb_tsd_offset;
+ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
+--- dlls/kernelbase/kernelbase.spec
++++ dlls/kernelbase/kernelbase.spec
+@@ -1,1 +1,2 @@
++@ extern -private ios_teb_tsd_offset
+ @ stdcall AccessCheck(ptr long long ptr ptr ptr ptr ptr)
+--- dlls/kernel32/kernel32.spec
++++ dlls/kernel32/kernel32.spec
+@@ -1,1 +1,2 @@
++@ extern -private ios_teb_tsd_offset
+ # Functions exported by the Win95 kernel32.dll
 --- dlls/ntdll/unixlib.h
 +++ dlls/ntdll/unixlib.h
 @@ -171,2 +171,3 @@
@@ -20,6 +40,29 @@
  };
 --- dlls/ntdll/loader.c
 +++ dlls/ntdll/loader.c
+@@ -1673,2 +1673,17 @@
++        if (imp_metadata && iat_life_pre)
++        {
++            const IMAGE_ARM64EC_METADATA *meta = arm64ec_get_module_metadata( module );
++            IMAGE_NT_HEADERS *nt = RtlImageNtHeader( module );
++            ULONG iat = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT].VirtualAddress;
++            if (meta && meta->AuxiliaryIAT && iat)
++            {
++                SIZE_T offset = (char *)thunk_list - (char *)module - iat;
++                void **slot;
++                if (offset >= nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT].Size ||
++                    meta->AuxiliaryIAT + offset + sizeof(*slot) > nt->OptionalHeader.SizeOfImage) return FALSE;
++                slot = get_rva( module, meta->AuxiliaryIAT + offset );
++                *slot = arm64ec_redirect_ptr( imp_mod, (void *)iat_life_pre, imp_metadata );
++            }
++        }
+         import_list++;
+         thunk_list++;
+@@ -2203,2 +2203,4 @@
+         retv = call_dll_entry_point( entry, module, reason, lpReserved );
++        if (reason == DLL_PROCESS_ATTACH && retv)
++            ERR( "signed DLL entry returned success: %s\n", debugstr_w(wm->ldr.BaseDllName.Buffer) );
+         if (!retv)
 @@ -3092,8 +3092,5 @@
 -    MEMORY_BASIC_INFORMATION meminfo;
 +    extern IMAGE_DOS_HEADER __ImageBase;
@@ -40,20 +83,35 @@
          wm = build_main_module();
          build_ntdll_module();
  #ifdef __arm64ec__
-@@ -5984,3 +5986,16 @@
+@@ -5984,3 +5986,31 @@
          ERR( "loader_init: [iOS] early locale_init done (casemap wired before arm64ec module)\n" );
 +        {
 +            UNICODE_STRING base_name = RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernelbase.dll" );
 +            UNICODE_STRING kernel_name = RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernel32.dll" );
 +            void *modules[3] = {peb};
 +            WINE_MODREF *base;
++            unsigned int *base_tsd, *kernel_tsd;
 +            WINE_UNIX_CALL( unix_signed_loader, modules );
 +            base = alloc_module( modules[1], &base_name, TRUE );
 +            kernel32 = alloc_module( modules[2], &kernel_name, TRUE );
 +            if (!base || !kernel32 || fixup_imports( base, NULL ) || fixup_imports( kernel32, NULL ))
 +                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
 +            node_kernel32 = kernel32->ldr.DdagNode;
++            base_tsd = RtlFindExportedRoutineByName( modules[1], "ios_teb_tsd_offset" );
++            kernel_tsd = RtlFindExportedRoutineByName( modules[2], "ios_teb_tsd_offset" );
++            if (!base_tsd || !kernel_tsd || !ios_teb_tsd_offset)
++                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            *base_tsd = *kernel_tsd = ios_teb_tsd_offset;
++            WINE_UNIX_CALL( unix_signed_loader, peb );
++            if (alloc_thread_tls() || process_attach( node_ntdll, context ) ||
++                process_attach( node_kernel32, context ) ||
++                !base->ldr.EntryPoint || !kernel32->ldr.EntryPoint ||
++                ((base->ldr.Flags | kernel32->ldr.Flags) & (LDR_DONT_RESOLVE_REFS | LDR_DONT_CALL_DLLMAIN)) ||
++                !(base->ldr.Flags & LDR_PROCESS_ATTACHED) ||
++                !(kernel32->ldr.Flags & LDR_PROCESS_ATTACHED))
++                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
 +            WINE_UNIX_CALL( unix_signed_loader, NULL );
++            return;
 +        }
          ERR( "loader_init: calling load_arm64ec_module\n" );
          load_arm64ec_module();

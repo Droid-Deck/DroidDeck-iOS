@@ -4,7 +4,8 @@ from pathlib import Path
 import re
 
 
-def sessions(text, loader=False, apiset=False, kernel=False):
+def sessions(text, loader=False, apiset=False, kernel=False, attach=False):
+    kernel = kernel or attach
     starts = text.split("Signed Wine: starting server")[1:]
     if not starts:
         raise ValueError("No Wine process start")
@@ -29,6 +30,8 @@ def sessions(text, loader=False, apiset=False, kernel=False):
                 stages.append(", API set mapped")
             if kernel:
                 stages.append("Signed Wine: Wine resolved kernelbase and kernel32 imports")
+            if attach:
+                stages.append("Signed Wine: kernelbase and kernel32 process attach passed")
         if code == 0:
             stages += ["Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0",
                        "FEX IR: 800 bytes matched, Proton cases 54, Wine return 1, debugger 0"]
@@ -49,8 +52,17 @@ if __name__ == "__main__":
     parser.add_argument("--loader", action="store_true", help="require Windows loader initialization")
     parser.add_argument("--apiset", action="store_true", help="require loader initialization and API set mapping")
     parser.add_argument("--kernel", action="store_true", help="also require Wine kernelbase and kernel32 import fixups")
+    parser.add_argument("--attach", action="store_true", help="require Wine DLL process attach after fixups")
+    parser.add_argument("--wine-log", type=Path, help="verify DLL entry returns in the last session's Madeira log")
     args = parser.parse_args()
-    results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset, args.kernel)
+    results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
+                       args.kernel, args.attach or args.wine_log is not None)
+    if args.wine_log:
+        wine = args.wine_log.read_text(encoding="utf-8", errors="replace")
+        for module in ("ntdll.dll", "kernelbase.dll", "kernel32.dll"):
+            _, found, wine = wine.partition(f'signed DLL entry returned success: L"{module}"')
+            if not found:
+                parser.error(f"No ordered DLL entry return for {module}")
     if results[-1] != 0 or (args.cancel_relaunch and [75, 0] != results[-2:]):
         parser.error("Expected a successful final session after the requested lifecycle")
     print("Verified session exit codes", results)

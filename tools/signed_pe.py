@@ -124,7 +124,7 @@ def build(pack, out, llvm, bootstrap=None):
     modules = {}
     with zipfile.ZipFile(pack) as archive:
         for name in MODULES + (LOADER_MODULES if bootstrap else ()):
-            raw = ((bootstrap / name).read_bytes() if bootstrap and name == "ntdll.dll"
+            raw = ((bootstrap / name).read_bytes() if bootstrap and name in ("ntdll.dll", *LOADER_MODULES)
                    else archive.read("arm64ec-windows/" + name))
             image, split, relocs, exports, imports = inspect(raw)
             target = out / ("PE-" + Path(name).stem + ".dylib")
