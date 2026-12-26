@@ -129,17 +129,31 @@
     const store = window.SteamUIStore, page = store?.WindowStore?.GamepadUIMainWindowInstance, screen = page?.BrowserWindow?.SteamClient?.Window;
     if (!screen || screen.steamPlay) return;
     const compose = screen.SetComposition;
-    let last;
+    let pending;
+    const current = () => window.SteamUIStore === store &&
+      store.WindowStore?.GamepadUIMainWindowInstance === page &&
+      page.BrowserWindow?.SteamClient?.Window === screen;
     screen.steamPlay = true;
-    page.VirtualKeyboardManager?.IsShowingVirtualKeyboard?.Subscribe((open) => console.debug("keyboard " + +open));
+    page.VirtualKeyboardManager?.IsShowingVirtualKeyboard?.Subscribe((open) => current() && console.debug("keyboard " + +open));
     // When a game has started, Steam goes to its page for a running game once it looks again. What it says before that would show for a moment.
     screen.SetComposition = (now, ...rest) => {
-      last = now;
-      setTimeout(() => store.OnGameRunStateChanged());
-      setTimeout(() => last === now && console.debug("composition " + now), now < 2 ? 0 : 80);
+      setTimeout(() => { if (current()) store.OnGameRunStateChanged(); });
+      // An A → B → A transition must not revive the first A timer.
+      if (pending?.state !== now) {
+        const ticket = pending = { state: now };
+        setTimeout(() => {
+          if (pending !== ticket) return;
+          pending = undefined;
+          if (current()) console.debug("composition " + now);
+        }, now < 2 ? 0 : 80);
+      }
       return compose.call(screen, now, ...rest);
     };
-    state.resume = () => { page.MenuStore.CloseSideMenus(); store.NavigateToRunningApp(); };
+    state.resume = () => {
+      if (!current()) return;
+      page.MenuStore.CloseSideMenus();
+      store.NavigateToRunningApp();
+    };
     // Steam takes a game for running as long as it knows a window of it, and nobody tells it here that the window is gone.
     const scope = store.ScopeRunningApps;
     store.ScopeRunningApps = function () {
