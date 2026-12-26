@@ -52,6 +52,8 @@ static void tell(const char *fmt, ...) {
     probe_log("%s", line);
     dprintf(notes_fd, "%s\n", line);
 }
+// For what Games.m has to say there
+void share_note(const char *line) { tell("%s", line); }
 static void thrown(NSException *e) { tell("EXCEPTION %.60s: %.200s", e.name.UTF8String, e.reason.UTF8String ?: ""); }
 // Once more after Chromium's start, which puts all of them back to nothing. What somebody else catches stays theirs.
 void catch_crashes(void) {

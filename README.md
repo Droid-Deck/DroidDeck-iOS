@@ -33,6 +33,8 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
 
 If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
 Your Steam login name and number are taken out of it.
+After a crash with no such message, open DroidDeck again and press Share under Help before you start Steam. If the whole app closed, add the newest report
+that starts with `DroidDeck-` from Settings > Privacy & Security > Analytics & Improvements > Analytics Data.
 
 Windows games that are not from Steam: "Add a game" on the same screen copies a game's folder from the Files app, which also shows connected drives. The game
 is in your Steam library at the next start, and "Remove" deletes it again.

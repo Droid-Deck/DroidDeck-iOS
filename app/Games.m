@@ -13,6 +13,13 @@
 #include <unistd.h>
 
 extern void probe_log(const char *fmt, ...);
+extern void share_note(const char *line);  // App.m
+// A line of ours for the log that the player can share. Nothing that Steam or a game writes goes there.
+static void note_to_share(const char *fmt, ...) {
+    char line[200];
+    va_list a; va_start(a, fmt); vsnprintf(line, sizeof line, fmt, a); va_end(a);
+    share_note(line);
+}
 extern void *shell_view(const char *path, size_t *size, bool *known);
 extern NSString *valve_for_windows(void);
 
@@ -268,6 +275,8 @@ void game_prepare(void) {
         clonefile([legacy stringByAppendingPathComponent:f].fileSystemRepresentation, at, CLONE_NOFOLLOW);
     }
     prepare_windows();
+    const char *code = getenv("WINE_IOS_JIT_SIZE");  // set by Windows once it has its memory for code
+    note_to_share("Windows games: %zu MB for their code", code ? (size_t)strtoul(code, NULL, 16) >> 20 : 0);
     load_steam();
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
@@ -304,6 +313,7 @@ static void close_connections(void) {
 }
 static void ended(int code) {
     leaks_game(false);
+    note_to_share("%s ended with %d, %zu MB of memory left", evaluator ? "install script" : "game", code, (size_t)os_proc_available_memory() >> 20);
     if (evaluator && !code && !asked_to_stop) [script_hash writeToFile:script_mark atomically:YES encoding:NSUTF8StringEncoding error:nil];
     // A game that crashed inside Steam's library may have left it locked. Steam has to hear of the end all the same.
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -411,6 +421,7 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     // The EA app is several programs and services before the game, like an install script.
     if (evaluator || link || is_32bit(program) || has_32bit(game)) setenv("MADEIRA_WOW_HOLD_WINDOWS", evaluator || link ? "5" : "2", 1); else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
     setenv("MADEIRA_STEAM_APPPATH", windows_path(game, library).UTF8String, 1);
+    note_to_share("%s of app %s starts, %zu MB of memory left", evaluator ? "install script" : "game", id, (size_t)os_proc_available_memory() >> 20);
     return game_start(prefix, @"C:\\windows\\system32\\steam.exe", arguments, evaluator ? @"C:\\Program Files (x86)\\Steam" : windows_path(folder && *folder ? @(folder) : beside, library), env, steamclient, ended);
 }
 // Steam itself says nothing when a game does not start or ends at once.
@@ -483,7 +494,7 @@ static uint64_t pictures_before;
 extern uint64_t game_pictures(void);
 static void ended_early(int code) {
     if (evaluator || asked_to_stop || game_pictures() != pictures_before) return;
-    probe_log("game: ended with %d before it drew anything", code);
+    note_to_share("the game ended with %d before it drew anything", code);
     tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitHub.", @"Share the log", ^{ share_logs(); });
 }
 
