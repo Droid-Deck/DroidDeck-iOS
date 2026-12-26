@@ -15,25 +15,25 @@
 namespace {
 #include "kernels.h"
 struct Image final : FEXCore::HLE::SyscallHandler {
-    uintptr_t base;
-    explicit Image(uintptr_t addr) : base(addr) { OSABI = FEXCore::HLE::SyscallOSABI::OS_GENERIC; }
+    uintptr_t base, size;
+    Image(uintptr_t addr, size_t length) : base(addr), size(length) { OSABI = FEXCore::HLE::SyscallOSABI::OS_GENERIC; }
     uint64_t HandleSyscall(FEXCore::Core::CpuStateFrame*, FEXCore::HLE::SyscallArguments*) override { std::abort(); }
     std::optional<FEXCore::ExecutableFileSectionInfo>
     LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
     FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(FEXCore::Core::InternalThreadState*, uint64_t pc) override {
-        if (pc - base >= 4096) return {};
-        return {base,4096,false};
+        if (pc - base >= size) return {};
+        return {base,size,false};
     }
 };
 }
 
-static const char *lift(unsigned index, const uint8_t *mapped) {
+static const char *lift(unsigned index, const uint8_t *code = nullptr, size_t size = 0, size_t offset = 0) {
     static const uint8_t *const programs[] = {kernel, variant,
 #ifdef PROTON_HELPER
-        helper, guest + 0x400, heap_guest + 0x400,
+        helper, guest + 0x400,
 #endif
     };
-    if (index >= std::size(programs)) return nullptr;
+    if (!code && index >= std::size(programs)) return nullptr;
     static const bool initialized = [] {
         FEXCore::Config::Initialize();
         FEXCore::Config::Load();
@@ -42,8 +42,8 @@ static const char *lift(unsigned index, const uint8_t *mapped) {
         return true;
     }();
     (void)initialized;
-    const auto ip = uintptr_t(mapped ? mapped : programs[index]);
-    Image image{ip & ~uintptr_t(4095)};
+    const auto ip = uintptr_t(code ? code + offset : programs[index]);
+    Image image{code ? uintptr_t(code) : ip & ~uintptr_t(4095), code ? size : 4096};
     FEXCore::HostFeatures features{};
     features.SupportsFlagM = true;
     auto context = fextl::make_unique<FEXCore::Context::ContextImpl>(features);
@@ -62,11 +62,12 @@ static const char *lift(unsigned index, const uint8_t *mapped) {
     thread.OpDispatcher->SetMultiblock(true);
     thread.FrontendDecoder = fextl::make_unique<FEXCore::Frontend::Decoder>(&thread);
     thread.PassManager = fextl::make_unique<FEXCore::IR::PassManager>();
-    auto block = context->GenerateIR(&thread,ip,false,index == 4 ? 256 : 64);
+    auto block = context->GenerateIR(&thread,ip,false,code ? 256 : 64);
     if (!block.IRView || thread.CPUBackend) return nullptr;
     if (index == 2 && (block.TotalInstructions != 9 || block.TotalInstructionsLength != 23)) return nullptr;
     if (index == 3 && (block.TotalInstructions != 42 || block.TotalInstructionsLength != 162)) return nullptr;
-    if (index == 4 && (block.TotalInstructions != 105 || block.TotalInstructionsLength != 386)) return nullptr;
+    if (code && (!block.TotalInstructions || thread.FrontendDecoder->DecodedMinAddress < image.base ||
+                 thread.FrontendDecoder->DecodedMaxAddress > image.base + size)) return nullptr;
     if (index < 2 && (block.TotalInstructions != 14 ||
         block.TotalInstructionsLength != (index ? variant_size : kernel_size))) return nullptr;
     fextl::stringstream out;
@@ -81,14 +82,9 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
     return lift(index, nullptr);
 }
 
-extern "C" __attribute__((visibility("default"))) const char *fex_lift_mapped(const uint8_t *entry) {
-#ifdef PROTON_HELPER
-    if (entry && !(uintptr_t(entry) & 4095) && !std::memcmp(entry, guest + 0x400, 512))
-        return lift(3, entry);
-    if (entry && !(uintptr_t(entry) & 4095) && !std::memcmp(entry, heap_guest + 0x400, 512))
-        return lift(4, entry);
-#endif
-    return nullptr;
+extern "C" __attribute__((visibility("default"))) const char *fex_lift_section(const uint8_t *code, size_t size, size_t offset) {
+    if (!code || offset >= size || size > (16u << 20) || uintptr_t(code) > UINTPTR_MAX - size) return nullptr;
+    return lift(4, code, size, offset);
 }
 #ifdef __APPLE__
 // No generated ARM code should ever reach the instruction cache.
@@ -96,15 +92,15 @@ extern "C" void __clear_cache(void *, void *) { std::abort(); }
 #else
 int main(int argc, char **argv) {
 #ifdef PROTON_HELPER
-    if (argc == 2 && (!strcmp(argv[1], "mapped") || !strcmp(argv[1], "heap"))) {
+    if (argc == 3 && !strcmp(argv[1], "section")) {
         alignas(4096) uint8_t page[4096]{};
-        std::memcpy(page, (!strcmp(argv[1], "heap") ? heap_guest : guest) + 0x400, 512);
-        if (fex_lift_mapped(nullptr) || fex_lift_mapped(page + 1)) return 1;
-        auto text = fex_lift_mapped(page);
+        size_t offset = std::strtoul(argv[2], nullptr, 0);
+        size_t size = std::fread(page, 1, sizeof(page), stdin);
+        if (fex_lift_section(nullptr, size, 0) || fex_lift_section(page, size, size)) return 1;
+        auto text = fex_lift_section(page, size, offset);
         if (!text) return 1;
         std::puts(text);
-        page[0] ^= 1;
-        return fex_lift_mapped(page) != nullptr;
+        return 0;
     }
 #endif
     if (argc == 2) {

@@ -10,6 +10,7 @@ struct signed_guest {
     void *stack;
     size_t stack_size;
     unsigned size, count;
+    unsigned code_start, code_size;
     struct signed_region regions[96];
 };
 

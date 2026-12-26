@@ -50,7 +50,7 @@ void signed_pe_finish(bool success) {
 static const struct signed_guest *child;
 
 NSDictionary *signed_pe_lift(void *library) {
-    const char *(*lift)(const uint8_t *) = dlsym(library, "fex_lift_mapped");
+    const char *(*lift)(const uint8_t *, size_t, size_t) = dlsym(library, "fex_lift_section");
     NSCondition *condition = sessionCondition();
     [condition lock];
     NSDictionary *result = nil;
@@ -60,12 +60,14 @@ NSDictionary *signed_pe_lift(void *library) {
         NSMutableData *image = [NSMutableData dataWithLength:child->size];
         if (!vm_read_overwrite(mach_task_self(), base, child->size, (vm_address_t)image.mutableBytes, &copied)
             && copied == child->size) {
-            const char *dump = lift(child->entry);
+            const uint8_t *code = child->base + child->code_start;
+            const char *dump = lift(code, child->code_size, child->entry - code);
             if (dump) {
                 result = @{@"ir": [NSString stringWithUTF8String:dump], @"base": @(base).stringValue,
                            @"stack": @((uintptr_t)child->stack).stringValue,
                            @"image": [image base64EncodedStringWithOptions:0]};
                 shell_note("Signed Wine: FEX lifted mapped Win64 child entry, debugger %d", shell_unlocked());
+                shell_note("Signed Wine: code RVA %u size %u, FEX PC %p", child->code_start, child->code_size, child->entry);
                 shell_note("Signed Wine: snapshot %zu bytes at %p", (size_t)copied, (void *)base);
             }
         }
@@ -287,7 +289,7 @@ static void bootstrapEnded(int code) {
 }
 
 static NSString *bootstrap(void *wine) {
-    void (*provide)(uint8_t **, unsigned, signed_guest_main) = dlsym(wine, "signed_windows_child_v2");
+    void (*provide)(uint8_t **, unsigned, signed_guest_main) = dlsym(wine, "signed_windows_child_v3");
     if (!provide) return @"";
     for (int i = 0; i < wineImageCount; ++i)
         if (!images[i]) return @" · Missing Wine modules";

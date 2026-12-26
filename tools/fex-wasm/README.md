@@ -83,7 +83,7 @@ The Wine child reads the mapped PE section table and allocates a separate 64 KiB
 
 RtlFillMemory writes directly into the mapped destination. RtlComputeCrc32 reads from Wine after the guest sends the requested range. Both replies carry the resulting bytes back to WebKit. The caller checks both checksums and reloads the changed bytes. Only imported buffers are synchronized. The stack frame, import bindings and other guest stores stay in Wasm. The Node test substitutes a mock service and rejects independently corrupted memory and CRC replies for each region.
 
-Rebuild the private Wine library for the signed_windows_child_v2 interface. Add `--stack` to the live Steam log check to require both pairs of calls and stack release on every session, including cancellation. Only the phone calls Wine.
+Rebuild the private Wine library for the signed_windows_child_v3 interface and rebuild FEXLift for fex_lift_section. Wine validates the mapped transfer address against the PE entry and passes the readable, non-writable executable section to FEX. The live translator uses the actual address and limits decoding to that section with a 256-instruction budget. The host harness feeds section bytes through stdin. The live heap test uses 16 bytes of padding before the entry so the verifier needs `--entry-rva 0x1010`. Earlier builds default to 0x1000. Only the phone calls Wine.
 
 ### Wine heap allocations
 

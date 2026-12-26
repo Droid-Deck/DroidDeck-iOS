@@ -7,7 +7,7 @@
 +unsigned dd_image_count;
 +void *dd_parent_peb;
 +signed_guest_main dd_guest_main;
-+__attribute__((visibility("default"))) void signed_windows_child_v2(unsigned char **images, unsigned count, signed_guest_main entry) {
++__attribute__((visibility("default"))) void signed_windows_child_v3(unsigned char **images, unsigned count, signed_guest_main entry) {
 +    dd_parent_peb = NULL;
 +    dd_signed_ntdll = images[0];
 +    dd_images = images; dd_image_count = count;

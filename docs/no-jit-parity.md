@@ -128,6 +128,7 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.93 | Wine private heap, cancel, relaunch | 0, 75, 0 | 545 ms, 497 ms, 564 ms | 0, 0, +1 |
 | 0.3.93 | Fresh app launch, heap, repeat, cancel, relaunch | 0, 0, 75, 0 | 522 ms, 552 ms, 488 ms, 594 ms | -2, 0, 0, 0 |
 | 0.3.94 | Cancel with two live Wine allocations, relaunch | 75, 0 | 514 ms, 475 ms | 0, 0 |
+| 0.3.95 | Entry 16 bytes into mapped code section | 0 | 514 ms | 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -164,6 +165,8 @@ Build 0.3.93 ran a 105-instruction AMD64 caller on the same phone from Steam's c
 All seven ended at 39 open files. Both full logs failed strict process-wide descriptor equality on one session each (+1 and -2). The last three consecutive sessions in the second launch passed `--steam-windows --heap --cancel-relaunch` when checked separately. Descriptor ownership remains unresolved. These timings measure cleanup. The pinned console caller exercises six imports on one guest thread and does not measure game performance.
 
 Build 0.3.94 exercised shutdown after both allocations succeeded. Wine destroyed the private heap with two outstanding blocks and released the guest stack before returning 75. The next session in the same Steam process completed all twelve calls. Both connected to SteamClient017 with debugger absent. For this test only, launch with `--signed-steam-windows --cancel-live-heap-once`, open the FEX IR test twice from Steam's Windows console and verify the logs with `--steam-windows --cancel-live-heap --wine-log <last-wine-log> --steam-log <probe-log>`. The one-shot flag invokes the console shutdown function before replying to WebKit.
+
+Build 0.3.95 passed from Steam Home on iPhone 15 Plus with no debugger. Wine's transfer address and FEX's program counter both matched the image base plus 0x1010, inside a 464-byte executable section at RVA 0x1000. The same translator accepts the original entry at 0x1000 on the host. The live translator no longer embeds the heap executable or matches its bytes or instruction count. Packaging still pins the test input. The frontend still translates one bounded FEX region, with a limited IR emitter and import set.
 
 ### Proton Steam window thread
 

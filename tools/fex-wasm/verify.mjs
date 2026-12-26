@@ -51,7 +51,8 @@ export function wineHeap(guest) {
 }
 
 export async function verifyWineCall(wabt,text,guest,invoke) {
-  if (guest.entry!==4096) throw Error('Wrong PE fixture');
+  if (!guest.sections.some(([start,end])=>guest.entry>=start && guest.entry<end))
+    throw Error('Entry outside executable section');
   if (guest.mapped && BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(text)?.[1] ?? 0)!==guest.base+BigInt(guest.entry))
     throw Error('Wine mapping and FEX entry disagree');
   const {instance}=await compile(wabt,text,true,guest);

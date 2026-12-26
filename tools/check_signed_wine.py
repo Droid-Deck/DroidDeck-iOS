@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 
-def verify_child(wine, status, round_trip=False):
+def verify_child(wine, status, round_trip=False, entry_rva=4096):
     patterns = [
         r'NtCreateUserProcess: image=.*wine-call\.exe"',
         r'\[Wine child\] teb=0x[0-9a-f]+ child_peb=(0x[0-9a-f]+) \(parent_peb=(0x[0-9a-f]+)\)',
@@ -26,7 +26,7 @@ def verify_child(wine, status, round_trip=False):
     child, parent, mapping, size, entry, base = values
     if round_trip and size != 0x5000:
         raise ValueError("Wrong child image size for writable fixture")
-    if not child or not parent or child == parent or not base or base != mapping or entry != base + 4096:
+    if not child or not parent or child == parent or not base or base != mapping or not 0 < entry_rva < size or entry != base + entry_rva:
         raise ValueError("Inconsistent child process or entry address")
     return base
 
@@ -104,7 +104,7 @@ def verify_stack(run, code, heap=False):
 
 
 def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False,
-             steam_windows=False, stack=False, heap=False):
+             steam_windows=False, stack=False, heap=False, entry_rva=4096):
     ucrt = ucrt or helper or child
     attach = attach or ucrt
     kernel = kernel or attach
@@ -144,9 +144,17 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
                 stages.append("Signed Wine: LdrInitializeThunk reached loader_init with matching TEB")
             stages += ["Signed Wine: init_process_done status 0, TEB 1 PEB 1",
                        "Signed Wine: process query 0, matching PEB 1",
-                       "Signed Wine: registered AMD64 child, distinct PEB, entry RVA 4096"]
+                       f"Signed Wine: registered AMD64 child, distinct PEB, entry RVA {entry_rva}\n"]
             if code == 0:
                 stages.append("Signed Wine: FEX lifted mapped Win64 child entry, debugger 0")
+            if entry_rva != 4096 and (code == 0 or "FEX lifted mapped" in run):
+                section = re.search(r"code RVA (\d+) size (\d+), FEX PC (0x[0-9a-f]+)", run)
+                image = re.search(r"snapshot (\d+) bytes at (0x[0-9a-f]+)", run)
+                if not section or not image:
+                    raise ValueError("Missing mapped code range")
+                start, length = int(section[1]), int(section[2])
+                if not start <= entry_rva < start + length <= int(image[1]) or int(section[3], 16) != int(image[2], 16) + entry_rva:
+                    raise ValueError("FEX PC outside the mapped entry section or wrong RVA")
         if code == 0:
             stages += ["Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0",
                        "FEX IR: 800 bytes matched, Proton cases 54, Wine return 1, debugger 0"]
@@ -170,6 +178,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--cancel-relaunch", action="store_true")
+    parser.add_argument("--entry-rva", type=lambda n: int(n, 0), default=4096, help="expected AMD64 child entry RVA")
     parser.add_argument("--cancel-live-heap", action="store_true", help="require cancellation with two live blocks then relaunch")
     parser.add_argument("--loader", action="store_true", help="require Windows loader initialization")
     parser.add_argument("--apiset", action="store_true", help="require loader initialization and API set mapping")
@@ -204,7 +213,7 @@ if __name__ == "__main__":
     args.ucrt |= args.steam_dlls
     results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
                        args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper, args.child,
-                       args.steam_windows, args.stack, args.heap)
+                       args.steam_windows, args.stack, args.heap, args.entry_rva)
     if args.cancel_live_heap:
         runs = args.log.read_text(encoding="utf-8", errors="replace").split("Signed Wine: starting server")[1:]
         if len(runs) < 2 or "Signed Wine: cancelling with two live allocations" not in runs[-2]:
@@ -248,7 +257,7 @@ if __name__ == "__main__":
         if args.steam_dlls and "module not found for forward" in wine:
             parser.error("Unresolved forwarded export")
         if args.child:
-            base = verify_child(wine, results[-1], args.round_trip)
+            base = verify_child(wine, results[-1], args.round_trip, args.entry_rva)
             if args.mapped:
                 verify_snapshot(args.log.read_text(encoding="utf-8", errors="replace"), base, args.round_trip)
         if args.helper:

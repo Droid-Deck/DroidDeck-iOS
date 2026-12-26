@@ -37,16 +37,16 @@ def wine_call(out, header, heap=False):
     name = "wine-heap" if heap else "wine-call"
     obj = out / (name + ".obj")
     exe = out / (name + ".exe")
-    run("clang-18", "-target", "x86_64-w64-mingw32", "-O2", *(["-DWINE_HEAP"] if heap else []), "-c", here / "wine-call.c", "-o", obj)
+    run("clang-18", "-target", "x86_64-w64-mingw32", "-O2", *(["-DWINE_HEAP", "-fpatchable-function-entry=16,16"] if heap else []), "-c", here / "wine-call.c", "-o", obj)
     run("lld-link-18", "-entry:entry", "-subsystem:console", "-timestamp:0", "-out:" + str(exe),
         obj, "/usr/x86_64-w64-mingw32/lib/libntdll.a")
     data = exe.read_bytes()
-    pin = ("7c79080390d44379d274f3e2fb71e509c3cfcdf31fdf1bc75a801b813d41fc1c" if heap else
+    pin = ("e060a1553ad433d49d4ee84b51cf1e6c652060c9ecd38bdb2c148efa853e4fe6" if heap else
            "ba6bf2c75f4253bab27bea52c6767932d42702aa371ed311557017e3b1597493")
     if hashlib.sha256(data).hexdigest() != pin:
         raise ValueError(f"Unexpected {name}.exe layout")
-    symbol = "heap_guest" if heap else "guest"
-    print(f"alignas(4096) static const uint8_t {symbol}[4096] = {{", ",".join(map(str, data)), "};", file=header)
+    if not heap:
+        print("alignas(4096) static const uint8_t guest[4096] = {", ",".join(map(str, data)), "};", file=header)
 
 
 def kernels(out, proton):
@@ -119,7 +119,7 @@ def build(source, out, sdk, libcxx, proton):
             (stubs / path).write_text((sdk / path).read_text().replace(", arm64e.x1-ios", ""))
         run("ld64.lld-18", "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
             "-syslibroot", stubs, "-dylib", "-dead_strip", "-install_name", "@rpath/FEXLift.dylib",
-            "-exported_symbol", "_fex_lift", "-exported_symbol", "_fex_lift_mapped",
+            "-exported_symbol", "_fex_lift", "-exported_symbol", "_fex_lift_section",
             "-o", out / "FEXLift.dylib", out / "lift.o",
             *libraries, "-lc++", "-lSystem")
         return
