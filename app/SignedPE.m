@@ -192,7 +192,16 @@ void signed_pe_call(NSDictionary *call, NSData *bytes, void (^reply)(id, NSStrin
     void (^work)(void) = ^{
         if (!bytes) {
             NSNumber *result = heapCall(call);
+            BOOL twoLive = allocations.count == 2 && [name isEqualToString:@"RtlAllocateHeap"] && result.unsignedLongLongValue;
             dispatch_async(dispatch_get_main_queue(), ^{
+                static BOOL cancelledOnce;
+                if (twoLive && !cancelledOnce && [NSProcessInfo.processInfo.arguments containsObject:@"--cancel-live-heap-once"]) {
+                    cancelledOnce = YES;
+                    shell_note("Signed Wine: cancelling with two live allocations");
+                    signed_pe_finish(false);
+                    reply(nil, @"Cancelled Wine heap test");
+                    return;
+                }
                 if (result) reply(@{@"value": result.stringValue}, nil);
                 else reply(nil, @"Wine heap operation failed");
             });

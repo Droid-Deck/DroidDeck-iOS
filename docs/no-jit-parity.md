@@ -127,6 +127,7 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.92 | Wine image and guest stack buffers, cancel, relaunch | 0, 75, 0 | 562 ms, 499 ms, 549 ms | 0, 0, 0 |
 | 0.3.93 | Wine private heap, cancel, relaunch | 0, 75, 0 | 545 ms, 497 ms, 564 ms | 0, 0, +1 |
 | 0.3.93 | Fresh app launch, heap, repeat, cancel, relaunch | 0, 0, 75, 0 | 522 ms, 552 ms, 488 ms, 594 ms | -2, 0, 0, 0 |
+| 0.3.94 | Cancel with two live Wine allocations, relaunch | 75, 0 | 514 ms, 475 ms | 0, 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -161,6 +162,8 @@ Build 0.3.92 on iPhone 15 Plus ran a 42-instruction Win64 caller from the live S
 Build 0.3.93 ran a 105-instruction AMD64 caller on the same phone from Steam's controller menu. The child used Wine's RtlCreateHeap, allocated 128 and 8192 bytes, filled one byte through Wine, copied data between blocks in translated code and called Wine to checksum nine bytes at offset 4088. All three CRCs matched CBF43926. Both allocations were freed and the heap destroyed on each completed run. Cancellation occurred before heap creation. SteamClient017 connected on all seven runs with debugger absent.
 
 All seven ended at 39 open files. Both full logs failed strict process-wide descriptor equality on one session each (+1 and -2). The last three consecutive sessions in the second launch passed `--steam-windows --heap --cancel-relaunch` when checked separately. Descriptor ownership remains unresolved. These timings measure cleanup. The pinned console caller exercises six imports on one guest thread and does not measure game performance.
+
+Build 0.3.94 exercised shutdown after both allocations succeeded. Wine destroyed the private heap with two outstanding blocks and released the guest stack before returning 75. The next session in the same Steam process completed all twelve calls. Both connected to SteamClient017 with debugger absent. For this test only, launch with `--signed-steam-windows --cancel-live-heap-once`, open the FEX IR test twice from Steam's Windows console and verify the logs with `--steam-windows --cancel-live-heap --wine-log <last-wine-log> --steam-log <probe-log>`. The one-shot flag invokes the console shutdown function before replying to WebKit.
 
 ### Proton Steam window thread
 
