@@ -30,8 +30,9 @@
 
 #define EX __attribute__((visibility("default")))
 extern void probe_log(const char *fmt, ...) __attribute__((weak_import));
-static int denied(const char *what, const char *detail) {
-    if (probe_log) probe_log("denied: %s %s", what, detail ? detail : "");
+// Keep the operation in diagnostics, never the command, path or environment.
+static int denied(const char *what) {
+    if (probe_log) probe_log("denied: %s", what);
     errno = EPERM;
     return -1;
 }
@@ -250,7 +251,7 @@ __attribute__((used)) static pid_t fork_asked(const uint64_t *registers, uint64_
     for (int n = backtrace(at, 24); n-- > 0;)
         if (dladdr(at[n], &i) && i.dli_fname && strstr(i.dli_fname, "/chromehtml.dylib")) return getpid();
     uint64_t end = registers[10] + 16;  // of the caller's frame
-    if (child.thread || CFAbsoluteTimeGetCurrent() - child.wanted > 10 || end < sp || end - sp > sizeof child.stack) return denied("fork", NULL);
+    if (child.thread || CFAbsoluteTimeGetCurrent() - child.wanted > 10 || end < sp || end - sp > sizeof child.stack) return denied("fork");
     child.wanted = 0;
     memcpy(child.registers, registers, sizeof child.registers);
     memcpy(child.stack, (void *)sp, child.kept = end - sp);
@@ -342,11 +343,8 @@ EX void Zexit(int code) { ended(code, __builtin_return_address(0), _exit); }
 // Steam's own way of starting a program: with flag 8 the command is an argument list.
 EX int ZreateSimpleProcess(char *const argv[], int flags, char *const env[], const char *folder) {
     if (!(flags & 8) || !argv[0] || !strstr(argv[0], "Steam Helper")) {
-        const char *line = flags & 8 ? NULL : (const char *)argv;
-        if (probe_log && line) probe_log("start (%x) in %s: %s", flags, folder ? folder : "-", line);
-        for (int i = 0; probe_log && !line && argv[i]; i++) probe_log("start (%x) in %s: argument %d: %s", flags, folder ? folder : "-", i, argv[i]);
-        for (int i = 0; probe_log && env && env[i]; i++) if (!strncmp(env[i], "STEAM_COMPAT", 12) || !strncmp(env[i], "SteamAppId", 10)) probe_log("start: with %s", env[i]);
-        return denied("start", "of a program") * 0;
+        denied("start");
+        return 0;
     }
     if (helper_start) helper_start(argv);
     return getpid();
@@ -511,7 +509,7 @@ EX void *Zmap(void *at, size_t size, int prot, int flags, int fd, off_t offset) 
     if (p == MAP_FAILED && probe_log) { int e = errno; probe_log("memory: %zu MB refused (protection %x, flags %x): %d", size >> 20, prot, flags, e); errno = e; }
     return p;
 }
-EX int Zystem(const char *c) { return c ? denied("system", c) : 0; }
+EX int Zystem(const char *c) { return c ? denied("system") : 0; }
 // Steam asks lsof who holds a local port before it trusts a connection. The answer comes from this process's own sockets:
 // itself, or nobody when any connection on the port has its other end outside the app.
 static int port_of(int fd, int (*name)(int, struct sockaddr *, socklen_t *)) {
@@ -551,11 +549,11 @@ EX FILE *Zopen(const char *c, const char *m) {
         if (probe_log) probe_log("port %d is used by %s", port, ok ? "this app only" : "someone else");
         return ok ? fmemopen(answer, strlen(answer), "r") : NULL;
     }
-    denied("popen", c);
+    denied("popen");
     return NULL;
 }
 EX int Zclose(FILE *f) { return fclose(f); }
-EX int Zxecv(const char *p, char *const v[]) { return denied("execv", p); }
+EX int Zxecv(const char *p, char *const v[]) { return denied("execv"); }
 // Steam's command for a shell, as the arguments that the shell would make of it. Steam only quotes.
 static char **arguments(const char *command) {
     char **all = calloc(strlen(command) / 2 + 2, sizeof *all), *out = malloc(strlen(command) + 1), quote = 0;  // never freed: a few hundred bytes for each script
@@ -573,14 +571,14 @@ static char **arguments(const char *command) {
     return all;
 }
 EX int Zxecvp(const char *p, char *const v[]) {
-    if (!in_child()) return denied("execvp", p);
+    if (!in_child()) return denied("execvp");
     char folder[PATH_MAX] = "";
     pid_t pid = -1;
     if (!strcmp(p, "/bin/sh") && v[1] && !strcmp(v[1], "-c") && v[2]) v = arguments(v[2]);
     char **e = *_NSGetEnviron();  // the program's; this app keeps its own
     *_NSGetEnviron() = child.environment;
     child.environment = NULL;  // the list moves when variables are added
-    if (!start_game(&pid, v, e, getcwd(folder, sizeof folder))) denied("execvp", p);
+    if (!start_game(&pid, v, e, getcwd(folder, sizeof folder))) denied("execvp");
     end_child(pid);
 }
 // A game runs inside this app (Games.m), but Steam keeps track of it as a program of its own. So it gets a process number, and what Steam asks the
@@ -669,7 +667,7 @@ EX int Zosix_spawn(pid_t *pid, const char *p, const void *fa, const void *at, ch
     bool ok = start_game(pid, v, e, spawn_folder);
     spawn_folder[0] = 0;
     if (ok) return 0;
-    denied("posix_spawn", p);
+    denied("posix_spawn");
     return EPERM;
 }
 EX int Zevent(int queue, const struct kevent *change, int changes, struct kevent *event, int events, const struct timespec *wait) {
