@@ -14,7 +14,7 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     if (![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *record = message.body;
     if (record[@"lift"]) {
-        shell_note("FEX IR: %d bytes matched, debugger %d", [record[@"lift"] intValue], shell_unlocked());
+        shell_note("FEX IR: %d bytes matched, Proton cases %d, debugger %d", [record[@"lift"] intValue], [record[@"proton"] intValue], shell_unlocked());
         return;
     }
     shell_note("Win64 console: %d instructions, %d calls, exit %d, debugger %d, FEX %d", [record[@"instructions"] intValue],
@@ -65,13 +65,14 @@ static NSString *probeWine(void) {
         @autoreleasepool {
             NSMutableArray *dumps = [NSMutableArray array];
             NSString *wine;
+            unsigned count = [NSBundle.mainBundle pathForResource:@"Proton-helper-LICENSE" ofType:@"txt"] ? 3 : 2;
             @synchronized (WinConsole.class) {
                 wine = probeWine();
                 static void *handle;
                 if (!handle) handle = dlopen([NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"FEXLift.dylib"].fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
                 const char *(*lift)(unsigned) = handle ? dlsym(handle, "fex_lift") : NULL;
                 if (!lift) shell_note("FEX IR: %s", dlerror());
-                for (unsigned i = 0; lift && i < 2; ++i) {
+                for (unsigned i = 0; lift && i < count; ++i) {
                     const char *dump = lift(i);
                     if (!dump) break;
                     [dumps addObject:[NSString stringWithUTF8String:dump]];
@@ -82,9 +83,10 @@ static NSString *probeWine(void) {
             NSData *data = [NSJSONSerialization dataWithJSONObject:dumps options:0 error:nil];
             NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
             json = [json stringByReplacingOccurrencesOfString:@"<" withString:@"\\u003c"];
-            NSString *html = dumps.count == 2 ? [page stringByReplacingOccurrencesOfString:@"/*dumps*/" withString:json] : nil;
+            NSString *html = dumps.count == count ? [page stringByReplacingOccurrencesOfString:@"/*dumps*/" withString:json] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.title = html ? @"FEX IR" : @"FEX lift failed";
+                self.navigationItem.leftBarButtonItem = nil;
                 if (html) [(WKWebView *)self.view loadHTMLString:html baseURL:nil];
             });
         }

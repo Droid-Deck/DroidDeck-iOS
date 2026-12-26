@@ -1,5 +1,6 @@
 """Build the native FEX frontend test with the FEX source tree from Madeira."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -12,8 +13,31 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def kernels(out):
+def proton_helper(source, out, header):
+    steam = (source / "steam_helper/steam.c").read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(steam).hexdigest() != "fad4b25198827b58c4e2d143a5cade4372bef918947789fa8b51ed6230e2d23d":
+        raise ValueError("Expected steam_helper from Proton e78e123")
+    start = steam.index(b"static WCHAR *strchrW(")
+    stop = steam.index(b"\n}", start) + 2
+    (out / "Proton-helper-LICENSE.txt").write_bytes(steam[:steam.index(b"*/") + 2])
+    code = b"#define NULL ((void*)0)\ntypedef unsigned short WCHAR;\n__attribute__((used))\n" + steam[start:stop]
+    obj = out / "steam.obj"
+    subprocess.run(["clang-18", "-target", "x86_64-w64-mingw32", "-Oz", "-x", "c", "-c", "-", "-o", obj],
+                   input=code, check=True)
+    binary = out / "steam.bin"
+    run("objcopy", "-O", "binary", "-j", ".text", obj, binary)
+    data = binary.read_bytes()
+    if hashlib.sha256(data).hexdigest() != "3c41f8106789671d9395e216075b981cd86f5c4a8e57e0ffc12667f8262ceb45":
+        raise ValueError("Unexpected steam_helper code generation")
+    print("#define PROTON_HELPER 1", file=header)
+    print("alignas(4096) static const uint8_t helper[4096] = {", ",".join(map(str, data)), "};", file=header)
+
+
+def kernels(out, proton):
     with (out / "kernels.h").open("w") as header:
+        (out / "Proton-helper-LICENSE.txt").unlink(missing_ok=True)
+        if proton:
+            proton_helper(proton, out, header)
         for name, flags in (("kernel", []), ("variant", ["-DVARIANT"])):
             obj = out / (name + ".o")
             run("gcc", "-c", "-DFEX_LIFT", *flags, here / "kernel.S", "-o", obj)
@@ -29,7 +53,7 @@ def kernels(out):
                   ",".join(map(str, data[:size])), "};", file=header)
 
 
-def build(source, out, sdk, libcxx):
+def build(source, out, sdk, libcxx, proton):
     if not (source / "FEXCore/Source/Interface/Core/Core.cpp").is_file():
         raise ValueError("Expected the root of the FEX submodule")
     out.mkdir(parents=True, exist_ok=True)
@@ -59,7 +83,7 @@ def build(source, out, sdk, libcxx):
     commands = json.loads((out / "compile_commands.json").read_text())
     cmd = next(c["command"] for c in commands if c["file"].endswith("/Interface/Core/Core.cpp"))
     flags = shlex.split(cmd)
-    kernels(out)
+    kernels(out, proton)
     run(*flags[:flags.index("-o")], "-I", out, "-c", here / "lift.cpp", "-o", out / "lift.o")
     libraries = [out / "FEXCore/Source" / ("lib" + name + ".a")
                  for name in ("FEXCore", "FEXCore_Base", "JemallocLibs")]
@@ -80,7 +104,7 @@ def build(source, out, sdk, libcxx):
         return
     run("clang++-18", "-o", out / "lift", out / "lift.o",
         "-Wl,--gc-sections,--start-group", *libraries, "-Wl,--end-group", "-lpthread", "-ldl", "-latomic")
-    run("node", here / "test.mjs", "--lift", out)
+    run("node", here / "test.mjs", "--lift", out, *(["--proton"] if proton else []))
 
 
 if __name__ == "__main__":
@@ -88,6 +112,7 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--ios-sdk", type=Path)
+    parser.add_argument("--proton", type=Path)
     parser.add_argument("--libcxx", type=Path, default=Path("/usr/lib/llvm-20/include/c++/v1"))
     args = parser.parse_args()
-    build(args.source.resolve(), args.out.resolve(), args.ios_sdk and args.ios_sdk.resolve(), args.libcxx.resolve())
+    build(args.source.resolve(), args.out.resolve(), args.ios_sdk and args.ios_sdk.resolve(), args.libcxx.resolve(), args.proton)

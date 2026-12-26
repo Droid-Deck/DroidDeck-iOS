@@ -20,14 +20,20 @@ try {
   const compiler = await WabtModule();
   let matched = 0;
   out.textContent = '';
-  for (const [i,text] of dumps.entries()) {
+  for (const [i,text] of dumps.slice(0,2).entries()) {
     const result = await verify(compiler,text,expected[i]);
     matched += result.matched;
     out.textContent += 'Loop '+(i+1)+'  ·  '+result.ops+' IR ops\n'+result.bytes+' Wasm bytes  ·  '+result.cases+' passed\n\n';
   }
   if (matched !== 800) throw Error('Incomplete results');
   out.textContent += 'PASS  ·  800/800 bytes match x86';
-  report.postMessage({lift:matched});
+  let proton=0;
+  if (dumps.length===3) {
+    const result=await verifyHelper(compiler,dumps[2]);
+    proton=result.cases;
+    out.textContent+='\n\nProton steam_helper · strchrW\n'+result.ops+' IR ops · '+result.bytes+' Wasm bytes\n'+proton+' Win64 cases passed';
+  }
+  report.postMessage({lift:matched,proton});
 } catch (error) {
   out.textContent = 'Failed · '+error;
   report.postMessage({lift:0});

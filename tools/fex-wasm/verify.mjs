@@ -1,14 +1,39 @@
 import {decode,lower} from './adapter.mjs';
-export async function verify(wabt, text, expected) {
+async function compile(wabt, text, win64) {
   const entry = /^IR-pre (0x[0-9a-f]+):/m.exec(text);
   if (!entry) throw Error("Missing FEX entry");
   const ir = decode(text,BigInt(entry[1]));
-  const wat = lower(JSON.parse(JSON.stringify(ir)));
+  const wat = lower(JSON.parse(JSON.stringify(ir)),win64);
   const mod = wabt.parseWat('kernel.wat',wat);
   mod.validate();
   const {buffer} = mod.toBinary({});
   mod.destroy();
   const {instance} = await WebAssembly.instantiate(buffer);
+  return {ir,buffer,instance};
+}
+
+export async function verifyHelper(wabt,text) {
+  const {ir,buffer,instance} = await compile(wabt,text,true);
+  const {memory,run} = instance.exports;
+  const view = new DataView(memory.buffer);
+  let cases=0;
+  for (const input of ['', 'steam.exe', '"C:\\Games\\Peggle.exe"', '日本語🎮', 'abc\0xyz', 'a'.repeat(1024)+'"']) {
+    for (const unit of [0,34,92,97,120,0x65e5,0xd83c,0xdfae,0xffff]) {
+      const base=4096;
+      for (let i=0;i<=input.length;i++) view.setUint16(base+2*i,input.charCodeAt(i)||0,true);
+      view.setBigUint64(8192,0x401234n,true);
+      const [pc,sp,rax]=run(base,unit);
+      const index=(input.split('\0')[0]+'\0').indexOf(String.fromCharCode(unit));
+      if (pc!==0x401234n || sp!==8200n || rax!==BigInt(index<0?0:base+2*index))
+        throw Error('Proton strchrW mismatch at case '+cases);
+      cases++;
+    }
+  }
+  return {cases,ops:ir.ops.length,bytes:buffer.length};
+}
+
+export async function verify(wabt, text, expected) {
+  const {ir,buffer,instance} = await compile(wabt,text,false);
   const {memory,run} = instance.exports;
   const ram = new Uint8Array(memory.buffer);
   const view = new DataView(memory.buffer);

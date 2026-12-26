@@ -27,7 +27,12 @@ struct Image final : FEXCore::HLE::SyscallHandler {
 }
 
 extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned index) {
-    if (index > 1) return nullptr;
+    static const uint8_t *const programs[] = {kernel, variant,
+#ifdef PROTON_HELPER
+        helper,
+#endif
+    };
+    if (index >= std::size(programs)) return nullptr;
     static const bool initialized = [] {
         FEXCore::Config::Initialize();
         FEXCore::Config::Load();
@@ -36,7 +41,7 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
         return true;
     }();
     (void)initialized;
-    Image image(uintptr_t(index ? variant : kernel));
+    Image image{uintptr_t(programs[index])};
     FEXCore::HostFeatures features{};
     features.SupportsFlagM = true;
     auto context = fextl::make_unique<FEXCore::Context::ContextImpl>(features);
@@ -56,8 +61,10 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
     thread.FrontendDecoder = fextl::make_unique<FEXCore::Frontend::Decoder>(&thread);
     thread.PassManager = fextl::make_unique<FEXCore::IR::PassManager>();
     auto block = context->GenerateIR(&thread,image.base,false,64);
-    if (!block.IRView || block.TotalInstructions != 14 || thread.CPUBackend ||
-        block.TotalInstructionsLength != (index ? variant_size : kernel_size)) return nullptr;
+    if (!block.IRView || thread.CPUBackend) return nullptr;
+    if (index == 2 && (block.TotalInstructions != 9 || block.TotalInstructionsLength != 23)) return nullptr;
+    if (index < 2 && (block.TotalInstructions != 14 ||
+        block.TotalInstructionsLength != (index ? variant_size : kernel_size))) return nullptr;
     fextl::stringstream out;
     out << "IR-pre 0x" << std::hex << image.base << std::dec << ":\n";
     FEXCore::IR::Dump(&out,&*block.IRView);
@@ -69,7 +76,13 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
 // No generated ARM code should ever reach the instruction cache.
 extern "C" void __clear_cache(void *, void *) { std::abort(); }
 #else
-int main() {
+int main(int argc, char **) {
+    if (argc == 2) {
+        auto text = fex_lift(2);
+        if (!text) return 1;
+        std::puts(text);
+        return 0;
+    }
     for (unsigned index : {0u, 1u, 0u, 1u}) {
         const char *result = fex_lift(index);
         if (!result) return 1;

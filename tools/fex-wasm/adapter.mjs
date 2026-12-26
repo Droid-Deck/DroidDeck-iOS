@@ -11,10 +11,10 @@ export function decode(dump, address) {
   return {version:1, ops};
 }
 
-export function lower({version, ops}) {
+export function lower({version, ops}, win64=false) {
   if (version !== 1) throw Error('Unknown IR version');
   const blocks = ops.filter(x=>x.op==='BeginBlock').map(x=>x.args[0]);
-  if (blocks.length!==2) throw Error('Expected loop and exit');
+  if (!blocks.length || (!win64 && blocks.length!==2)) throw Error('Expected loop and exit');
   const locals = new Set(['r0','r1','r2','r4','r7','af','pf','nzcv']);
   const code = [];
   const emit = s => code.push(s);
@@ -29,10 +29,20 @@ export function lower({version, ops}) {
   const c = n => '(i64.const '+n+')';
   const u32 = e => '(i64.and '+e+' '+c('0xffffffff')+')';
   const addr = e => '(i32.wrap_i64 '+e+')';
-  set('r0', '(i64.extend_i32_u (local.get $seed))');
-  set('r1', '(i64.extend_i32_u (local.get $count))');
+  set(win64?'r1':'r0', '(i64.extend_i32_u (local.get $seed))');
+  set(win64?'r2':'r1', '(i64.extend_i32_u (local.get $count))');
   set('r4', c(8192));
   set('r7', c(4096));
+  const blockId = target => {
+    const index = blocks.indexOf(target);
+    if (index<0) throw Error('Unsupported block target');
+    return c(index);
+  };
+  if (win64) {
+    set('block', c(0));
+    emit('(loop $dispatch');
+  }
+  let zeroOnly = false;
   let flagsValid=false;
   let branches=0, returns=0;
   for (const {id,reg,width,op,args} of ops) {
@@ -43,9 +53,20 @@ export function lower({version, ops}) {
     const bin = command => '(i64.'+command+' '+get(a)+' '+get(b)+')';
     const requireFlags = () => { if (!flagsValid) fail(); };
     switch (op) {
-      case 'IRHeader': case 'CodeBlock': case 'GuestOpcode': case 'EndBlock': break;
+      case 'IRHeader': case 'CodeBlock': case 'GuestOpcode': break;
+      case 'EndBlock':
+        if (win64) emit('unreachable ))');
+        break;
       case 'BeginBlock':
-        if (a===blocks[0]) emit('(loop $again');
+        if (win64) {
+          zeroOnly=false;
+          emit('(if (i64.eq '+get('block')+' '+blockId(a)+') (then');
+        } else if (a===blocks[0]) emit('(loop $again');
+        break;
+      case 'Jump':
+        if (!win64) fail();
+        set('block',blockId(a));
+        emit('(br $dispatch)');
         break;
       case 'LoadRegister':
         if (b!=='GPR') fail();
@@ -73,9 +94,28 @@ export function lower({version, ops}) {
         break;
       }
       // Dead intermediate flags may be discarded only until a new full producer.
-      case 'SubNZCV': case 'RmifNZCV': case 'InvalidateFlags': flagsValid=false; break;
-      case 'AddWithFlags': put(bin('add')); flagsValid=false; break;
+      case 'SubNZCV': case 'TestNZ': {
+        flagsValid=false;
+        if (!win64) {
+          if (op==='TestNZ') fail();
+          break;
+        }
+        if (width!==16) fail();
+        const result = bin(op==='TestNZ'?'and':'sub');
+        set('zero','(i64.extend_i32_u (i64.eqz (i64.and '+result+' '+c(65535)+')))');
+        zeroOnly=true;
+        break;
+      }
+      case 'CarryInvert':
+        if (!win64 || !zeroOnly) fail();
+        break;
+      case 'RmifNZCV': case 'InvalidateFlags':
+        if (win64 && (op!=='InvalidateFlags' || a!=='#0x10')) fail();
+        flagsValid=false;
+        break;
+      case 'AddWithFlags': put(bin('add')); flagsValid=zeroOnly=false; break;
       case 'SubWithFlags': {
+        zeroOnly=false;
         if (width!==32) fail();
         put(bin('sub'));
         const x=u32(get(a)), y=u32(get(b)), z=get(id);
@@ -107,9 +147,23 @@ export function lower({version, ops}) {
         put('(i64.load8_u (i32.const '+imm(b)+'))');
         break;
       case 'CondJump':
+        if (win64) {
+          const condition=args[4];
+          if (!zeroOnly || !['EQ','NEQ'].includes(condition) ||
+              args.join()!==['%Invalid','%Invalid',d,args[3],condition,'Invalid','#0x1'].join()) fail();
+          const test = condition==='EQ'?'(i32.wrap_i64 '+get('zero')+')':'(i64.eqz '+get('zero')+')';
+          set('block','(select '+blockId(d)+' '+blockId(args[3])+' '+test+')');
+          emit('(br $dispatch)');
+          branches++;
+          break;
+        }
         requireFlags();
         if (args.join()!==['%Invalid','%Invalid',...blocks,'NEQ','Invalid','#0x1'].join() || branches++) fail();
         emit('(br_if $again (i64.eqz (i64.and '+get('nzcv')+' '+c('0x40000000')+'))))');
+        break;
+      case 'LoadMemTSO':
+        if (a!=='GPR'||args.slice(2).join()!=='%Invalid,i16,SXTX,#0x1'||width!==16) fail();
+        put('(i64.load16_u '+addr(get(b))+')');
         break;
       case 'StoreMemTSO':
         if (a!=='GPR'||args.slice(3).join()!=='%Invalid,i8,SXTX,#0x1'||![32,64].includes(width)) fail();
@@ -129,12 +183,13 @@ export function lower({version, ops}) {
         break;
       case 'ExitFunction':
         if (b!=='Return'||returns++) fail();
-        emit('(return '+get(a)+' '+get('r4')+')');
+        emit('(return '+get(a)+' '+get('r4')+(win64?' '+get('r0'):'')+')');
         break;
       default: fail();
     }
   }
   if (!returns||!branches) throw Error('Incomplete control flow');
-  return '(module (memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64)\n'+
+  if (win64) emit('unreachable ) unreachable');
+  return '(module (memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64'+(win64?' i64':'')+')\n'+
     [...locals].map(k=>'(local $'+k+' i64)').join(' ')+'\n'+code.join('\n')+'))';
 }

@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import wabt from 'wabt';
 import {decode,lower} from './adapter.mjs';
-import {verify} from './verify.mjs';
+import {verify,verifyHelper} from './verify.mjs';
 
 const live = process.argv.includes('--lift') ? resolve(process.argv[process.argv.indexOf('--lift')+1]) : null;
 process.chdir(fileURLToPath(new URL('.',import.meta.url)));
@@ -21,6 +21,11 @@ const fixtures = ['kernel','variant'].map((name,i)=>[
 ]);
 const [[text,expected],[other]] = fixtures;
 const compiler = await wabt();
+if (live && process.argv.includes('--proton')) {
+  const helper = execFileSync(resolve(live,'lift'),['helper'],{encoding:'utf8'});
+  console.log('Proton',await verifyHelper(compiler,helper));
+  await assert.rejects(verifyHelper(compiler,helper.replace('EQ,','INVALID,')),/Unsupported/);
+}
 for (const pair of fixtures) console.log(await verify(compiler,...pair));
 await assert.rejects(verify(compiler,other,expected),/Mismatch/);
 const address=BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(text)[1]);

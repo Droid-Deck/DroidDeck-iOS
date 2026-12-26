@@ -57,7 +57,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             raise RuntimeError("FEX lift is only enabled in local builds")
         root = Path(app).parent / "tools/fex-wasm"
         wabt = root / "node_modules/wabt"
-        add("Frameworks/FEXLift.dylib", Path(os.environ["LOCAL_FEX_LIFT"]).read_bytes(), 0o755)
+        lift = Path(os.environ["LOCAL_FEX_LIFT"])
+        add("Frameworks/FEXLift.dylib", lift.read_bytes(), 0o755)
+        notice = lift.with_name("Proton-helper-LICENSE.txt")
+        if notice.exists():
+            add(notice.name, notice.read_bytes(), 0o644)
         add("WABT-LICENSE.txt", (wabt / "LICENSE").read_bytes(), 0o644)
         verify = (root / "verify.mjs").read_text().splitlines()
         if verify.pop(0) != "import {decode,lower} from './adapter.mjs';":

@@ -22,6 +22,12 @@ The Linux cross build uses llvm-ar-14, llvm-ranlib-14, ld64.lld-18, libc++ 20 he
 
 Open Windows console → FEX IR. The signed library contains read-only x86 bytes assembled from kernel.S. The phone generates the IR, serializes it and assembles the Wasm locally in WKWebView. The diagnostic needs no network, Thor trace, prebuilt guest Wasm or debugger. The expected x86 results are only used for comparison.
 
+### Valve Proton fixture
+
+Pass `--proton /path/to/Proton` to both builds to include the unchanged `strchrW` function from Valve's `steam_helper/steam.c` at e78e12322b45bb31e95420a98d41e9aa13c2c07f. Keep the generated Proton-helper-LICENSE.txt beside FEXLift.dylib when packaging. Clang 18 compiles the function in isolation for x86_64-w64-mingw32. Source and machine code hashes pin the trusted input. This exercises Windows register arguments, a UTF-16 memory load, five basic blocks with forward and backward branches, and a pointer result in RAX. The test checks 54 calls against UTF-16 code unit searches including embedded NUL, surrogate pairs and a long input. It also checks the return address and RSP.
+
+This is a compiler test for one function. Proton's complete steam.exe in the Windows pack targets ARM64EC and still needs Wine's loader. The adapter only models the flags read by the fixtures. It uses a private Wasm page and has no shared guest address space with Wine.
+
 ## Captured pre-optimization IR to WebAssembly
 
 This standalone experiment tests the boundary before FEX allocates host registers. It leaves DroidDeck's Steam, Peggle and native FEX paths unchanged.

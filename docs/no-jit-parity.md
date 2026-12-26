@@ -89,6 +89,8 @@ The parity target uses Madeira's FEX and the existing Proton integration. The Bo
 
 On December 26, local build 0.3.57 on iPhone 15 Plus (iOS 27.3.1) loaded the signed native libwindows.dylib from pack 6a2cbeba77b7. Wine was idle and exposed both Proton lsteamclient Unix call tables. In that same process [FEXCore generated IR on device](../tools/fex-wasm/README.md) for two x86-64 functions. WebKit matched all 800 bytes across 50 cases. Both checks logged debugger 0. The console test starts no Windows process and makes no Steam calls.
 
+Local build 0.3.59 repeated those results and ran Valve's steam_helper strchrW compiled for Win64 through the same FEXCore frontend. All 54 cases passed on device with debugger 0. The five blocks produced 62 IR records and 460 bytes of Wasm. This exercise uses one isolated function and makes no calls through the Steam tables.
+
 The existing windows_start in wine/Windows.m requires code_pool. Madeira's build/ntdll-unix/virtual_ios.c also uses that pool for executable ARM64EC images. A Wasm backend for x86 alone leaves that loader dependency in place. Keep the signed probe separate from game_start until the Wine executable image path and guest memory transitions work without the pool.
 
 Keep Steam and its controller layout decisions in the existing app. The signed game window participates in the same composition state machine as the native window. [Build notes](signed-steam.md) cover the separate 32-bit Wine and x86-64 console experiments. General Windows support still needs a compatible execution engine, OS calls, threads, graphics and Steam IPC.
