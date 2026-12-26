@@ -35,6 +35,12 @@ int main(void) { @autoreleasepool {
         NSString *source = at(v, @"public_all/menu.txt");
         if (![FM createDirectoryAtPath:source.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
             ![v writeToFile:source atomically:YES encoding:NSUTF8StringEncoding error:nil]) abort();
+        // Each fixture represents an installed version including the Windows supplement.
+        NSString *legacy = at(v, @"bins_misc_linuxarm64/legacycompat");
+        if (![FM createDirectoryAtPath:legacy withIntermediateDirectories:YES attributes:nil error:nil] ||
+            ![FM createDirectoryAtPath:at(v, @"have") withIntermediateDirectories:YES attributes:nil error:nil] ||
+            ![v writeToFile:[legacy stringByAppendingPathComponent:@"file"] atomically:YES encoding:NSUTF8StringEncoding error:nil]) abort();
+        mark(v, @"have/bins_misc_linuxarm64");
         mark(v, @"complete");
     }
     mark(@"41", @"good");
