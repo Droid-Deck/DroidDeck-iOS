@@ -149,3 +149,17 @@ For a private host regression, append `--loader32 path/to/relocated-ntdll.img gu
 Only use these trusted fixtures. The captured tests use Thor dumps. The live frontend generates its own. The text dump is an internal FEX format and still exposes FEX-specific operations and context offsets. Version 1 separates parsing from emission but retains those dependencies. The emitter assumes a two-block loop, 32-bit guest addresses in one Wasm page, a single thread, forward direction, fixed initial flag context and no faults. Intermediate flag results overwritten by later operations are discarded. Unknown inputs could hang or miscompile. These tests measure correctness for two functions only.
 
 The separate PE console still uses decoded operands directly. Generalizing the live frontend requires a stable structured export, guest address translation, Wine transitions, exceptions, threading and code invalidation.
+
+## Bridge benchmark
+
+Add `--bench` to the phone driver command. The private diagnostic runs four groups in order with 1, 16, 16 and 1 calls per message before starting the loader. Each group discards 20 warmups and measures 512 sequential WebKit messages to the signed Wine child thread. Every message resolves the real GetCurrentProcessId export once. Batches check that all 16 results match and return one scalar. The driver validates a consistent nonzero PID across groups.
+
+The p50 and p95 use the interval between consecutive native completion timestamps. Each interval includes the previous reply, JavaScript checking and posting the next request, and native work. JavaScript elapsed time measures all 512 waits with performance.now(). This is a closed-loop latency measurement. It excludes ordinary per-call log writes and does not establish what fraction of game calls can be grouped. To compare against the HUD, record actual crossings and blocked time per presented frame once the game is rendering.
+
+## Backend references
+
+* [WKWebView JIT bench](https://github.com/gagarinyury/wkwebview-jit-bench) compares fused, chained and cross-module loops. Repeat with identical FEX IR and guest inputs, checking final registers, flags and memory before timing. Keep cold translation separate.
+* [QEMU Wasm](https://github.com/ktock/qemu-wasm/blob/master/tcg/wasm32.c) uses per-thread translation state and Wasm table entries. A shared worker memory alone cannot make native Wine mappings visible in WebKit.
+* [v86](https://github.com/copy/v86/blob/master/src/rust/jit.rs) tracks hot code and dirty pages. Before reusing code across mappings, track the pages each translated region covers and invalidate on write, unmap or remap.
+* [Boxedwine64](https://github.com/andrewnakas/Boxedwine64) is a reference for guest address spaces, worker lifetimes and wineserver reuse. Keep the signed Proton stack and test handle isolation across sequential launches.
+* [WasmWebViewRuntime](https://github.com/adammharris/WasmWebViewRuntime) separates bulk transfers from blocking host calls. Its worker and scheme handler transport differs from our script messages with replies.

@@ -5,7 +5,7 @@ from pathlib import Path
 from time import monotonic
 
 
-async def run(game):
+async def run(game, bench):
     from phone import APP, UDID, phone
     from check_pe32_start import verify
     from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
@@ -24,6 +24,8 @@ async def run(game):
                 raise ValueError(f"Missing Steam path component (case sensitive): {part}")
             path += "/" + part
     args = ["--signed-steam", "--signed-steam-windows", "--fex-test", "--fex-loader", "--fex-pe32", game]
+    if bench:
+        args.append("--fex-bench")
     async with UserspaceRsdTunnel(serial=UDID) as rsd, DvtProvider(rsd) as dvt, ProcessControl(dvt) as pc:
         pid = await pc.launch(APP, arguments=args, kill_existing=True, start_suspended=False)
     marker = f"FEX test: pid {pid}\n"
@@ -49,6 +51,11 @@ async def run(game):
     for name, data in zip(("shell", "wine", "probe"), logs):
         (folder / f"{name}.log").write_text(data, encoding="utf-8")
     print(f"Logs in {folder}")
+    if bench:
+        samples = [line for line in latest.splitlines() if line.startswith("Wine bridge: ")]
+        if len(samples) != 4:
+            raise ValueError("Incomplete Wine bridge benchmark")
+        print(*samples, sep="\n")
     if f"requesting i386 game {parts[-1]}\n" not in latest or "i386 LdrInitializeThunk" not in latest:
         raise ValueError("Selected game did not reach Wine's loader")
     print(verify(*logs))
@@ -57,7 +64,9 @@ async def run(game):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", help="Steam common path, e.g. 'Limbo/limbo.exe'")
+    parser.add_argument("--bench", action="store_true", help="Time serial and batched Wine PID calls")
+    options = parser.parse_args()
     try:
-        asyncio.run(run(parser.parse_args().game))
+        asyncio.run(run(options.game, options.bench))
     except (TimeoutError, ValueError) as error:
         parser.exit(1, f"{error}\n")

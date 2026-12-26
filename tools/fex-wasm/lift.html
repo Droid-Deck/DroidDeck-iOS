@@ -49,11 +49,32 @@ try {
         game.loader.params=Uint8Array.from(atob(child.params),c=>c.charCodeAt(0));
       }
       attachTeb(game,BigInt(child.fs),Uint8Array.from(atob(child.teb),c=>c.charCodeAt(0)));
+      const bench=[];
+      if (child.bench) {
+        let pid;
+        for (const batch of [1,16,16,1]) {
+          const request={name:'kernel32.dll!GetCurrentProcessId',size:0,handle:'0',pointer:'0',batch};
+          const samples=[];
+          let last,start;
+          for (let i=0;i<532;i++) {
+            const reply=await window.webkit.messageHandlers.wineCall.postMessage(request);
+            pid??=reply.value;
+            if (!pid || reply.value!==pid || reply.count!==batch) throw Error('Wine benchmark mismatch');
+            if (i>=20) samples.push((reply.time-last)*1e6);
+            last=reply.time;
+            if (i===19) start=performance.now();
+          }
+          const ms=performance.now()-start;
+          samples.sort((a,b)=>a-b);
+          bench.push('batch '+batch+' crossings 512 native interval us p50 '+samples[255].toFixed(1)+
+            ' p95 '+samples[486].toFixed(1)+' JS elapsed ms '+ms.toFixed(2)+' us/call '+(ms*1000/512/batch).toFixed(2));
+        }
+      }
       const result=await runX86(compiler,game,pc=>window.webkit.messageHandlers.wineLift.postMessage(pc),
         name=>window.webkit.messageHandlers.wineCall.postMessage({name,size:0,handle:'0',pointer:'0'}));
       document.querySelector('p').textContent='32-bit Windows · '+result.blocks+' blocks · '+result.returns+' returns · '+result.calls.length+' Wine calls';
       out.textContent='Stopped in block 0x'+result.pc.toString(16)+'\n'+result.reason+'\n\n'+result.calls.join('\n');
-      report.postMessage({lift:matched,proton,returned:false,...result,calls:result.calls.length});
+      report.postMessage({lift:matched,proton,returned:false,...result,bench,calls:result.calls.length});
     } else {
       const file=Uint8Array.from(atob(child.image ?? '/*guest*/'),c=>c.charCodeAt(0)).buffer;
       const guest=loadWindowsImage(file,'ntdll.dll',['RtlComputeCrc32','RtlFillMemory','RtlCreateHeap','RtlAllocateHeap','RtlFreeHeap','RtlDestroyHeap'],

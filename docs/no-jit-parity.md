@@ -208,6 +208,23 @@ On 0.3.104 Peggle reached 188 blocks and seven returns. The first missing addres
 
 0.3.105 includes Wine's thread debug storage, the page of channel options and startup parameters up to the environment. Peggle and LIMBO both reached 195 blocks and seven returns at 0xfff904ff (NZCVSelect UGT). Peggle cleaned up in 518 ms with zero net descriptors. LIMBO cleaned up in 608 ms with one extra descriptor and failed verification. The host's synthetic PEB with no process parameters takes a different branch and stops after 202 blocks. None of these runs completed loader initialization.
 
+### WebKit to Wine latency
+
+Build 0.3.106, iPhone 15 Plus, debugger absent. Run `python tools/test_loader_phone.py --bench "Peggle Deluxe/Peggle.exe"`. Native completion intervals include the trip back to WebKit and the next request. JS elapsed time covers 512 sequential messages after 20 warmups per group. Every group uses the same Wine PID query in the child before executing the loader. Batched requests resolve one export and return one checked result. These measurements do not predict frame rate.
+
+| Child | Calls per message | Median µs/message | p95 µs/message | JS elapsed ms | Mean µs/call |
+|---|---:|---:|---:|---:|---:|
+| Peggle | 1 | 92.5 | 285.7 | 59 | 115.23 |
+| Peggle | 16 | 85.8 | 110.9 | 45 | 5.49 |
+| Peggle | 16 | 85.0 | 112.4 | 45 | 5.49 |
+| Peggle | 1 | 84.7 | 117.7 | 46 | 89.84 |
+| LIMBO | 1 | 93.6 | 171.3 | 59 | 115.23 |
+| LIMBO | 16 | 87.7 | 140.4 | 48 | 5.86 |
+| LIMBO | 16 | 85.6 | 96.8 | 45 | 5.49 |
+| LIMBO | 1 | 85.5 | 111.8 | 46 | 89.84 |
+
+Both runs stopped at the same conditional select after 195 blocks and seven returns with zero net file descriptors. The prior intermittent imbalance remains open. Crossings per frame, time blocked during rendering and paired JIT comparisons require gameplay.
+
 ### Proton Steam window thread
 
 On the same phone, 0.3.82 registered the signed images' ARM64EC code ranges with Wine. Proton's window thread reached the first hidden window. Build 0.3.83 included the matching signed lsteamclient but failed its native library assertion. Build 0.3.86 passed the bundled Valve gameclient to Wine and ran Proton with neutral app ID 0. Both hidden windows appeared in the Wine trace. All 36 DLLs attached, with 6,696 imports and no pooled slots. The Win64 child passed, cancelled and passed in one process with debugger 0. The console was outside Steam, and the registry connection and config directory creation failed. No game session, overlay or cloud sync was established by this check.

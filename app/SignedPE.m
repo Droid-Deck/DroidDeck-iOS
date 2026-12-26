@@ -37,7 +37,7 @@ static uint8_t *images[wineImageCount], *writable[wineImageCount];
 static NSData *initialData[wineImageCount];
 static NSDictionary *guestExports;
 
-static NSDictionary *x86Call(NSString *api) {
+static NSDictionary *x86Call(NSString *api, NSUInteger batch) {
     NSString *symbol = @{@"kernel32.dll!GetCurrentProcessId":@"GetCurrentProcessId",
                          @"kernel32.dll!GetCurrentThreadId":@"GetCurrentThreadId",
                          @"kernel32.dll!GetSystemTimeAsFileTime":@"GetSystemTimeAsFileTime",
@@ -55,6 +55,16 @@ static NSDictionary *x86Call(NSString *api) {
     }
     uint64_t output = 0;
     uint32_t value = 0;
+    if (batch) {
+        if ((batch != 1 && batch != 16) || ![symbol isEqualToString:@"GetCurrentProcessId"] ||
+            ![NSProcessInfo.processInfo.arguments containsObject:@"--fex-bench"]) return nil;
+        for (NSUInteger i = 0; i < batch; i++) {
+            uint32_t pid = ((uint32_t (*)(void))proc)();
+            if (!pid || (i && pid != value)) return nil;
+            value = pid;
+        }
+        return @{@"value":@(value), @"count":@(batch), @"time":@(NSProcessInfo.processInfo.systemUptime)};
+    }
     if ([symbol isEqualToString:@"GetSystemTimeAsFileTime"]) ((void (*)(uint64_t *))proc)(&output);
     else if ([symbol isEqualToString:@"RtlQueryPerformanceCounter"]) value = ((uint8_t (*)(uint64_t *))proc)(&output);
     else value = ((uint32_t (*)(void))proc)();
@@ -130,6 +140,7 @@ NSDictionary *signed_pe_lift(void *library) {
                            @"eax":@(child->initial_eax), @"ebx":@(child->initial_ebx),
                            @"frame":[frame base64EncodedStringWithOptions:0],
                            @"peb":[peb base64EncodedStringWithOptions:0],
+                           @"bench":@([NSProcessInfo.processInfo.arguments containsObject:@"--fex-bench"]),
                            @"params":[[NSData dataWithBytes:child->params length:child->params_size] base64EncodedStringWithOptions:0],
                            @"stack":@(child->stack_addr), @"stackSize":@(child->stack_size),
                            @"fs":@(child->teb_addr), @"teb":[teb base64EncodedStringWithOptions:0]};
@@ -272,7 +283,8 @@ void signed_pe_call(NSDictionary *call, NSData *bytes, void (^reply)(id, NSStrin
     void (^work)(void) = ^{
         if (!bytes) {
             if ([name hasPrefix:@"kernel32.dll!"]) {
-                NSDictionary *response = x86Call(name);
+                NSNumber *batch = call[@"batch"];
+                NSDictionary *response = !batch || [batch isKindOfClass:NSNumber.class] ? x86Call(name, batch.unsignedIntegerValue) : nil;
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (response) reply(response, nil);
                     else reply(nil, @"Wine x86 import unavailable");

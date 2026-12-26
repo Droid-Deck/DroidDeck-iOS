@@ -79,6 +79,11 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     NSDictionary *record = message.body;
     if (record[@"lift"]) {
         if (self.x86) {
+            if ([record[@"bench"] isKindOfClass:NSArray.class]) {
+                for (id sample in record[@"bench"]) {
+                    if ([sample isKindOfClass:NSString.class]) shell_note("Wine bridge: %.200s", [sample UTF8String]);
+                }
+            }
             NSString *reason = [record[@"reason"] isKindOfClass:NSString.class] ? record[@"reason"] : @"unknown";
             shell_note("FEX x86: stopped at 0x%x, %u blocks, %u returns, %u Wine calls, debugger %d, %.140s",
                        [record[@"pc"] unsignedIntValue], [record[@"blocks"] unsignedIntValue],
