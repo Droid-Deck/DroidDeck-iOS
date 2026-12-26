@@ -118,6 +118,9 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.77 | First Proton command handler run | 0 | 571 ms | 0 |
 | 0.3.78 | Two runs of Proton's no-argument path | 0, 0 | 569 ms, 502 ms | 0, 0 |
 | 0.3.81 | Proton launched x86-64 child, cancel, relaunch | 0, 75, 0 | 598 ms, 567 ms, 519 ms | 0, 0, 0 |
+| 0.3.86 | Proton Steam windows, signed gameclient, child, cancel, relaunch | 0, 75, 0 | 515 ms, 570 ms, 539 ms | 0, 0, 0 |
+| 0.3.86 | Standalone child regression | 0 | 541 ms | 0 |
+| 0.3.88 | Live signed Steam console, repeat, cancel, relaunch | 0, 0, 75, 0 | 520 ms, 566 ms, 515 ms, 537 ms | 0, 0, 0, 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -138,6 +141,12 @@ Build 0.3.74 reached shcore, which called an x64 export thunk as ARM64 after Get
 Build 0.3.77 used Proton's unchanged steam_helper/steam.c compiled for ARM64EC with Wine's iOS TEB access. After the translated x86-64 test returned, Wine called the signed helper's own CRT entry. Its no-argument steam_command_handler attempted steam-runtime-steam-remote and steam through Wine's Unix interface. Madeira's iOS implementation returned STATUS_NOT_SUPPORTED (0xc00000bb). Proton returned zero in this case. That status proves neither delivery to the Steam client nor game launch. A repeat run logged both forwarding attempts but lost a concurrent WebKit result line.
 
 Build 0.3.78 logged the WebKit result before releasing Wine's thread. In both runs all 35 signed DLLs returned success during process attach, the x86-64 CRC fixture returned through FEX/Wasm, and Proton's ARM64EC entry reached both forwarding attempts with debugger 0. Both reported the same unsupported native forwarding status. Check the shell log and each run's private Madeira log with `python tools/check_signed_wine.py <shell-log> --helper --wine-log <madeira-log>`. The build test checks 6,652 ordinary imports including forwarders. It does not establish coverage of delay-loaded code.
+
+### Proton Steam window thread
+
+On the same phone, 0.3.82 registered the signed images' ARM64EC code ranges with Wine. Proton's window thread reached the first hidden window. Build 0.3.83 included the matching signed lsteamclient but failed its native library assertion. Build 0.3.86 passed the bundled Valve gameclient to Wine and ran Proton with neutral app ID 0. Both hidden windows appeared in the Wine trace. All 36 DLLs attached, with 6,696 imports and no pooled slots. The Win64 child passed, cancelled and passed in one process with debugger 0. The console was outside Steam, and the registry connection and config directory creation failed. No game session, overlay or cloud sync was established by this check.
+
+Build 0.3.87 created the missing Steam prefix directory. The signed Steam controller menu could run the fixture while Steam was live. The first run left two extra files open and the next left zero. Proton still reported a failed registry connection. Build 0.3.88 reused the launcher's gameclient and applied the neutral app ID and current process number before starting Wine. SteamClient017 returned a pipe and connected to the global user on all four attempts. The Wine logs no longer reported a registry connection or Steam file setup failure. VR initialization skipped the missing vrclient. The fixture ran from the console with Steam open. A real game launched via Play with its own ID remains untested on this backend.
 
 ### Proton launching an x86-64 child
 

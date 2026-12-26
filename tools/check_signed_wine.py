@@ -28,13 +28,16 @@ def verify_child(wine, status):
         raise ValueError("Inconsistent child process or entry address")
 
 
-def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False):
+def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False,
+             steam_windows=False):
     ucrt = ucrt or helper or child
     attach = attach or ucrt
     kernel = kernel or attach
     starts = text.split("Signed Wine: starting server")[1:]
     if not starts:
         raise ValueError("No Wine process start")
+    if steam_windows and text.count("Signed Wine: resolved Steam gameclient CreateInterface, debugger 0") != len(starts):
+        raise ValueError("Missing signed Steam library")
     outcomes = []
     for number, run in enumerate(starts, 1):
         end = re.search(r"Signed Wine: session ended (-?\d+), debugger (\d+)", run)
@@ -61,8 +64,10 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
             if ucrt:
                 stages.append("Signed Wine: ucrtbase process attach passed")
         if child:
-            stages += ["Signed Wine: entering Proton steam.exe",
-                       "Signed Wine: init_process_done status 0, TEB 1 PEB 1",
+            stages.append("Signed Wine: entering Proton steam.exe")
+            if steam_windows:
+                stages.append("Signed Wine: LdrInitializeThunk reached loader_init with matching TEB")
+            stages += ["Signed Wine: init_process_done status 0, TEB 1 PEB 1",
                        "Signed Wine: process query 0, matching PEB 1",
                        "Signed Wine: registered AMD64 child, distinct PEB, entry RVA 4096"]
             if code == 0:
@@ -98,15 +103,42 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--helper", action="store_true", help="require Proton's no-argument command handler")
     mode.add_argument("--child", action="store_true", help="require Proton to launch a mapped x86-64 child")
+    mode.add_argument("--steam-windows", action="store_true", help="check the child with Proton's Steam windows")
+    parser.add_argument("--steam-log", type=Path, help="require live SteamClient017 connections in probe.log")
     args = parser.parse_args()
+    if args.steam_log and not args.steam_windows:
+        parser.error("--steam-log needs --steam-windows")
+    args.child |= args.steam_windows
     args.steam_dlls |= args.helper or args.child
     if args.steam_dlls and not args.wine_log:
         parser.error("--steam-dlls needs --wine-log")
     args.ucrt |= args.steam_dlls
     results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
-                       args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper, args.child)
+                       args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper, args.child,
+                       args.steam_windows)
     if args.wine_log:
         wine = args.wine_log.read_text(encoding="utf-8", errors="replace")
+        if args.steam_windows:
+            if args.steam_log:
+                probe = args.steam_log.read_text(encoding="utf-8", errors="replace")
+                calls = re.findall(r"game: probe SteamClient017 pipe (\d+) user (\d+)", probe)
+                if calls != [("1", "1")] * len(results):
+                    parser.error("Expected one successful Steam pipe and global user connection per session")
+                if "signed mode, debugger absent, launching Steam" not in args.log.read_text(errors="replace", encoding="utf-8"):
+                    parser.error("Missing signed Steam launch")
+            for pattern in (r"\[steam-start\] direct start: .* \(app 0\) published",
+                            r"\[unixlib\] lsteamclient .* -> 64-bit table",
+                            r"\[win-pos\] .* vis=\{40,40,440,340\} .* visible=0",
+                            r"\[win-pos\] .* vis=\{0,0,1,1\} .* visible=0"):
+                if not re.search(pattern, wine):
+                    parser.error(f"Missing Steam setup evidence for {pattern}")
+            if "unable to load native steamclient" in wine or "Unhandled exception" in wine:
+                parser.error("Steam setup failed")
+            for line in wine.splitlines():
+                if "Failed to connect to Steam" in line or "err:steam:setup_steam_files" in line:
+                    if args.steam_log:
+                        parser.error("Proton Steam registry connection or file setup failed")
+                    print("Steam integration gap", line.split("err:")[-1])
         if args.steam_dlls:
             header = Path(__file__).resolve().parents[1] / "wine/SignedModules.h"
             expected = {"ntdll.dll", *(line.split('"')[1] for line in header.read_text().splitlines())}

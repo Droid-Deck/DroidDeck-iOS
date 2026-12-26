@@ -340,6 +340,19 @@ void game_prepare(void) {
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
 
+void *game_probe_client(void) {
+    pid_t (*number)(void) = dlsym(RTLD_DEFAULT, "running_game");
+    if (!number || number() || !steamclient || !create_interface) return NULL;
+    set_numbers(0, getpid());
+    void *client = create_interface("SteamClient017", NULL);
+    int pipe = client ? ((int (*)(void *))slot(client, 0))(client) : 0;
+    int user = pipe ? ((int (*)(void *, int))slot(client, 2))(client, pipe) : 0;
+    probe_log("game: probe SteamClient017 pipe %d user %d", !!pipe, !!user);
+    if (user) ((void (*)(void *, int, int))slot(client, 4))(client, pipe, user);
+    if (pipe) ((bool (*)(void *, int))slot(client, 1))(client, pipe);
+    return steamclient;
+}
+
 // The Wine guest has a separate address space. Keep all Steam objects and handles in the native process.
 static void *web_client, *web_user, *web_apps, *web_utils, *web_stats;
 static int web_pipe, web_account;

@@ -251,6 +251,24 @@ extern void valve_load_rest(void), shell_leave_debugger(void);
 extern bool cef_host_load(void), shell_unlocked(void);
 extern bool shell_signed(void), valve_stage(NSString *, NSString *);
 extern void valve_bundled(void);
+
+EX void *signed_probe_client(void) {
+    if (shell_unlocked()) return NULL;
+    if (shell_signed()) {
+        extern void *game_probe_client(void);
+        return game_probe_client();
+    }
+    static void *library;
+    if (library) return library;
+    NSString *path = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"libMacShim.dylib"];
+    void *shim = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+    void (*complete)(void) = shim ? dlsym(shim, "shim_complete_hidden_classes") : NULL;
+    if (!complete) return NULL;
+    complete();
+    NSString *client = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"gameclient.dylib"];
+    library = dlopen(client.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+    return library;
+}
 static void not_loaded(NSString *what) {
     given_up = true;
     say([(shell_signed() || shell_unlocked()) ? what : @"The app did not stay unlocked while Steam was loading." stringByAppendingString:@"\nClose the app and open it again."]);

@@ -206,15 +206,39 @@ static NSString *bootstrap(void *wine) {
         [fm removeItemAtPath:root error:nil];
         return @" · Wine files unavailable";
     }
+    BOOL steamWindows = [NSProcessInfo.processInfo.arguments containsObject:@"--signed-steam-windows"];
+    void *client = NULL;
+    if (steamWindows) {
+        NSString *steam = [prefix stringByAppendingPathComponent:@"drive_c/Program Files (x86)/Steam"];
+        if (![fm createDirectoryAtPath:steam withIntermediateDirectories:YES attributes:nil error:nil]) {
+            [fm removeItemAtPath:root error:nil];
+            return @" · Steam prefix unavailable";
+        }
+        static void *app;
+        if (!app) {
+            NSString *bundle = NSBundle.mainBundle.bundlePath;
+            app = dlopen([bundle stringByAppendingPathComponent:@"app.dylib"].fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+        }
+        void *(*load)(void) = app ? dlsym(app, "signed_probe_client") : NULL;
+        void *library = load ? load() : NULL;
+        if (!library || !dlsym(library, "CreateInterface")) {
+            shell_note("Signed Wine: gameclient load failed: %s", dlerror() ?: "missing interface");
+            [fm removeItemAtPath:root error:nil];
+            return @" · Signed Steam library unavailable";
+        }
+        client = library;
+        shell_note("Signed Wine: resolved Steam gameclient CreateInterface, debugger %d", shell_unlocked());
+    }
     provide(images, wineImageCount, guestMain);
     [condition lock];
     sessionRoot = root;
     ended = stopping = ready = NO;
     guestStatus = 75;
     [condition unlock];
-    char *env[] = {"NO_SWAP_FILE=1", "MADEIRA_NO_STEAM_IDENTITY=1", NULL};
+    char *env[] = {"NO_SWAP_FILE=1", steamWindows ? "MADEIRA_STEAM_APPID=0" : "MADEIRA_NO_STEAM_IDENTITY=1",
+                   steamWindows ? "MADEIRA_STEAM_APPPATH=C:\\windows\\system32" : NULL, NULL};
     if (!start(files.fileSystemRepresentation, prefix.fileSystemRepresentation, "C:\\windows\\system32\\ddsteam.exe",
-               "C:\\windows\\system32\\wine-call.exe", "C:\\windows", env, NULL, shell_note, bootstrapEnded)) {
+               "C:\\windows\\system32\\wine-call.exe", "C:\\windows", env, client, shell_note, bootstrapEnded)) {
         bootstrapEnded(77);
         return @" · Wine startup rejected";
     }
@@ -242,12 +266,13 @@ static NSString *checkImages(NSDictionary *index) {
     if (compare("Steam", "Steel", 5) != 3 || compare("Wine", "Wine", 4) != 4 ||
         crc(0, "123456789", 9) != 0xcbf43926) return @" · Wine export check failed";
     void *(*header)(void *) = NULL;
-    uint8_t *steam = NULL;
+    uint8_t *steam = NULL, *client = NULL;
     for (NSString *name in @[@"steam.exe", @"lsteamclient.dll"]) {
         NSDictionary *module = modules[name];
         uint8_t *base = image(module, &rebased);
         if (!base) return [NSString stringWithFormat:@" · %@ load failed", name];
         if ([name isEqualToString:@"steam.exe"]) steam = base;
+        else client = base;
         for (NSString *symbol in module[@"imports"]) {
             NSArray *pair = module[@"imports"][symbol];
             NSUInteger slot = [pair[0] unsignedIntegerValue], target = [pair[1] unsignedIntegerValue];
@@ -270,7 +295,8 @@ static NSString *checkImages(NSDictionary *index) {
         return @" · Proton header check failed";
     for (int i = 0; i < (modules[@"kernelbase.dll"] ? wineImageCount : 1); ++i) {
         NSDictionary *module = modules[imageNames[i]];
-        uint8_t *base = !i ? nt : i == wineImageCount - 1 ? steam : image(module, &rebased);
+        uint8_t *base = !i ? nt : i == wineImageCount - 1 ? steam :
+                        [imageNames[i] isEqualToString:@"lsteamclient.dll"] ? client : image(module, &rebased);
         if (!base) return @" · Wine image load failed";
         NSUInteger split = [module[@"split"] unsignedIntegerValue];
         images[i] = base;

@@ -35,6 +35,15 @@ def inspect(raw):
     metadata = pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct.CHPEMetadataPointer - opt.ImageBase
     arm = struct.unpack_from("<24I", image, metadata)
     require(arm[0] == 2, "Unsupported ARM64EC metadata")
+    offset, count = arm[1:3]
+    require(split <= offset and count and offset + 8 * count <= len(image), "Invalid ARM64EC code map")
+    native, guest = set(), set()
+    for start, length in struct.iter_unpack("<II", image[offset:offset + 8 * count]):
+        kind, rva = start & 3, start & ~3
+        require(kind in (1, 2) and length and 65536 <= rva <= split - length, "Invalid hybrid code range")
+        pages = native if kind == 1 else guest
+        pages.update(range(rva >> 12, ((rva + length - 1) >> 12) + 1))
+    require(native and native.isdisjoint(guest), "Invalid ARM64EC page classification")
     redirects = dict(struct.iter_unpack("<II", pe.get_data(arm[4], arm[13] * 8)))
     exports = {s.name.decode(): redirects[s.address] for s in pe.DIRECTORY_ENTRY_EXPORT.symbols
                if s.name and s.address in redirects} if hasattr(pe, "DIRECTORY_ENTRY_EXPORT") else {}
@@ -123,8 +132,8 @@ def build(pack, out, llvm, bootstrap=None):
     out.mkdir(parents=True, exist_ok=True)
     modules = {}
     with zipfile.ZipFile(pack) as archive:
-        for name in MODULES + (LOADER_MODULES if bootstrap else ()):
-            raw = ((bootstrap / name).read_bytes() if bootstrap and name != "lsteamclient.dll"
+        for name in dict.fromkeys(MODULES + (LOADER_MODULES if bootstrap else ())):
+            raw = ((bootstrap / name).read_bytes() if bootstrap
                    else archive.read("arm64ec-windows/" + name))
             image, split, relocs, exports, imports = inspect(raw)
             target = out / ("PE-" + Path(name).stem + ".dylib")

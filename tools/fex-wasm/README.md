@@ -67,6 +67,12 @@ The private ARM64EC build uses Madeira's thread-local TEB slot because iOS reser
 
 Dismiss the console during startup to exercise cancellation, then reopen and run again. Check the private logs with `python tools/check_signed_wine.py <shell-log> --child --cancel-relaunch --wine-log <last-madeira-log>`. This checks the shell lifecycle and the last run's child creation, mapping, entry address, DLL returns and status propagation. The regular Wine build does not apply these patches.
 
+For a separate console run with Proton's Steam setup, include the signed Steam libraries and launch DroidDeck with `--signed-steam-windows`. The probe uses app ID 0 and a disposable prefix. It passes the signed gameclient handle to Wine. Proton loads lsteamclient, sets up the registry and starts its hidden window thread. The standalone run leaves Steam identity unset. Use `--steam-windows` in place of `--child` for the extra log checks. Neither console run launches from the Steam library UI.
+
+Wine's EC bitmap uses 4 KiB pages even on this 16 KiB host. The packer rejects native and x86 ranges sharing an EC page. The private loader marks only native ranges from each signed image's CodeMap. Madeira's ios_jit_mark_ec_range writes bitmap entries without allocating a code pool.
+
+For live Steam, choose Start Steam without JIT, wait for Home, hold the controller icon and select Windows console. Press FEX IR. With no game active the probe uses the launcher's gameclient, opens a SteamClient017 pipe, connects to the global user and releases both before starting Proton. Add `--steam-log <probe.log>` to `--steam-windows` to check each connection, signed launch and the final session's Wine errors. Keep these logs private.
+
 ### Translated Win64 call into Wine
 
 `--proton` also compiles wine-call.c with clang-18, lld-link-18 and the MinGW-w64 ntdll import library. The test pins the entire PE32+ file because the executable section offset and continuation are specific to that build. FEX reads the entry directly from the embedded PE. The console's PE mapper places the same bytes in Wasm memory at the guest RVAs and binds the sole import to a numeric ID. The emitter uses FEX's ExitFunction Call and its continuation block to suspend and resume the guest.

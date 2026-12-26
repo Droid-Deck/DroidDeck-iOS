@@ -46,6 +46,7 @@ class SignedImages(unittest.TestCase):
         pending = {"steam.exe": (bootstrap / "steam.exe").read_bytes()}
         pending["imm32.dll"] = (bootstrap / "imm32.dll").read_bytes()  # user32 loads this during process attach
         pending["cryptbase.dll"] = (bootstrap / "cryptbase.dll").read_bytes()
+        pending["lsteamclient.dll"] = (bootstrap / "lsteamclient.dll").read_bytes()
         exports = {}
         imports = []
         while pending:
@@ -62,7 +63,7 @@ class SignedImages(unittest.TestCase):
                     pending[dependency] = (bootstrap / dependency).read_bytes()
                 imports.extend((name, dependency, item.name or item.ordinal) for item in lib.imports)
         self.assertEqual(set(exports), {"steam.exe", "ntdll.dll", *LOADER_MODULES})
-        self.assertEqual(len(imports), 6652)
+        self.assertEqual(len(imports), 6696)
         for source, dependency, symbol in imports:
             seen = set()
             while True:
@@ -93,7 +94,7 @@ class SignedImages(unittest.TestCase):
         with zipfile.ZipFile(pack) as archive:
             for name, module in index["modules"].items():
                 with self.subTest(name=name):
-                    raw = ((bootstrap / name).read_bytes() if bootstrap and name != "lsteamclient.dll"
+                    raw = ((bootstrap / name).read_bytes() if bootstrap
                            else archive.read("arm64ec-windows/" + name))
                     data, split, relocs, _, imports = inspect(raw)
                     self.assertEqual(module["rebases"], [list(pair) for pair in sorted(relocs.items())])
@@ -109,7 +110,8 @@ class SignedImages(unittest.TestCase):
 
     def test_import(self):
         with zipfile.ZipFile(pack) as archive:
-            image, split, relocs, _, imports = inspect(archive.read("arm64ec-windows/lsteamclient.dll"))
+            raw = (bootstrap / "lsteamclient.dll").read_bytes() if bootstrap else archive.read("arm64ec-windows/lsteamclient.dll")
+            image, split, relocs, _, imports = inspect(raw)
         slot = imports["RtlImageNtHeader"]
         stub = import_stub(image, split, slot, relocs[slot])
         self.assertEqual(stub, index["modules"]["lsteamclient.dll"]["headerStub"])
@@ -120,6 +122,17 @@ class SignedImages(unittest.TestCase):
                 import_stub(changed, split, slot, relocs[slot])
         with self.assertRaisesRegex(ValueError, "ADRP/LDR/BR"):
             import_stub(image, split, slot + 8, relocs[slot])
+
+    def test_mixed_code_page(self):
+        import pefile
+        with zipfile.ZipFile(pack) as archive:
+            raw = bytearray(archive.read("arm64ec-windows/ntdll.dll"))
+        pe = pefile.PE(data=bytes(raw))
+        metadata = pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct.CHPEMetadataPointer - pe.OPTIONAL_HEADER.ImageBase
+        offset = pe.get_offset_from_rva(pe.get_dword_at_rva(metadata + 4))
+        struct.pack_into("<II", raw, offset + 8, 0x10002, 4)
+        with self.assertRaisesRegex(ValueError, "page classification"):
+            inspect(bytes(raw))
 
 
 if __name__ == "__main__":

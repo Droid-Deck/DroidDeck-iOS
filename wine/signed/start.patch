@@ -42,7 +42,7 @@
      ios_wrap_14,
 +    signed_loader,
  };
-@@ -3494,3 +3494,11 @@
+@@ -3494,3 +3494,28 @@
      WINE_IOS_LOG("load_ntdll...");
 -    load_ntdll();
 +    {
@@ -52,6 +52,23 @@
 +        if (!dd_signed_ntdll || !is_arm64ec()) wine_ios_exit(71);
 +        load_ntdll_functions(dd_signed_ntdll);
 +        redirect_ntdll_functions(dd_signed_ntdll);
++        extern int ios_jit_mark_ec_range(const void *, size_t);
++        extern unsigned char **dd_images;
++        extern unsigned dd_image_count;
++        unsigned ranges = 0;
++        for (unsigned i = 0; i < dd_image_count; ++i) {
++            unsigned char *image = dd_images[i];
++            const IMAGE_LOAD_CONFIG_DIRECTORY *cfg = get_module_data_dir(image, IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG, NULL);
++            const IMAGE_ARM64EC_METADATA *meta = cfg ? (void *)cfg->CHPEMetadataPointer : NULL;
++            if (!meta || !meta->CodeMap) wine_ios_exit(71);
++            const ULONG *map = (const ULONG *)(image + meta->CodeMap);
++            for (unsigned j = 0; j < meta->CodeMapCount; ++j, map += 2) {
++                if ((map[0] & 3) != 1) continue;
++                if (!ios_jit_mark_ec_range(image + (map[0] & ~3u), map[1])) wine_ios_exit(71);
++                ranges++;
++            }
++        }
++        note("Signed Wine: registered %u ARM64EC ranges", ranges);
 +        note("Signed Wine: dispatchers bound, TEB %d PEB %d", !!NtCurrentTeb(), !!peb);
 +    }
      WINE_IOS_LOG("load_wow64_ntdll...");
