@@ -74,14 +74,19 @@ This optional build starts with the original x86-64 PE32+ bytes. WebKit instanti
 
 From the repository root in WSL, use Ubuntu 24.04 with clang-18, lld-18, wasi-libc, libc++-dev-wasm32, libclang-rt-18-dev-wasm32, MinGW-w64 and Node. The source tree is read-only to the adapter and needs no FEX submodules.
 
+To match the native build, use the FEX submodule of the Madeira checkout used by `wine/make.sh` (fbad430 pins FEX 1dc6ed4932bd231df1c53dd7b8043ffdee0ac34a). Set `FEX_SOURCE` to that directory. Without it the commands test the newer upstream snapshot.
+
 ```bash
 set -e
 mkdir -p build
+if [ -z "${FEX_SOURCE:-}" ]; then
 rev=1a5f14aa06f4afc078faaf7ac24455f6da3680b3
 curl -fsSL "https://codeload.github.com/FEX-Emu/FEX/tar.gz/$rev" -o build/fex-src.tar.gz
 echo '118341dbbcd03ac75a58da5e974422a5ad6c64316ff07e04125069444374cb53  build/fex-src.tar.gz' | sha256sum -c -
 tar xf build/fex-src.tar.gz -C build
-python3 tools/fex-wasm/decoder.py "build/FEX-$rev" build/fex.wasm
+FEX_SOURCE="build/FEX-$rev"
+fi
+python3 tools/fex-wasm/decoder.py "$FEX_SOURCE" build/fex.wasm
 for pair in win64-crc:crc fex-wasm/reverse:reverse; do
   x86_64-w64-mingw32-gcc -Os -nostdlib -fno-asynchronous-unwind-tables \
     -fno-stack-protector -Wl,-e,entry,--no-insert-timestamp -s "tools/${pair%:*}.c" \
@@ -92,7 +97,7 @@ node tools/test_win64.mjs build/crc.exe build/fex.wasm build/reverse.exe
 
 Run the same Node test on Windows for native EXE comparisons. Set `export FEX_DECODER=build/fex.wasm` in the shell running the signed build above. Keep the adjacent .LICENSE file for packaging. Open **Setup → Experimental → Windows console**. With the sample included, the first run should say **FEX**, show **CRC32 CBF43926** for `123456789` and exit 0. Transfer reverse.exe to Files separately and use **Open .exe → Choose File**. With ASCII input `123456789fex`, expect `xef987654321`.
 
-Both ran on iPhone 15 Plus with iOS 27.3.1. The device logged 72 and 56 decoded instructions respectively, five Windows calls each, exit 0 and no debugger. WebKit controls Wasm compilation. The optional module is 320,949 bytes with LLVM 18 and imports nothing.
+Both ran on iPhone 15 Plus with iOS 27.3.1. The device logged 72 and 56 decoded instructions respectively, five Windows calls each, exit 0 and no debugger. Build 0.3.55 repeated these results with the Madeira-pinned FEX decoder. Input 123456789 returned CRC32 CBF43926 and 987654321. The adapter uses explicit operand tags because the two revisions number indexed addressing differently. WebKit controls Wasm compilation.
 
 The build script extracts the upstream single-instruction methods and table declarations into a temporary translation unit. It substitutes a bounded 15-byte instruction window for FEX's VM queries, omits x87 and VEX tables and removes IR dispatch bindings. The narrow operand bridge and Wasm emitter are local. This path does not run FEX's optimization passes, Windows Wine integration or the ARM64 JIT. Test new revisions against both EXEs because the internal table layout, operand tags and method boundaries can change. Only use trusted test executables.
 

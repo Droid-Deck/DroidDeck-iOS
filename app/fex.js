@@ -25,7 +25,7 @@ async function fexFrontend(wasm) {
             if(kind===0) return null;
             if(kind===1 && a<16 && !b) return {r:a};
             if(kind===2 && a<16) return {mem:reg(a)};
-            if(kind===7 || kind===9) return {value};
+            if(kind===7) return {value};
             if(kind===5) return {mem:constant(pc+BigInt(length)+value)};
             if(kind===3 && a<16) return {mem:[...reg(a),...constant(value),0x7c]};
             if(kind===10 && (a<16 || a===255) && (b<16 || b===255)) {

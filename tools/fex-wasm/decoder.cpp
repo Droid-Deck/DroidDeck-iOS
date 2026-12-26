@@ -1,8 +1,15 @@
 using namespace FEXCore::Frontend;
 static uint8_t input[32];
 static uint32_t result[32];
+static bool literal(const auto &o) {
+    if constexpr (requires { o.IsLiteralPatchable(); })
+        return o.IsLiteral() || o.IsLiteralPatchable();
+    return o.IsLiteral();
+}
 static void operand(uint32_t *out, const DecodedOperand &o) {
-    out[0]=unsigned(o.Type);
+    // Keep the WebAssembly ABI independent of FEX's private OpType numbering.
+    out[0]=o.IsNone()?0:o.IsGPR()?1:o.IsGPRDirect()?2:o.IsGPRIndirect()?3:
+           o.IsRIPRelative()?5:literal(o)?7:o.IsSIB()?10:255;
     auto &v=o.Data;
     uint64_t value=0;
     if (o.IsGPR() || o.IsGPRDirect()) {
@@ -17,7 +24,7 @@ static void operand(uint32_t *out, const DecodedOperand &o) {
         out[3]=v.SIB.Scale;
         value=v.SIB.Offset;
     } else if (o.IsRIPRelative()) value=v.RIPLiteral.Value;
-    else if (o.IsLiteral() || o.IsLiteralPatchable()) value=o.Literal();
+    else if (literal(o)) value=o.Literal();
     out[4]=value;
     out[5]=value>>32;
 }

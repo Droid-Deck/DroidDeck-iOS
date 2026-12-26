@@ -54,7 +54,7 @@ struct Decoder {
   }
 """
     for start,end in [
-        ('enum class DecodedBlockStatus','enum class DataMaskType'),
+        ('enum class DecodedBlockStatus','enum class DataMaskType' if 'enum class DataMaskType' in h else 'struct DecodedBlocks'),
         ('struct DecodedHeader','FEXCore::Core::InternalThreadState* Thread'),
         ('DecodedBlockStatus DecodeInstructionImpl','DecodedBlockStatus DecodeInstruction('),
         ('uint8_t ReadByte();','static constexpr size_t DefaultDecodedBufferSize'),
