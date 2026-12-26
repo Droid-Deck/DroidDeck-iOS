@@ -17,7 +17,23 @@ static pthread_key_t waiting;
 static bool running;
 __attribute__((constructor)) static void make_key(void) { pthread_key_create(&waiting, NULL); }
 
-void in_plain_wait(int yes) { pthread_setspecific(waiting, yes ? &waiting : NULL); }
+// Some threads reach these waits with the server's signal blocked (seen in those of Windows services), and would never hear that they were killed.
+void in_plain_wait(int yes) {
+    static const char blocked;
+    sigset_t quit, now;
+    sigemptyset(&quit);
+    sigaddset(&quit, SIGQUIT);
+    if (!yes) {
+        bool was = pthread_getspecific(waiting) == &blocked;
+        pthread_setspecific(waiting, NULL);
+        if (was) pthread_sigmask(SIG_BLOCK, &quit, NULL);
+        return;
+    }
+    pthread_sigmask(SIG_SETMASK, NULL, &now);
+    bool was = sigismember(&now, SIGQUIT);
+    pthread_setspecific(waiting, was ? &blocked : (const void *)&waiting);
+    if (was) pthread_sigmask(SIG_UNBLOCK, &quit, NULL);
+}
 // For the handler. inside: the thread is in Wine's or the system's code
 int may_end_here(unsigned id, int inside) {
     bool found = false;

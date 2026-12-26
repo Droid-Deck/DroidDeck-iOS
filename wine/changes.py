@@ -145,6 +145,25 @@ again:
         goto again;
     }
 }
+/* Before the server stops: services and whatever else still runs end too, or their threads would wait for it forever and no game could start after.
+ * A thread that has not reported in yet would never get its answer once killed, so its program waits for a later pass, unless this is the last one. */
+void end_all_programs( int last )
+{
+    struct process *process;
+    struct thread *thread;
+again:
+    LIST_FOR_EACH_ENTRY( process, &process_list, struct process, entry )
+    {
+        int starting = 0;
+        /* Not the first program: it is over, and the thread that the server still counts for it is the app's own, which waits for the server. */
+        if (!process->parent_id || !process->running_threads) continue;
+        LIST_FOR_EACH_ENTRY( thread, &process->thread_list, struct thread, proc_entry )
+            if (thread->state != TERMINATED && thread->unix_tid == -1) starting = 1;
+        if (starting && !last) continue;
+        terminate_process( process, NULL, 1 );
+        goto again;
+    }
+}
 """
 f = ROOT / "wine/server/process.c"
 if STOP not in f.read_text():
@@ -1294,10 +1313,18 @@ static CALayer *winios_layer_for(HWND hwnd, bool create) {
 """),
 ])
 # The real server saves the registry as it ends. Without that, what a game wrote in its last half minute was lost, and many save their options as they quit.
+# It also ends what still runs first (end_all_programs, above), and goes on for half a second, to answer a thread that was only just starting.
 swap("build/wineserver/fd_ios.c", [
     ("""            if (g_wineserver_should_stop)
             {
-""", """            if (g_wineserver_should_stop)
+""", """            static unsigned long long stop_at;
+            if (g_wineserver_should_stop)
+            {
+                extern void end_all_programs( int last );
+                if (!stop_at) stop_at = clock_gettime_nsec_np( CLOCK_MONOTONIC ) + 500000000ull;
+                end_all_programs( clock_gettime_nsec_np( CLOCK_MONOTONIC ) >= stop_at );
+            }
+            if (stop_at && clock_gettime_nsec_np( CLOCK_MONOTONIC ) >= stop_at)
             {
                 extern void flush_registry(void);
                 flush_registry();
