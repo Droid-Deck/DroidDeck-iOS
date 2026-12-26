@@ -12,6 +12,9 @@ extern const char *shell_last_note(void);
 extern NSArray<NSString *> *own_games(void);  // OwnGames.m
 extern void own_game_add(UIViewController *on, void (^said)(NSString *what, bool busy)), own_game_remove(NSString *name);
 extern NSString *shell_device(void);
+extern NSString *valve_local(NSString *, bool), *shell_signed_start(UIWindow *, NSString *, bool);
+extern void console_show(UIViewController *, UIWindow *);
+static bool signed_client(void) { return [NSBundle.mainBundle pathForResource:@"steam-build" ofType:@"txt"] != nil; }
 
 #define SAVED NSUserDefaults.standardUserDefaults
 static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug", *const VPN_PAGE = @"https://apps.apple.com/app/clash-mi/id6744321968";
@@ -138,6 +141,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 @property(nonatomic) NSTimer *watch;
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
 @property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
+@property(nonatomic) bool signedStart, prepare;
 @end
 @implementation Setup
 // On a phone upright, as the apps it leads to are, and on an iPad however it is held. Lying down like Steam while Steam starts.
@@ -170,7 +174,12 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (instancetype)init {
     if ((self = [super init])) {
         self.vpn = -1;
-        self.starting = [SAVED boolForKey:@"startAtOnce"] && [self page] == HOME;
+        NSArray *args = NSProcessInfo.processInfo.arguments;
+        self.prepare = [args containsObject:@"--prepare-steam"];
+        self.signedStart = self.prepare || [args containsObject:@"--signed-steam"];
+        bool automatic = ![args containsObject:@"--setup"] && [SAVED boolForKey:@"startAtOnce"] && [self page] == HOME;
+        if (automatic && [SAVED boolForKey:@"signedSteam"] && signed_client()) self.signedStart = true;
+        self.starting = !self.signedStart && automatic;
     }
     return self;
 }
@@ -203,6 +212,10 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         [self.bottom.widthAnchor constraintLessThanOrEqualToConstant:520], wide,
         [splash.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor], [splash.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor]]];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(again) name:UIApplicationDidBecomeActiveNotification object:nil];
+    if (self.signedStart) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self start]; });
+        return;
+    }
     [self wait];
     [self refresh];
     if (valve_here() && !windows_here()) [self download];  // a new version of the app
@@ -230,6 +243,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 }
 // Back from another app
 - (void)again {
+    if (self.signedStart) return;
     if (self.vpn == 1) self.vpn = -1;
     [self look];
     [self refresh];
@@ -302,6 +316,15 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     else if (page == VPN) [self drawVPN:vpnApp profile:profile];
     else if (page == STIKDEBUG) [self drawStikDebug];
     else [self drawHome];
+    [self add:[self title:@"Experimental"] space:8];
+    [self add:card(@[row(nil, @"Windows console", @"x86-64 without a JIT unlock", [self link:@"Open" does:^{ console_show(self, nil); }])]) space:12];
+    if (valve_here() && signed_client() && !self.busy) {
+        [self.bottom insertArrangedSubview:[self button:@"Start Steam without JIT" does:^{
+            [SAVED setBool:YES forKey:@"signedSteam"];
+            self.signedStart = true;
+            [self start];
+        }] atIndex:0];
+    }
     if (self.problem) {
         UIView *said = card(@[row(symbol(@"exclamationmark.triangle.fill", 18, AMBER), self.problem, nil, nil)]);
         if (page == HOME) [self.content insertArrangedSubview:said atIndex:1];
@@ -325,7 +348,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
 }
 - (void)drawPair {
-    [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
+    [self head:1 picture:@"link" title:@"Pair with this iPhone" why:signed_client() ? @"Pair once to let DroidDeck unlock itself for Windows games." : @"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
     [self add:card(@[step(1, @"Open Settings with the button below", @"Allow the local network if iOS asks", false),
                      step(2, @"Go to Privacy & Security, then Developer Mode", nil, false),
                      step(3, @"Tap Pair with DroidDeck", @"Then come back here", false)]) space:12];
@@ -346,7 +369,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
                                                    : [self link:@"Use StikDebug instead" does:^{ [self useOwn:false]; }]];
 }
 - (void)drawStikDebug {
-    [self head:1 picture:@"lock.open" title:@"Install StikDebug" why:@"iOS lets Steam run only if something unlocks DroidDeck. StikDebug, a free app, does it at every start."];
+    [self head:1 picture:@"lock.open" title:@"Install StikDebug" why:signed_client() ? @"StikDebug unlocks DroidDeck at each start so it can run Windows games." : @"iOS lets Steam run only if something unlocks DroidDeck. StikDebug, a free app, does it at every start."];
     [self add:card(@[step(1, @"Install StikDebug", @"Its page explains how", false), step(2, @"Set it up, with its VPN", nil, false), step(3, @"Come back here", nil, false)]) space:12];
     [self.bottom addArrangedSubview:[self button:@"Get StikDebug" does:^{ open_page(STIKDEBUG_PAGE); }]];
     if (unlock_possible()) [self.bottom addArrangedSubview:[self link:@"Set up without StikDebug" does:^{ [self useOwn:true]; }]];
@@ -366,6 +389,9 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN is off", @"Turn it on in Clash Mi, with the DroidDeck profile.", nil)
         : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
         : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
+    if (signed_client()) {
+        [self add:card(@[row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Steam is signed", @"Browse your library without JIT. Windows games still need the unlock.", nil)]) space:12];
+    }
     [self add:card(@[state]) space:12];
 
     [self add:[self title:@"Start"] space:8];
@@ -414,9 +440,9 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self add:card(@[row(nil, @"Log of the last start", @"Without your login name", share), row(nil, @"Set up again", nil, anew)]) space:12];
 
     if (self.broken) return;
-    [self.bottom addArrangedSubview:[self button:off ? @"Turn on the VPN" : @"Start Steam" does:^{
+    [self.bottom addArrangedSubview:[self button:off ? @"Turn on the VPN" : signed_client() ? @"Start Steam with JIT" : @"Start Steam" does:^{
         if (off) open_page(@"clashmi://connect");
-        else { self.problem = nil; [self go:true]; [self ask]; }
+        else { [SAVED setBool:NO forKey:@"signedSteam"]; self.problem = nil; [self go:true]; [self ask]; }
     }]];
     if (off) [self.bottom addArrangedSubview:[self link:@"Add the profile again" does:^{ [self addProfile]; }]];
 }
@@ -435,7 +461,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 }
 - (void)reset:(bool)steam {
     unlock_forget();
-    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"startAtOnce"]) [SAVED removeObjectForKey:key];
+    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"startAtOnce", @"signedSteam"]) [SAVED removeObjectForKey:key];
     if (steam) valve_forget();
     self.vpn = -1;
     self.problem = nil;
@@ -506,9 +532,9 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self.watch invalidate];
     NSString *steam = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Steam"];
     dispatch_async(dispatch_get_main_queue(), ^{  // after this screen has been drawn
-        NSString *valve = valve_use(steam);
+        NSString *valve = self.signedStart ? valve_local(steam, self.prepare) : valve_use(steam);
         if (valve) [self startSteam:valve in:self.view.window tries:20];
-        else [self failed:@"Steam's files could not be put in place. There may be too little space." in:self.view.window];
+        else [self failed:self.signedStart ? @"This build needs its matching Steam files. Prepare Steam again and sign a new build." : @"Steam's files could not be put in place. There may be too little space." in:self.view.window];
     });
 }
 // Steam takes its size from the window, so it waits until that lies down.
@@ -520,7 +546,8 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     UIViewController *plain = [Screen new];
     plain.view.backgroundColor = BACK;
     w.rootViewController = plain;
-    NSString *problem = shell_start(w, valve);
+    NSString *problem = self.signedStart ? shell_signed_start(w, valve, self.prepare) : shell_start(w, valve);
+    if (problem) shell_note("start failed: %s", problem.UTF8String);
     if (problem) [self failed:problem in:w];
 }
 // What went wrong, for the player and for whoever is asked about it. StikDebug lets go of the app, so that it can be asked again.
@@ -528,7 +555,9 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     NSString *detail = [NSString stringWithFormat:@"%s", shell_last_note()];
     shell_note("%s", problem.UTF8String);
     w.rootViewController = self;
-    shell_leave_debugger();
+    if (!self.signedStart) shell_leave_debugger();
+    self.signedStart = false;
+    self.prepare = false;
     self.started = false;
     self.broken = shell_unlocked();
     [self stop:[NSString stringWithFormat:@"%@%@\n\nDroidDeck %@ on %@\n%@", problem, self.broken ? @" Close the app and open it again." : @"",

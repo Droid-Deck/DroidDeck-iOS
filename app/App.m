@@ -237,9 +237,11 @@ extern bool game_test(void), game_prepare(void);
 extern void controls_start(UIWindow *over);
 extern void valve_load_rest(void), shell_leave_debugger(void);
 extern bool cef_host_load(void), shell_unlocked(void);
+extern bool shell_signed(void), valve_stage(NSString *, NSString *);
+extern void valve_bundled(void);
 static void not_loaded(NSString *what) {
     given_up = true;
-    say([shell_unlocked() ? what : @"The app did not stay unlocked while Steam was loading." stringByAppendingString:@"\nClose the app and open it again."]);
+    say([(shell_signed() || shell_unlocked()) ? what : @"The app did not stay unlocked while Steam was loading." stringByAppendingString:@"\nClose the app and open it again."]);
 }
 extern void cef_host_show(UIView *in, NSString *steam), cef_host_fit(void), cef_host_start(void);
 extern bool app_has_memory_right(void);
@@ -253,7 +255,7 @@ static bool addresses_enough(void) {
 }
 static void run(void) {
     loading = mach_thread_self();
-    if (game_test()) return;
+    if (!shell_signed() && game_test()) return;
     if (!addresses_enough()) {
         bool right = app_has_memory_right();
         tell("iOS refuses the 2 x 16 GB of addresses that Steam's browser needs; memory right %d", right);
@@ -266,11 +268,12 @@ static void run(void) {
     for (NSString *n in @[@"CompletedOOBEStage1", @"CompletedOOBE"]) registry_default(n, @"1");
     if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();
     NSString *shim = [own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"];
-    shell_view(shim.fileSystemRepresentation, NULL, NULL);
+    if (!shell_signed()) shell_view(shim.fileSystemRepresentation, NULL, NULL);
     void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!lib) { probe_log("FAILED libMacShim %s", dlerror()); return; }
     ((void (*)(void))dlsym(lib, "shim_complete_hidden_classes"))();
-    if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
+    if (shell_signed()) valve_bundled();
+    else if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
     const char *libs[] = {"crashhandler", "libtier0_s", "libvstdlib_s", "libaudio", "filesystem_stdio", "steamclient", "libvideo", "vgui2_s", "chromehtml", "steamui"};
     for (int i = 0; i < 10; i++) {
         char name[64]; snprintf(name, sizeof name, "%s.dylib", libs[i]);
@@ -286,13 +289,13 @@ static void run(void) {
     catch_crashes();
     cef_host_start();
     tell("the browser has started");
-    game_prepare();
+    if (!shell_signed()) game_prepare();
     // Everything that brings code is loaded by now, so what unlocked the app can go. Without a debugger the app is faster, and StikDebug can go to sleep.
     // Development only: with Documents/debugger.txt it stays, to show crashes on the PC.
     if (!cef_host_load()) { not_loaded(@"Steam's web browser did not load."); return; }
     tell("Steam's browser is loaded");
     valve_load_rest();
-    if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
+    if (!shell_signed() && ![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
     int (*start)(int, const char **, void *) = dlsym(lib, "SteamDllMainEx");
     NSMutableArray *args = [@[@"steam_osx", @"-noverifyfiles", @"-nobootstrapupdate", @"-skipinitialbootstrap", @"-gamepadui", @"-nocrashdialog"] mutableCopy];
     NSString *extra = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"args.txt"] encoding:NSUTF8StringEncoding error:nil];
@@ -315,6 +318,24 @@ static void clear_leftovers(void) {
     if (!left.count || ![fm createDirectoryAtPath:old withIntermediateDirectories:YES attributes:nil error:nil]) return;
     for (NSString *n in left) rename([tmp stringByAppendingPathComponent:n].fileSystemRepresentation, [old stringByAppendingPathComponent:n].fileSystemRepresentation);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [fm removeItemAtPath:old error:nil]; probe_log("%zu things of earlier runs removed", left.count); });
+}
+
+EX void app_stage(UIWindow *window, NSString *valve) {
+    UILabel *label = [[UILabel alloc] initWithFrame:window.bounds];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.textColor = UIColor.whiteColor;
+    label.text = @"Preparing Steam for local signing…";
+    [window.rootViewController.view addSubview:label];
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    log_fd = open([docs stringByAppendingPathComponent:@"stage.log"].UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *shim = [own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"];
+        void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+        if (!lib) probe_log("shim: %s", dlerror());
+        bool ok = lib && valve_stage(valve, [docs stringByAppendingPathComponent:@"steam-stage"]);
+        probe_log("stage %s", ok ? "complete" : "failed");
+        dispatch_async(dispatch_get_main_queue(), ^{ label.text = ok ? @"Steam is ready for signing" : @"Could not prepare Steam"; });
+    });
 }
 
 EX void app_start(UIWindow *window, NSString *valve) {

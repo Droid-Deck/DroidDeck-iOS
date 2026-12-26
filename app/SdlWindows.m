@@ -18,7 +18,7 @@ static bool from_helper(void *at) {
     static void *base;
     Dl_info i;
     if (!dladdr(at, &i)) return false;
-    if (!base && i.dli_fname && strstr(i.dli_fname, "/MacOS/Steam Helper")) base = i.dli_fbase;
+    if (!base && i.dli_fname && (strstr(i.dli_fname, "/MacOS/Steam Helper") || strstr(i.dli_fname, "/Frameworks/helper.dylib"))) base = i.dli_fbase;
     return base && i.dli_fbase == base;
 }
 

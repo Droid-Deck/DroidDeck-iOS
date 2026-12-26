@@ -14,12 +14,12 @@ else
   CC=("$LLVM/clang" -isysroot "$SDK" -fuse-ld=lld) NM=("$LLVM/llvm-nm") PY=./venv/Scripts/python.exe
 fi
 FLAGS=(--target=arm64-apple-ios16.0 -fobjc-arc -O1 -g0 -Wall -Wno-incompatible-library-redeclaration -Wno-arc-performSelector-leaks -Wno-unused-command-line-argument -Iapp -Iapp/cef)
-LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loader_path -Wl,-rpath,@loader_path/links)
+LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loader_path -Wl,-rpath,@loader_path/links -Wl,-rpath,@executable_path/Frameworks)
 FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework QuartzCore -framework Metal
   -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox -framework UniformTypeIdentifiers)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacFiles MacDraw MacAudio)   # what a Mac has and an iPhone lacks
-APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope)
-SHELL_PARTS=(shell Setup OwnGames ValveUpdate Unlock)                                 # the signed program
+APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope WebGame)
+SHELL_PARTS=(shell Setup OwnGames ValveUpdate Unlock Console)                                 # the signed program
 mkdir -p build
 rm -f build/failed
 
@@ -46,7 +46,7 @@ objects() { for f in "$@"; do echo build/$f.o; done; }
 sed 's/_REAL$//' build/sdl/names.txt >> build/have.txt
 $PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins-data.txt >/dev/null
 "${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/libMacShim.dylib $(objects "${SHIM[@]}") build/Stubs.m "${SDL[@]}" -framework CoreMotion -Wl,-dead_strip -o build/libMacShim.dylib
-"${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/app.dylib $(objects "${APP[@]}") "${MANGO[@]}" -lc++ -lz -o build/app.dylib
+"${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -framework WebKit -install_name @rpath/app.dylib $(objects "${APP[@]}") "${MANGO[@]}" -lc++ -lz -o build/app.dylib
 [ "$1" = code ] && exit
 
 # The helper that unlocks the app, and its Rust part, of which the app has the pairing
@@ -55,7 +55,9 @@ if [ -n "$SDK" ]; then export SDKROOT=$(cygpath -m "$PWD/$SDK") CC_aarch64_apple
 cargo build -q --release --target aarch64-apple-ios --manifest-path unlock/Cargo.toml
 RUST=(build/unlock-ios/aarch64-apple-ios/release/libunlock.a -framework Security -framework SystemConfiguration -Wl,-dead_strip -Wl,-S -Wl,-x)
 "${CC[@]}" "${FLAGS[@]}" -framework Foundation -Wl,-e,_NSExtensionMain -fapplication-extension unlock/helper.m "${RUST[@]}" -o build/UnlockHelper
-"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
+"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -framework WebKit -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
 # Tools that install the app ask Apple for the rights that they find here. Only a Mac can write them; iloader gives this one by itself.
 if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck; fi
-$PY app/pack.py build/DroidDeck.ipa "${VERSION:-0.0.0}"
+out=build/DroidDeck.ipa
+if [ -n "$LOCAL_SIGNED_STEAM" ]; then out=build/DroidDeck-local.ipa; fi
+$PY app/pack.py "$out" "${VERSION:-0.0.0}"

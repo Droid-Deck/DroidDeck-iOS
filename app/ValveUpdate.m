@@ -234,6 +234,14 @@ static void set_base(void) {
     [[NSURL fileURLWithPath:base isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
 }
 bool valve_here(void) { set_base(); return choose(); }
+NSString *valve_local(NSString *steam, bool prepare) {
+    set_base();
+    NSString *version = prepare ? choose() : [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"steam-build" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil];
+    if (!version.length || !has(version, @"complete")) return nil;
+    if (!prepare && !lay_shared(version, steam)) return nil;
+    in_use = version;
+    return at(version, @"");
+}
 void valve_forget(void) { set_base(); [FM removeItemAtPath:base error:nil]; base = nil; }
 bool valve_download(Tell tell) { set_base(); return update(tell); }
 // The folder with Valve's packages to start from, with the shared ones put into Steam's folder; nil if that failed. Later it looks for an update.

@@ -29,6 +29,8 @@ static NSString *windows_folder(void) {
 }
 // prefix: folder with drive_c. program: a Windows path or the name of one of Wine's own programs.
 static bool load(void) {
+    extern bool shell_signed(void);
+    if (shell_signed()) return false;
     if (lib) return true;
     NSString *path = [windows_folder() stringByAppendingPathComponent:@"libwindows.dylib"];
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
@@ -280,6 +282,93 @@ void game_prepare(void) {
     load_steam();
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
+
+// The Wine guest has a separate address space. Keep all Steam objects and handles in the native process.
+static void *web_client, *web_user, *web_apps, *web_utils;
+static int web_pipe, web_account;
+static bool web_connect(void) {
+    if (!create_interface) {
+        steamclient = valve_load("gameclient.dylib");
+        if (steamclient) create_interface = dlsym(steamclient, "CreateInterface");
+    }
+    web_client = create_interface ? create_interface("SteamClient017", NULL) : NULL;
+    return web_client != NULL;
+}
+void web_disconnect(void) {
+    @synchronized (@"DroidDeckSteamGuest") {
+        if (web_client && web_pipe) {
+            if (web_account) ((void (*)(void *,int,int))slot(web_client,4))(web_client,web_pipe,web_account);
+            ((bool (*)(void *,int))slot(web_client,1))(web_client,web_pipe);
+        }
+        web_user = web_apps = NULL;
+        web_account = web_pipe = 0;
+        web_client = web_utils = NULL;
+    }
+}
+NSString *web_steam(NSString *call) {
+    @synchronized (@"DroidDeckSteamGuest") {
+        if (!web_client) return nil;
+        if ([call isEqual:@"client"]) return @"1";
+        if ([call isEqual:@"pipe"] && !web_pipe) {
+            web_pipe = ((int (*)(void *))slot(web_client,0))(web_client);
+            return @(web_pipe).stringValue;
+        }
+        if (!web_pipe) return nil;
+        if ([call isEqual:@"release"]) {
+            bool ok = ((bool (*)(void *,int))slot(web_client,1))(web_client,web_pipe);
+            web_pipe = 0; web_account = 0; web_user = web_apps = web_utils = NULL;
+            return @(ok).stringValue;
+        }
+        if ([call isEqual:@"connect"]) {
+            if (!web_account) web_account = ((int (*)(void *,int))slot(web_client,2))(web_client,web_pipe);
+            return @(web_account).stringValue;
+        }
+        if ([call isEqual:@"utils"]) {
+            web_utils = ((void *(*)(void *,int,const char *))slot(web_client,9))(web_client,web_pipe,"SteamUtils009");
+            return @(web_utils != NULL).stringValue;
+        }
+        if (web_utils && [call isEqual:@"appid"]) return @(((unsigned (*)(void *))slot(web_utils,9))(web_utils)).stringValue;
+        if (web_utils && [call isEqual:@"universe"]) return @(((unsigned (*)(void *))slot(web_utils,2))(web_utils)).stringValue;
+        if (!web_account) return nil;
+        if ([call isEqual:@"disconnect"]) {
+            ((void (*)(void *,int,int))slot(web_client,4))(web_client,web_pipe,web_account);
+            web_account = 0; web_user = web_apps = NULL;
+            return @"0";
+        }
+        typedef void *(*Interface)(void *,int,int,const char *);
+        if ([call isEqual:@"user"]) {
+            web_user = ((Interface)slot(web_client,5))(web_client,web_account,web_pipe,"SteamUser019");
+            return @(web_user != NULL).stringValue;
+        }
+        if ([call isEqual:@"apps"]) {
+            web_apps = ((Interface)slot(web_client,15))(web_client,web_account,web_pipe,"STEAMAPPS_INTERFACE_VERSION008");
+            return @(web_apps != NULL).stringValue;
+        }
+        if (web_user && [call isEqual:@"steamid"]) return @(((uint64_t (*)(void *))slot(web_user,2))(web_user)).stringValue;
+        if (web_user && [call isEqual:@"logged"]) return @(((bool (*)(void *))slot(web_user,1))(web_user)).stringValue;
+        if (web_user && [call isEqual:@"handle"]) return @(((int (*)(void *))slot(web_user,0))(web_user)).stringValue;
+        if (web_apps && [call isEqual:@"subscribed"]) return @(((bool (*)(void *))slot(web_apps,0))(web_apps)).stringValue;
+        if (web_apps && [call isEqual:@"owns3480"]) return @(((bool (*)(void *,unsigned))slot(web_apps,6))(web_apps,3480)).stringValue;
+        if (web_apps && [call isEqual:@"depots"]) {
+            unsigned ids[10];
+            unsigned n = ((unsigned (*)(void *,unsigned,unsigned *,unsigned))slot(web_apps,17))(web_apps,3480,ids,10);
+            if (n > 10) return nil;
+            NSMutableArray *values = [NSMutableArray array];
+            for (unsigned i=0; i<n; ++i) [values addObject:@(ids[i]).stringValue];
+            return [values componentsJoinedByString:@","];
+        }
+        if (web_apps && [call isEqual:@"installed"]) return @(((bool (*)(void *,unsigned))slot(web_apps,19))(web_apps,3480)).stringValue;
+        if (web_apps && [call isEqual:@"build"]) return @(((int (*)(void *))slot(web_apps,23))(web_apps)).stringValue;
+        if (web_apps && [call isEqual:@"low"]) return @(((bool (*)(void *))slot(web_apps,1))(web_apps)).stringValue;
+        if (web_apps && [call isEqual:@"cafe"]) return @(((bool (*)(void *))slot(web_apps,2))(web_apps)).stringValue;
+        if (web_apps && [call isEqual:@"owner"]) return @(((uint64_t (*)(void *))slot(web_apps,20))(web_apps)).stringValue;
+        if (web_apps && [call isEqual:@"language"]) {
+            const char *s = ((const char *(*)(void *))slot(web_apps,4))(web_apps);
+            return s ? @(s) : nil;
+        }
+        return nil;
+    }
+}
 extern void leaks_game(bool starts);
 // A game's connections to Steam end with its process; here they are closed for it, in a game's own order: first the users, then the connection. What
 // Steam keeps for a user points to what it keeps for the connection, and the next game would be given what is left.
@@ -475,6 +564,11 @@ static bool has_right(NSString *name) {
 // Also for App.m: without the right, a phone with less memory gives Steam's browser too few addresses to start
 bool app_has_memory_right(void) { return has_right(@"com.apple.developer.kernel.increased-memory-limit"); }
 static bool has_room(void) {
+    extern bool shell_signed(void);
+    if (shell_signed()) {
+        tell(@"Windows games need the regular start", @"Reopen DroidDeck and start Steam with the JIT unlock to play this game.", nil, nil);
+        return false;
+    }
     task_vm_info_data_t i = {0};
     mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &n) || n < TASK_VM_INFO_REV2_COUNT) return true;
@@ -507,6 +601,14 @@ uint64_t game_pictures(void) {
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
         dispatch_async(dispatch_get_main_queue(), ^{ told(); });  // about the game before
+        extern bool shell_signed(void), web_game(NSString *, void (*)(int));
+        if (shell_signed() && argv[0] && argv[1] && argv[2]) {
+            NSString *program = @(argv[2]);
+            const char *id = value(env, "SteamAppId") ?: value(env, "STEAM_COMPAT_APP_ID");
+            probe_log("signed launch: %s %s", id ?: "-", program.lastPathComponent.UTF8String);
+            if (id && !strcmp(id, "3480") && [program.lastPathComponent caseInsensitiveCompare:@"Peggle.exe"] == NSOrderedSame)
+                return web_connect() && web_game(program, over);
+        }
         if (!has_room()) return false;
         asked_to_stop = false;
         pictures_before = game_pictures();
@@ -518,6 +620,8 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
     }
 }
 __attribute__((visibility("default"))) void game_stop(void) {
+    extern void web_stop(void);
+    web_stop();
     void (*stop)(void) = lib ? dlsym(lib, "windows_stop") : NULL;
     asked_to_stop = true;
     if (stop) stop();

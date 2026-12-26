@@ -295,7 +295,8 @@ EX void *(*helper_symbol)(const char *name, void *found);
 static bool in_helper(const void *at) {
     Dl_info i;
     if (!dladdr(at, &i) || !i.dli_fname) return false;
-    return strstr(i.dli_fname, "/MacOS/Steam Helper") || strstr(i.dli_fname, "/Chromium Embedded Framework") || strstr(i.dli_fname, "/MacOS/libtier0_s.dylib");
+    return strstr(i.dli_fname, "/MacOS/Steam Helper") || strstr(i.dli_fname, "/Chromium Embedded Framework") || strstr(i.dli_fname, "/MacOS/libtier0_s.dylib")
+        || strstr(i.dli_fname, "/Frameworks/helper.dylib") || strstr(i.dli_fname, "/Frameworks/libcef.dylib") || strstr(i.dli_fname, "/Frameworks/libhtier0.dylib");
 }
 static intptr_t answer_zero(void) { return 0; }
 // Stands in for a Mac function that neither the phone nor this library has, such as one a newer Steam starts to use.
@@ -367,7 +368,7 @@ EX int Zladdr(const void *at, Dl_info *i) {
     static __thread char path[PATH_MAX];
     int r = dladdr(at, i);
     const char *f = r ? i->dli_fname : NULL;  // Steam finds its folder through its libraries, which are kept as packaged
-    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/run/clones/"))) {
+    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/run/clones/") || (strstr(f, "/DroidDeck.app/Frameworks/") && strstr(f, ".dylib")))) {
         snprintf(path, sizeof path, "%s/%s", getenv("STEAM_BASE_FOLDER"), strrchr(f, '/') + 1);
         i->dli_fname = path;
     }

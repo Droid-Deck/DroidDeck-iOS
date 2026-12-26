@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'">
+<style>
+*{box-sizing:border-box}body{background:#0e141b;color:#f2f6fa;font:16px -apple-system;margin:0 auto;max-width:760px;padding:20px 26px;color-scheme:dark}
+header,form{display:flex;align-items:center;gap:12px}header{justify-content:space-between}small,p{color:#a5b6c5;font-size:14px}
+label,button,input{font:600 16px -apple-system;border:0;padding:12px 16px;border-radius:10px}
+label{background:#233244}button{background:#196dca;color:white}input{background:#19242f;min-width:0;flex:1}
+pre{color:#83e0c3;white-space:pre-wrap;overflow-wrap:anywhere;font:18px ui-monospace;padding:18px;background:#080e14;border-radius:12px}
+@media(max-width:500px){header{flex-wrap:wrap}label{width:100%;text-align:center}}
+</style>
+<header><div><strong id="name">Choose a program</strong><br><small>x86-64 · PE32+ · WebAssembly</small></div>
+<label>Open .exe<input type="file" hidden id="file"></label></header>
+<p id="hint">Experimental support for small console programs that use KERNEL32.</p>
+<form><input aria-label="Standard input" id="stdin" value="123456789" autocorrect="off" autocapitalize="none"><button>Run</button></form>
+<pre id="stdout">Waiting for a program</pre><small id="detail"></small>
+<script>
+/*runtime*/
+const sample="/*sample*/";
+let program;
+async function execute() {
+    if(!program) return;
+    detail.textContent="";
+    try {
+        const r=await runWindows(program,stdin.value);
+        stdout.textContent=r.output || "(no output)";
+        detail.textContent="Exit "+r.exit+"  ·  "+r.instructions+" decoded instructions  ·  "+r.calls+" Windows calls";
+        webkit.messageHandlers.report.postMessage({exit:r.exit,instructions:r.instructions,calls:r.calls});
+    } catch(e) { stdout.textContent=String(e); }
+}
+document.querySelector("form").onsubmit=e=>{e.preventDefault();stdin.blur();execute()};
+file.onchange=async()=>{
+    const f=file.files[0];
+    if(!f)return;
+    program=null;
+    hint.textContent="Experimental support for small console programs that use KERNEL32.";
+    document.getElementById("name").textContent=f.name;
+    detail.textContent="";
+    if(f.size>16777216){stdout.textContent="Maximum file size is 16 MiB";return}
+    program=await f.arrayBuffer();
+    stdout.textContent="Press Run to start";
+};
+if(sample){
+    document.getElementById("name").textContent="crc.exe";
+    hint.textContent="Enter text to calculate its CRC32 checksum. The program reads up to 256 bytes.";
+    program=Uint8Array.from(atob(sample),c=>c.charCodeAt(0)).buffer;
+    execute();
+}
+</script>

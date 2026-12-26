@@ -199,6 +199,7 @@ typedef enum { BUTTON, STICK, CROSS, TRACKPAD } Kind;
 @property(nonatomic) UIButton *toggle, *back;
 @end
 static UIWindow *window;
+static __weak UIViewController *steamScreen;
 static ControlsView *view;
 
 static NSString *place(void) { return show_game && game_shown ? @"controlsInGames" : @"controlsInSteam"; }
@@ -238,11 +239,18 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
         a.state = [SAVED boolForKey:key] ? UIMenuElementStateOn : UIMenuElementStateOff;
         return a;
     };
-    return [UIMenu menuWithTitle:@"On-screen controls" children:@[
+    extern bool shell_signed(void);
+    extern void console_show(UIViewController *, UIWindow *);
+    NSMutableArray *items = [NSMutableArray new];
+    if (shell_signed()) [items addObject:[UIAction actionWithTitle:@"Windows console" image:[UIImage systemImageNamed:@"terminal"] identifier:nil handler:^(UIAction *a) {
+        console_show(steamScreen, window);
+    }]];
+    [items addObjectsFromArray:@[
         [UIMenu menuWithTitle:@"Size" children:@[choice(@"Small", @"controlsSize", .85), choice(@"Medium", @"controlsSize", 1), choice(@"Large", @"controlsSize", 1.15)]],
         [UIMenu menuWithTitle:@"Visibility" children:@[choice(@"Faint", @"controlsAlpha", .35), choice(@"Medium", @"controlsAlpha", .6), choice(@"Strong", @"controlsAlpha", .9)]],
         option(@"Right trackpad instead of stick", @"controlsTrackpad"), option(@"Back buttons", @"controlsBack"), option(@"Vibrate when touched", @"controlsTap"), option(@"Rumble", @"controlsRumble"),
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[option(@"Start Steam when the app opens", @"startAtOnce")]]]];
+    return [UIMenu menuWithTitle:@"On-screen controls" children:items];
 }
 - (Control *)add:(Kind)kind title:(NSString *)title low:(uint32_t)low high:(uint32_t)high at:(CGPoint)at size:(CGSize)size {
     Control *c = [Control new];
@@ -440,6 +448,8 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
 
 static void follow_keys(GCKeyboard *keyboard) {
     keyboard.keyboardInput.keyChangedHandler = ^(GCKeyboardInput *all, GCControllerButtonInput *key, GCKeyCode code, BOOL down) {
+        extern bool console_active(void);
+        if (console_active()) return;
         void (*tell)(unsigned, bool) = dlsym(RTLD_DEFAULT, "hardware_key");  // SteamInput.m, which loads after this
         if (tell) tell((unsigned)code, down);
     };
@@ -447,6 +457,7 @@ static void follow_keys(GCKeyboard *keyboard) {
 extern void gamescope_start(UIWindow *controls), gamescope_compose(bool game, int state);  // Gamescope.m
 // Main thread.
 void controls_start(UIWindow *over) {
+    steamScreen = over.rootViewController;
     tap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     window = over.windowScene ? [[ControlsWindow alloc] initWithWindowScene:over.windowScene] : [[ControlsWindow alloc] initWithFrame:over.bounds];
     window.windowLevel = UIWindowLevelNormal + 2;

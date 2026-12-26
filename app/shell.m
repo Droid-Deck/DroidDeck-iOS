@@ -240,6 +240,27 @@ void shell_notes(void) {
     note("DroidDeck %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
 }
 EX bool shell_unlocked(void) { return has_debugger(); }
+static bool signed_mode;
+EX bool shell_signed(void) { return signed_mode; }
+NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
+    if (has_debugger()) return @"Close the debugger and start DroidDeck again.";
+    signed_mode = true;
+    run_folder = NSBundle.mainBundle.bundlePath;
+    NSString *path = [run_folder stringByAppendingPathComponent:@"app.dylib"];
+    void *app = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+    if (!app) return @(dlerror());
+    note("signed mode, debugger absent, %s", prepare ? "preparing libraries" : "launching Steam");
+    if (prepare) {
+        void (*stage)(UIWindow *, NSString *) = dlsym(app, "app_stage");
+        if (!stage) return @"This build cannot prepare Steam.";
+        stage(window, valve);
+    } else {
+        void (*start)(UIWindow *, NSString *) = dlsym(app, "app_start");
+        if (!start) return @"Steam could not start.";
+        start(window, valve);
+    }
+    return nil;
+}
 // With the debugger attached: starts Steam in the window. Returns what is wrong, or nil.
 NSString *shell_start(UIWindow *window, NSString *valve) {
     // StikDebug's own script for all apps does not know CHANGE, but takes additions to itself.
