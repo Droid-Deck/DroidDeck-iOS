@@ -351,7 +351,9 @@ static void close_connections(void) {
     }
     probe_log("game: %d connections to Steam closed, %d users", closed, users);
 }
+static uint64_t watched;
 static void ended(int code) {
+    watched++;
     leaks_game(false);
     note_to_share("%s ended with %d, %zu MB of memory left", evaluator ? "install script" : "game", code, (size_t)os_proc_available_memory() >> 20);
     if (evaluator && !code && !asked_to_stop) [script_hash writeToFile:script_mark atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -531,26 +533,44 @@ static bool has_room(void) {
 }
 void game_stop(void);
 static uint64_t pictures_before;
+static double game_began;
 extern uint64_t game_pictures(void);
+// Direct3D's pictures are counted; those of older games, such as Peggle, are only known to what puts them on the screen (wine/Gamescope.m).
+static bool drew(void) {
+    int (*frames)(double *, int) = lib ? dlsym(lib, "gamescope_frames") : NULL;
+    double last;
+    return game_pictures() != pictures_before || (frames && frames(&last, 1) == 1 && last > game_began);
+}
 static void ended_early(int code) {
-    if (evaluator || asked_to_stop || game_pictures() != pictures_before) return;
+    if (evaluator || asked_to_stop || drew()) return;
     note_to_share("the game ended with %d before it drew anything", code);
     tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitHub.", @"Share the log", ^{ share_logs(); });
 }
 
-// Steam's threads have no autorelease pool.
 // How many pictures games have drawn so far, for the log
 uint64_t game_pictures(void) {
     uint64_t (*count)(void) = lib ? dlsym(lib, "windows_pictures") : NULL;
     return count ? count() : 0;
 }
+// Who reports a slow start cannot say how long it was, so the log does.
+static void watch_for_picture(uint64_t game) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (game != watched) return;
+        if (!drew()) watch_for_picture(game);
+        else note_to_share("the game drew its first picture after %.0f s", CACurrentMediaTime() - game_began);
+    });
+}
+// Steam's threads have no autorelease pool.
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
         dispatch_async(dispatch_get_main_queue(), ^{ told(); });  // about the game before
         if (!has_room()) return false;
         asked_to_stop = false;
         pictures_before = game_pictures();
+        uint64_t game = ++watched;
+        game_began = CACurrentMediaTime();
         bool good = !steam_is_stuck && run(argv, env, folder, over);
+        if (good && !evaluator) watch_for_picture(game);
         if (asked_to_stop) game_stop();  // while it was being prepared
         bool (*again)(void) = lib ? dlsym(lib, "windows_can_start") : NULL;
         if (!good && (steam_is_stuck || (again && !again()))) ask_to_close();
