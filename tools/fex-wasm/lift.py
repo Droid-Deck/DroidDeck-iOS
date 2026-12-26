@@ -33,11 +33,25 @@ def proton_helper(source, out, header):
     print("alignas(4096) static const uint8_t helper[4096] = {", ",".join(map(str, data)), "};", file=header)
 
 
+def wine_call(out, header):
+    obj = out / "wine-call.obj"
+    exe = out / "wine-call.exe"
+    run("clang-18", "-target", "x86_64-w64-mingw32", "-O2", "-c", here / "wine-call.c", "-o", obj)
+    run("lld-link-18", "-entry:entry", "-subsystem:console", "-timestamp:0", "-out:" + str(exe),
+        obj, "/usr/x86_64-w64-mingw32/lib/libntdll.a")
+    data = exe.read_bytes()
+    if hashlib.sha256(data).hexdigest() != "2469ec536b52fd78287f54ab0ca28a9316a1272e4b9a00e0d67cdbd8380b966d":
+        raise ValueError("Unexpected wine-call.exe layout")
+    print("alignas(4096) static const uint8_t guest[4096] = {", ",".join(map(str, data)), "};", file=header)
+
+
 def kernels(out, proton):
     with (out / "kernels.h").open("w") as header:
         (out / "Proton-helper-LICENSE.txt").unlink(missing_ok=True)
+        (out / "wine-call.exe").unlink(missing_ok=True)
         if proton:
             proton_helper(proton, out, header)
+            wine_call(out, header)
         for name, flags in (("kernel", []), ("variant", ["-DVARIANT"])):
             obj = out / (name + ".o")
             run("gcc", "-c", "-DFEX_LIFT", *flags, here / "kernel.S", "-o", obj)

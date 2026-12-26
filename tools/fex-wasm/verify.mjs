@@ -1,15 +1,35 @@
 import {decode,lower} from './adapter.mjs';
-async function compile(wabt, text, win64) {
+async function compile(wabt, text, win64, guest=null) {
   const entry = /^IR-pre (0x[0-9a-f]+):/m.exec(text);
   if (!entry) throw Error("Missing FEX entry");
   const ir = decode(text,BigInt(entry[1]));
-  const wat = lower(JSON.parse(JSON.stringify(ir)),win64);
+  const wat = lower(JSON.parse(JSON.stringify(ir)),win64,guest);
   const mod = wabt.parseWat('kernel.wat',wat);
   mod.validate();
   const {buffer} = mod.toBinary({});
   mod.destroy();
-  const {instance} = await WebAssembly.instantiate(buffer);
+  const {instance} = await WebAssembly.instantiate(buffer,guest?{pe:{memory:guest.memory}}:{});
   return {ir,buffer,instance};
+}
+
+export async function verifyWineCall(wabt,text,guest,invoke) {
+  if (guest.imports.join()!=='RtlComputeCrc32' || guest.entry!==4096) throw Error('Wrong PE fixture');
+  const {instance}=await compile(wabt,text,true,guest);
+  const view=new DataView(guest.memory.buffer);
+  const top=view.byteLength-40;
+  const stack=guest.base+BigInt(top);
+  const stop=0x76543210n;
+  view.setBigUint64(top,stop,true);
+  const {run}=instance.exports;
+  const [target,sp,,initial,ptr,length,next,link]=run(0n,stack,0n);
+  if (target!==1n || sp!==stack-48n || !next || link!==view.getBigUint64(top-48,true) ||
+      link!==guest.base+BigInt(guest.entry+25) || ptr<guest.base || length>4096n ||
+      ptr+length>guest.base+BigInt(guest.image.length)) throw Error('Invalid Win64 call frame');
+  const data=new Uint8Array(view.buffer,Number(ptr-guest.base),Number(length));
+  const value=await invoke(Number(initial),Array.from(data));
+  const [pc,end,exit]=run(next,sp+8n,BigInt(value));
+  if (pc!==stop || end!==stack+8n || exit!==0n) throw Error('Wine call or guest return failed');
+  return {exit:Number(exit),crc:value};
 }
 
 export async function verifyHelper(wabt,text) {

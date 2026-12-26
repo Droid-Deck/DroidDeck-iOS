@@ -5,7 +5,8 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import wabt from 'wabt';
 import {decode,lower} from './adapter.mjs';
-import {verify,verifyHelper} from './verify.mjs';
+import {verify,verifyHelper,verifyWineCall} from './verify.mjs';
+import vm from 'node:vm';
 
 const live = process.argv.includes('--lift') ? resolve(process.argv[process.argv.indexOf('--lift')+1]) : null;
 process.chdir(fileURLToPath(new URL('.',import.meta.url)));
@@ -25,6 +26,18 @@ if (live && process.argv.includes('--proton')) {
   const helper = execFileSync(resolve(live,'lift'),['helper'],{encoding:'utf8'});
   console.log('Proton',await verifyHelper(compiler,helper));
   await assert.rejects(verifyHelper(compiler,helper.replace('EQ,','INVALID,')),/Unsupported/);
+  const call=execFileSync(resolve(live,'lift'),['call'],{encoding:'utf8'});
+  const load=vm.runInThisContext(read('../../app/win64.js')+'\nloadWindowsImage');
+  const file=Uint8Array.from(readFileSync(resolve(live,'wine-call.exe'))).buffer;
+  const guest=load(file,'ntdll.dll',['RtlComputeCrc32']);
+  const expected=await verifyWineCall(compiler,call,guest,async (seed,data)=>{
+    assert.equal(seed,0);
+    assert.equal(Buffer.from(data).toString(),'123456789');
+    return 0xcbf43926;
+  });
+  assert.equal(expected.exit,0);
+  await assert.rejects(verifyWineCall(compiler,call,guest,async()=>0),/guest return failed/);
+  console.log('Win64 call and return ABI passed');
 }
 for (const pair of fixtures) console.log(await verify(compiler,...pair));
 await assert.rejects(verify(compiler,other,expected),/Mismatch/);

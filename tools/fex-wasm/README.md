@@ -39,11 +39,17 @@ $env:LOCAL_WINDOWS_PACK = "build/wine-pinned.zip"
 $env:LOCAL_SIGNED_PE = "build/pe"
 ```
 
-Use those options alongside LOCAL_FEX_LIFT. The normal local installer signs the three additional dylibs. The packer excludes this route from CI. Keep the generated files in the ignored build directory.
+Use those options alongside LOCAL_FEX_LIFT built with `--proton`. Keep the generated wine-call.exe and Proton-helper-LICENSE.txt beside the dylib. The normal local installer signs the three additional dylibs. The packer excludes this route from CI. Keep the generated files in the ignored build directory.
 
 The linker preserves the pinned ARM64EC PE header, executable bytes and relative section locations. It translates internal data DIR64 entries to ordinary dyld rebases. The diagnostic verifies each pointer after loading, checks Wine's RtlCompareMemory and RtlComputeCrc32 and fills ten ntdll auxiliary import slots in Proton's two images. The lsteamclient RtlImageNtHeader stub is validated against the expected ARM64 instruction sequence and slot before packaging. No executable code is written at runtime.
 
-This tests only the pinned build and one instance of each module. The remaining data sections share a writable, non-executable segment. The probe skips normal Wine process startup, TLS, exceptions, other import libraries, per-process data isolation and FEX transitions. It never calls the Windows entry points. Real startup still needs those facilities from Wine and Madeira.
+This tests only the pinned build and one instance of each module. The remaining data sections share a writable, non-executable segment. The probe skips normal Wine process startup, TLS, exceptions, other import libraries and per-process data isolation. It never calls the Proton entry points. Real startup still needs those facilities from Wine and Madeira.
+
+### Translated Win64 call into Wine
+
+`--proton` also compiles wine-call.c with clang-18, lld-link-18 and the MinGW-w64 ntdll import library. The test pins the entire PE32+ file because the executable section offset and continuation are specific to that build. FEX reads the entry directly from the embedded PE. The console's PE mapper places the same bytes in Wasm memory at the guest RVAs and binds the sole import to a numeric ID. The emitter uses FEX's ExitFunction Call and its continuation block to suspend and resume the guest.
+
+Only RtlComputeCrc32 is exposed. The validated call frame supplies RCX, RDX, R8 and RSP. WebKit sends a copy of at most 4096 bytes over a local message handler. The app calls signed Wine, then WebKit returns the result in RAX and resumes the translated caller. The caller XORs the result with the expected checksum. The test checks its status, stack and return address. This is a one-call test with a private guest stack. The Node harness substitutes a known result and checks that a wrong reply fails. Only the phone test calls Wine.
 
 ## Captured pre-optimization IR to WebAssembly
 

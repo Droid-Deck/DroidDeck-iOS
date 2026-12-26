@@ -29,7 +29,7 @@ struct Image final : FEXCore::HLE::SyscallHandler {
 extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned index) {
     static const uint8_t *const programs[] = {kernel, variant,
 #ifdef PROTON_HELPER
-        helper,
+        helper, guest + 0x400,
 #endif
     };
     if (index >= std::size(programs)) return nullptr;
@@ -41,7 +41,8 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
         return true;
     }();
     (void)initialized;
-    Image image{uintptr_t(programs[index])};
+    const auto ip = uintptr_t(programs[index]);
+    Image image{ip & ~uintptr_t(4095)};
     FEXCore::HostFeatures features{};
     features.SupportsFlagM = true;
     auto context = fextl::make_unique<FEXCore::Context::ContextImpl>(features);
@@ -60,13 +61,14 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
     thread.OpDispatcher->SetMultiblock(true);
     thread.FrontendDecoder = fextl::make_unique<FEXCore::Frontend::Decoder>(&thread);
     thread.PassManager = fextl::make_unique<FEXCore::IR::PassManager>();
-    auto block = context->GenerateIR(&thread,image.base,false,64);
+    auto block = context->GenerateIR(&thread,ip,false,64);
     if (!block.IRView || thread.CPUBackend) return nullptr;
     if (index == 2 && (block.TotalInstructions != 9 || block.TotalInstructionsLength != 23)) return nullptr;
+    if (index == 3 && (block.TotalInstructions != 8 || block.TotalInstructionsLength != 35)) return nullptr;
     if (index < 2 && (block.TotalInstructions != 14 ||
         block.TotalInstructionsLength != (index ? variant_size : kernel_size))) return nullptr;
     fextl::stringstream out;
-    out << "IR-pre 0x" << std::hex << image.base << std::dec << ":\n";
+    out << "IR-pre 0x" << std::hex << ip << std::dec << ":\n";
     FEXCore::IR::Dump(&out,&*block.IRView);
     static fextl::string result;
     result = out.str();
@@ -76,9 +78,9 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
 // No generated ARM code should ever reach the instruction cache.
 extern "C" void __clear_cache(void *, void *) { std::abort(); }
 #else
-int main(int argc, char **) {
+int main(int argc, char **argv) {
     if (argc == 2) {
-        auto text = fex_lift(2);
+        auto text = fex_lift(!strcmp(argv[1],"call") ? 3 : 2);
         if (!text) return 1;
         std::puts(text);
         return 0;

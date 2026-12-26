@@ -1,5 +1,5 @@
 // PE32+ console subset. Guest addresses stay in a private WASM linear memory.
-async function runWindows(file, input, frontend) {
+function loadWindowsImage(file, dll, symbols) {
     const fail = message => { throw new Error(message); };
     if(file.byteLength < 64 || file.byteLength > 16*1024*1024) fail("Unsupported file size");
     const pe = new DataView(file);
@@ -31,15 +31,22 @@ async function runWindows(file, input, frontend) {
     const imports = [];
     for(let d=u32Header(1), n=0; d && u32(d+12); d+=20) {
         if(++n>64) fail("Too many import tables");
-        if(string(u32(d+12)).toLowerCase()!=="kernel32.dll") fail("Only KERNEL32 console imports are supported.");
+        if(string(u32(d+12)).toLowerCase()!==dll) fail("Unsupported import library");
         let from = u32(d) || u32(d+16), to = u32(d+16);
         for(;u32(from); from+=8,to+=8) {
             const name = string(u32(from)+2);
-            if(imports.length>=64 || !["GetStdHandle","WriteFile","ReadFile","ExitProcess"].includes(name))
+            if(imports.length>=64 || !symbols.includes(name))
                 fail("Unsupported import: "+name);
             view.setBigUint64(to,BigInt(imports.push(name)),true);
         }
     }
+    return {image,view,u32,imports,base,entry,sections,memory,pages};
+}
+
+async function runWindows(file, input, frontend) {
+    const fail = message => { throw new Error(message); };
+    const {image,view,u32,imports,base,entry,sections,memory,pages} =
+        loadWindowsImage(file, "kernel32.dll", ["GetStdHandle","WriteFile","ReadFile","ExitProcess"]);
     let output = "", consumed = 0, calls = 0;
     const stdin = new TextEncoder().encode(input);
     const exit = {};

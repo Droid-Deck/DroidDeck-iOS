@@ -4,6 +4,15 @@
 extern void shell_note(const char *, ...);
 extern bool shell_unlocked(void);
 
+static uint32_t (*wineCRC)(uint32_t, const void *, int);
+
+bool signed_pe_crc(uint32_t initial, NSData *bytes, uint32_t *value) {
+    if (!wineCRC || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE") || bytes.length > 4096) return false;
+    *value = wineCRC(initial, bytes.bytes, (int)bytes.length);
+    shell_note("Wine call: %zu bytes, CRC32 %08X, debugger %d", (size_t)bytes.length, *value, shell_unlocked());
+    return true;
+}
+
 static uint8_t *image(NSDictionary *module, unsigned *rebased) {
     NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:module[@"library"]];
     void *lib = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
@@ -67,6 +76,7 @@ static NSString *checkImages(NSDictionary *index) {
     if (!header || bound != 10) return @" · Missing Wine imports";
     if (!steam || header(steam) != steam + [modules[@"steam.exe"][@"header"] unsignedIntegerValue])
         return @" · Proton header check failed";
+    wineCRC = crc;
     shell_note("Signed PE: %u rebases, %u imports, Proton stub OK, CRC32 CBF43926, debugger %d", rebased, bound, shell_unlocked());
     return [NSString stringWithFormat:@" · ARM64EC ntdll CRC32 passed · %u rebases · %u imports", rebased, bound];
 }

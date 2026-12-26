@@ -4,18 +4,41 @@
 
 extern bool shell_unlocked(void);
 extern NSString *signed_pe_probe(void);
+extern bool signed_pe_crc(uint32_t, NSData *, uint32_t *);
 extern void shell_note(const char *, ...);
 static _Atomic(bool) active;
 __attribute__((visibility("default"))) bool console_active(void) { return active; }
 
-@interface ConsoleReport : NSObject <WKScriptMessageHandler>
+@interface ConsoleReport : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
 @end
 @implementation ConsoleReport
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
+                replyHandler:(void (^)(id, NSString *))reply {
+    NSDictionary *call = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
+    NSArray *data = call[@"data"];
+    if (![data isKindOfClass:NSArray.class] || data.count > 4096 || ![call[@"seed"] isKindOfClass:NSNumber.class]) {
+        reply(nil, @"Invalid Wine call");
+        return;
+    }
+    NSMutableData *bytes = [NSMutableData dataWithLength:data.count];
+    uint8_t *dst = bytes.mutableBytes;
+    for (id byte in data) {
+        if (![byte isKindOfClass:NSNumber.class] || [byte unsignedIntegerValue] > 255) {
+            reply(nil, @"Invalid guest byte");
+            return;
+        }
+        *dst++ = [byte unsignedCharValue];
+    }
+    uint32_t result;
+    if (signed_pe_crc([call[@"seed"] unsignedIntValue], bytes, &result)) reply(@(result), nil);
+    else reply(nil, @"Signed Wine unavailable");
+}
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *record = message.body;
     if (record[@"lift"]) {
-        shell_note("FEX IR: %d bytes matched, Proton cases %d, debugger %d", [record[@"lift"] intValue], [record[@"proton"] intValue], shell_unlocked());
+        shell_note("FEX IR: %d bytes matched, Proton cases %d, Wine return %d, debugger %d", [record[@"lift"] intValue],
+                   [record[@"proton"] intValue], [record[@"returned"] intValue], shell_unlocked());
         return;
     }
     shell_note("Win64 console: %d instructions, %d calls, exit %d, debugger %d, FEX %d", [record[@"instructions"] intValue],
@@ -68,6 +91,7 @@ static NSString *probeWine(void) {
             NSMutableArray *dumps = [NSMutableArray array];
             NSString *wine;
             unsigned count = [NSBundle.mainBundle pathForResource:@"Proton-helper-LICENSE" ofType:@"txt"] ? 3 : 2;
+            if ([NSBundle.mainBundle pathForResource:@"signed-pe" ofType:@"json"]) count = 4;
             @synchronized (WinConsole.class) {
                 wine = probeWine();
                 static void *handle;
@@ -100,6 +124,8 @@ static NSString *probeWine(void) {
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [cfg.userContentController addScriptMessageHandler:[ConsoleReport new] name:@"report"];
+    if ([NSBundle.mainBundle pathForResource:@"signed-pe" ofType:@"json"])
+        [cfg.userContentController addScriptMessageHandlerWithReply:[ConsoleReport new] contentWorld:WKContentWorld.pageWorld name:@"wineCRC"];
     WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
     self.view = web;
     self.title = @"Windows console";

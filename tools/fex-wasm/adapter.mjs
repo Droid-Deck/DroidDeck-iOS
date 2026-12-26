@@ -11,7 +11,7 @@ export function decode(dump, address) {
   return {version:1, ops};
 }
 
-export function lower({version, ops}, win64=false) {
+export function lower({version, ops}, win64=false, guest=null) {
   if (version !== 1) throw Error('Unknown IR version');
   const blocks = ops.filter(x=>x.op==='BeginBlock').map(x=>x.args[0]);
   if (!blocks.length || (!win64 && blocks.length!==2)) throw Error('Expected loop and exit');
@@ -28,10 +28,16 @@ export function lower({version, ops}, win64=false) {
   };
   const c = n => '(i64.const '+n+')';
   const u32 = e => '(i64.and '+e+' '+c('0xffffffff')+')';
-  const addr = e => '(i32.wrap_i64 '+e+')';
-  set(win64?'r1':'r0', '(i64.extend_i32_u (local.get $seed))');
-  set(win64?'r2':'r1', '(i64.extend_i32_u (local.get $count))');
-  set('r4', c(8192));
+  const addr = e => '(i32.wrap_i64 '+(guest?'(i64.sub '+e+' '+c(guest.base)+')':e)+')';
+  if (guest) {
+    set('r0','(local.get $rax)');
+    set('r4','(local.get $rsp)');
+    set('r8',c(0));
+  } else {
+    set(win64?'r1':'r0', '(i64.extend_i32_u (local.get $seed))');
+    set(win64?'r2':'r1', '(i64.extend_i32_u (local.get $count))');
+    set('r4', c(8192));
+  }
   set('r7', c(4096));
   const blockId = target => {
     const index = blocks.indexOf(target);
@@ -39,7 +45,7 @@ export function lower({version, ops}, win64=false) {
     return c(index);
   };
   if (win64) {
-    set('block', c(0));
+    set('block', guest?'(local.get $resume)':c(0));
     emit('(loop $dispatch');
   }
   let zeroOnly = false;
@@ -77,6 +83,10 @@ export function lower({version, ops}, win64=false) {
         set('r'+reg,get(a));
         break;
       case 'Constant': case 'InlineConstant': put(c(imm(a))); break;
+      case 'EntrypointOffset':
+        if (!guest || width!==64) fail();
+        put(c(guest.base+BigInt(guest.entry)+BigInt(imm(a))));
+        break;
       case 'Bfe': {
         const mask=(1n<<BigInt(imm(a)))-1n;
         put('(i64.and (i64.shr_u '+get(d)+' '+c(imm(b))+') '+c(mask)+')');
@@ -107,7 +117,8 @@ export function lower({version, ops}, win64=false) {
         break;
       }
       case 'CarryInvert':
-        if (!win64 || !zeroOnly) fail();
+        if (!win64 || (!zeroOnly && !guest)) fail();
+        flagsValid=false;
         break;
       case 'RmifNZCV': case 'InvalidateFlags':
         if (win64 && (op!=='InvalidateFlags' || a!=='#0x10')) fail();
@@ -116,6 +127,11 @@ export function lower({version, ops}, win64=false) {
       case 'AddWithFlags': put(bin('add')); flagsValid=zeroOnly=false; break;
       case 'SubWithFlags': {
         zeroOnly=false;
+        if (guest && width===64) {
+          put(bin('sub'));
+          flagsValid=false;
+          break;
+        }
         if (width!==32) fail();
         put(bin('sub'));
         const x=u32(get(a)), y=u32(get(b)), z=get(id);
@@ -162,6 +178,10 @@ export function lower({version, ops}, win64=false) {
         emit('(br_if $again (i64.eqz (i64.and '+get('nzcv')+' '+c('0x40000000')+'))))');
         break;
       case 'LoadMemTSO':
+        if (guest && a==='GPR' && width===64 && args.slice(2).join()==='%Invalid,i64,SXTX,#0x1') {
+          put('(i64.load '+addr(get(b))+')');
+          break;
+        }
         if (a!=='GPR'||args.slice(2).join()!=='%Invalid,i16,SXTX,#0x1'||width!==16) fail();
         put('(i64.load16_u '+addr(get(b))+')');
         break;
@@ -182,14 +202,21 @@ export function lower({version, ops}, win64=false) {
         set(b,'(i64.add '+get(b)+' '+c(8)+')');
         break;
       case 'ExitFunction':
+        if (guest && b==='Call') {
+          emit('(return '+[get(a),get('r4'),get('r0'),get('r1'),get('r2'),get('r8'),blockId(args[3]),get(d)].join(' ')+')');
+          branches++;
+          break;
+        }
         if (b!=='Return'||returns++) fail();
-        emit('(return '+get(a)+' '+get('r4')+(win64?' '+get('r0'):'')+')');
+        emit('(return '+get(a)+' '+get('r4')+(win64?' '+get('r0'):'')+(guest?(' '+c(0)).repeat(5):'')+')');
         break;
       default: fail();
     }
   }
   if (!returns||!branches) throw Error('Incomplete control flow');
   if (win64) emit('unreachable ) unreachable');
-  return '(module (memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64'+(win64?' i64':'')+')\n'+
+  const signature = guest ? '(import "pe" "memory" (memory 1)) (func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) (result i64 i64 i64 i64 i64 i64 i64 i64)' :
+    '(memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64'+(win64?' i64':'')+')';
+  return '(module '+signature+'\n'+
     [...locals].map(k=>'(local $'+k+' i64)').join(' ')+'\n'+code.join('\n')+'))';
 }
