@@ -384,7 +384,7 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
         Control *c = [self controlAt:[t locationInView:self]];
         if (!c || c.touch) continue;
         c.touch = t; c.linger = false; c.began = CACurrentMediaTime();
-        c.click = t.timestamp - c.ended < .3;
+        c.click = c.ended > 0 && t.timestamp - c.ended < .3;
         if (c.kind != BUTTON) [self move:c to:[t locationInView:self]];
         if ([SAVED boolForKey:@"controlsTap"]) [tap impactOccurredWithIntensity:.5];
     }
@@ -417,7 +417,18 @@ static bool shown(void) { return !keyboard && [SAVED boolForKey:place()]; }
     }
     [self update];
 }
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e { [self touchesEnded:touches withEvent:e]; }
+// Only a normal tap gets the minimum press duration. UIKit may cancel
+// one thumb while the other is still operating a control.
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e {
+    for (Control *c in self.controls) {
+        if (!c.touch || ![touches containsObject:c.touch]) continue;
+        c.touch = nil;
+        c.click = c.linger = false;
+        c.ended = 0;
+        c.value = CGPointZero;
+    }
+    [self update];
+}
 @end
 
 @interface ControlsWindow : UIWindow
