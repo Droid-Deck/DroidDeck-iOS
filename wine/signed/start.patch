@@ -1,0 +1,32 @@
+--- loader_ios.c
++++ loader_ios.c
+@@ -3494,3 +3494,11 @@
+     WINE_IOS_LOG("load_ntdll...");
+-    load_ntdll();
++    {
++        extern void *dd_signed_ntdll;
++        extern void (*note)(const char *, ...);
++        note("Signed Wine: server connected, machine %x EC %d", main_image_info.Machine, is_arm64ec());
++        if (!dd_signed_ntdll || !is_arm64ec()) wine_ios_exit(71);
++        load_ntdll_functions(dd_signed_ntdll);
++        redirect_ntdll_functions(dd_signed_ntdll);
++        note("Signed Wine: dispatchers bound, TEB %d PEB %d", !!NtCurrentTeb(), !!peb);
++    }
+     WINE_IOS_LOG("load_wow64_ntdll...");
+--- server_ios.c
++++ server_ios.c
+@@ -6750,3 +6750,14 @@
+     assert( !status );
++    {
++        extern void (*note)(const char *, ...);
++        note("Signed Wine: init_process_done status %x, TEB %d PEB %d", status, !!teb, !!peb);
++        extern int (*dd_guest_main)(void);
++        PROCESS_BASIC_INFORMATION info;
++        if (status || !teb || !peb || !dd_guest_main) wine_ios_exit(72);
++        status = NtQueryInformationProcess(NtCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL);
++        note("Signed Wine: process query %x, matching PEB %d", status, !status && info.PebBaseAddress == peb);
++        if (status || info.PebBaseAddress != peb) wine_ios_exit(74);
++        wine_ios_exit(dd_guest_main());
++    }
+ #ifdef WINE_IOS
+     /* On iOS, the parent's PE code (CreateProcessInternalW) should call

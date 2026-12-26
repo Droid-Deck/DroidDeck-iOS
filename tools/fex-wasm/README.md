@@ -45,6 +45,20 @@ The linker preserves the pinned ARM64EC PE header, executable bytes and relative
 
 This tests only the pinned build and one instance of each module. The remaining data sections share a writable, non-executable segment. The probe skips normal Wine process startup, TLS, exceptions, other import libraries and per-process data isolation. It never calls the Proton entry points. Real startup still needs those facilities from Wine and Madeira.
 
+### Optional Wine process bootstrap
+
+Use a local completed Wine build from wine/make.sh for the matching Windows pack. From the repository root in PowerShell, build a second private library in an ephemeral container. The normal build volume is mounted read-only.
+
+```powershell
+New-Item -ItemType Directory -Force build/signed-wine | Out-Null
+docker run --rm -v ios-wine-work:/work:ro -v "${PWD}/wine:/from:ro" -v "${PWD}/build/signed-wine:/to" droiddeck-ios-wine bash /from/signed/build.sh
+$env:LOCAL_WINE_BOOT = "build/signed-wine"
+```
+
+Set this alongside LOCAL_SIGNED_PE and its prerequisites. The packer checks the matching windows.state and library hashes. The iPhone needs the existing Windows pack under Documents/windows and Steam's installed ARM64 Proton. A fresh copy of Proton's default prefix goes under the app's temporary directory. A private copy of the pinned Proton helper named ddsteam.exe selects the real ARM64EC Wine startup path. The probe uses the same server, process bridge, NT initialization and session cleanup as the normal game path. The loader gets signed ntdll directly. Wine checks the PEB via NtQueryInformationProcess and enters a request loop on its initial Wine thread after the server's init_process_done reply.
+
+This diagnostic intercepts the handoff before LdrInitializeThunk. It does not run Proton's main function. The separate translated wine-call.exe supplies the guest call. A successful guest return ends the Wine session. Dismissing the console cancels the loop, and an idle timeout guards against a lost WebKit client. The regular Wine build does not apply these patches.
+
 ### Translated Win64 call into Wine
 
 `--proton` also compiles wine-call.c with clang-18, lld-link-18 and the MinGW-w64 ntdll import library. The test pins the entire PE32+ file because the executable section offset and continuation are specific to that build. FEX reads the entry directly from the embedded PE. The console's PE mapper places the same bytes in Wasm memory at the guest RVAs and binds the sole import to a numeric ID. The emitter uses FEX's ExitFunction Call and its continuation block to suspend and resume the guest.

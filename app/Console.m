@@ -3,17 +3,20 @@
 #include <dlfcn.h>
 
 extern bool shell_unlocked(void);
-extern NSString *signed_pe_probe(void);
-extern bool signed_pe_crc(uint32_t, NSData *, uint32_t *);
+extern NSString *signed_pe_probe(void *wine);
+extern void signed_pe_crc(uint32_t, NSData *, void (^)(id, NSString *));
+extern void signed_pe_finish(bool success);
 extern void shell_note(const char *, ...);
 static _Atomic(bool) active;
 __attribute__((visibility("default"))) bool console_active(void) { return active; }
 
 @interface ConsoleReport : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
+@property(nonatomic) BOOL closed;
 @end
 @implementation ConsoleReport
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
                 replyHandler:(void (^)(id, NSString *))reply {
+    if (self.closed) { reply(nil, @"Console closed"); return; }
     NSDictionary *call = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
     NSArray *data = call[@"data"];
     if (![data isKindOfClass:NSArray.class] || data.count > 4096 || ![call[@"seed"] isKindOfClass:NSNumber.class]) {
@@ -29,14 +32,13 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
         }
         *dst++ = [byte unsignedCharValue];
     }
-    uint32_t result;
-    if (signed_pe_crc([call[@"seed"] unsignedIntValue], bytes, &result)) reply(@(result), nil);
-    else reply(nil, @"Signed Wine unavailable");
+    signed_pe_crc([call[@"seed"] unsignedIntValue], bytes, reply);
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-    if (![message.body isKindOfClass:NSDictionary.class]) return;
+    if (self.closed || ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *record = message.body;
     if (record[@"lift"]) {
+        signed_pe_finish([record[@"returned"] boolValue]);
         shell_note("FEX IR: %d bytes matched, Proton cases %d, Wine return %d, debugger %d", [record[@"lift"] intValue],
                    [record[@"proton"] intValue], [record[@"returned"] intValue], shell_unlocked());
         return;
@@ -62,11 +64,14 @@ static NSString *probeWine(void) {
     bool idle = running && !running() && ready && ready() && dlsym(wine, "windows_start");
     shell_note("Wine probe: idle %d, Proton tables %d, debugger %d", idle, bridge, shell_unlocked());
     if (!idle || !bridge) return @"Wine runtime check failed";
-    return [@"Wine loaded · Proton bridge exports found · No guest started" stringByAppendingString:signed_pe_probe()];
+    return [@"Wine loaded · Proton bridge exports found" stringByAppendingString:signed_pe_probe(wine)];
 }
 
 @interface WinConsole : UIViewController
 @property(nonatomic, weak) UIWindow *controls;
+@property(nonatomic) ConsoleReport *report;
+@property(atomic) BOOL cancelled;
+@property(nonatomic) BOOL lifting;
 @end
 @implementation WinConsole
 - (void)viewWillAppear:(BOOL)animated {
@@ -77,13 +82,24 @@ static NSString *probeWine(void) {
     [super viewDidAppear:animated];
     active = true;
 }
+- (void)stopLift {
+    if (!self.lifting || self.cancelled) return;
+    self.cancelled = YES;
+    self.report.closed = YES;
+    signed_pe_finish(false);
+}
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
+    [self stopLift];
     self.controls.hidden = NO;
     active = false;
 }
-- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)close {
+    [self stopLift];
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
 - (void)lift {
+    self.lifting = YES;
     self.navigationItem.leftBarButtonItem.enabled = NO;
     self.title = @"Lifting x86-64…";
     NSThread *worker = [[NSThread alloc] initWithBlock:^{
@@ -93,7 +109,9 @@ static NSString *probeWine(void) {
             unsigned count = [NSBundle.mainBundle pathForResource:@"Proton-helper-LICENSE" ofType:@"txt"] ? 3 : 2;
             if ([NSBundle.mainBundle pathForResource:@"signed-pe" ofType:@"json"]) count = 4;
             @synchronized (WinConsole.class) {
+                if (self.cancelled) return;
                 wine = probeWine();
+                if (self.cancelled) { signed_pe_finish(false); return; }
                 static void *handle;
                 if (!handle) handle = dlopen([NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"FEXLift.dylib"].fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
                 const char *(*lift)(unsigned) = handle ? dlsym(handle, "fex_lift") : NULL;
@@ -111,6 +129,8 @@ static NSString *probeWine(void) {
             json = [json stringByReplacingOccurrencesOfString:@"<" withString:@"\\u003c"];
             NSString *html = dumps.count == count ? [page stringByReplacingOccurrencesOfString:@"/*dumps*/" withString:json] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
+                if (self.cancelled) return;
+                if (!html) signed_pe_finish(false);
                 self.title = html ? @"FEX IR" : @"FEX lift failed";
                 self.navigationItem.leftBarButtonItem = nil;
                 if (html) [(WKWebView *)self.view loadHTMLString:html baseURL:nil];
@@ -123,9 +143,10 @@ static NSString *probeWine(void) {
 - (void)loadView {
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-    [cfg.userContentController addScriptMessageHandler:[ConsoleReport new] name:@"report"];
+    self.report = [ConsoleReport new];
+    [cfg.userContentController addScriptMessageHandler:self.report name:@"report"];
     if ([NSBundle.mainBundle pathForResource:@"signed-pe" ofType:@"json"])
-        [cfg.userContentController addScriptMessageHandlerWithReply:[ConsoleReport new] contentWorld:WKContentWorld.pageWorld name:@"wineCRC"];
+        [cfg.userContentController addScriptMessageHandlerWithReply:self.report contentWorld:WKContentWorld.pageWorld name:@"wineCRC"];
     WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
     self.view = web;
     self.title = @"Windows console";

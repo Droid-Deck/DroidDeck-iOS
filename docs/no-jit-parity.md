@@ -95,6 +95,19 @@ Build 0.3.61 tested three [signed ARM64EC images](../tools/fex-wasm/README.md#si
 
 On the same phone, build 0.3.62 executed [wine-call.exe](../tools/fex-wasm/wine-call.c), a pinned x86-64 PE32+ executable importing RtlComputeCrc32. FEX lifted all eight instructions including CALL and RET. WebKit ran the caller, signed ntdll computed CBF43926 over the nine guest bytes, and the Wasm continuation returned 0 with the expected stack and return address. Native Windows returned 0 on the identical file. The signed image, Wine call and guest return logs all recorded debugger 0. The FEX console's “No guest started” refers to the idle Wine process manager. The console invokes the PE entry directly.
 
-The existing windows_start in wine/Windows.m requires code_pool. Madeira's build/ntdll-unix/virtual_ios.c also uses that pool for executable ARM64EC images. The signed test demonstrates native execution for a fixed set of modules without the pool. It has no Wine process, imports beyond ntdll or Wine thread environment. One bounded, asynchronous call with copied bytes cannot cover general Windows pointers, callbacks or thread state. Keep the probe separate from game_start until the loader and guest memory transitions work without the pool.
+### Wine process and session lifecycle
+
+Build 0.3.65 ran the [private Wine bootstrap](../tools/fex-wasm/README.md#optional-wine-process-bootstrap) with the phone's Steam-installed Proton 11.0 (ARM64) default prefix copied into a fresh temporary directory. Wine recognized the pinned Proton helper as machine 8664, ARM64EC. The server accepted the initial process and thread with status 0. Both the thread and process environment blocks were present. NtQueryInformationProcess returned the expected process environment block.
+
+The diagnostic takes control after the server registers the process, before Wine dispatches LdrInitializeThunk. It runs the translated wine-call.exe separately from the initial process image. The WebKit import runs on Wine's initialized thread and the guest return ends the Wine session. The helper's own entry point still has not run.
+
+| Build | Action in the same app process | Wine session status | Cleanup | Additional open files |
+|---|---|---:|---:|---:|
+| 0.3.64 | Run, then run again | 0, 0 | 527 ms, 581 ms | 0, 0 |
+| 0.3.65 | Close during startup, then run again | 75, 0 | 553 ms, 491 ms | 0, 0 |
+
+The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
+
+The normal windows_start still requires code_pool. Madeira also uses it for executable ARM64EC images. The signed path needs the rest of the loader, per-module state, Windows thread transitions, dependencies beyond ntdll and a guest memory model that supports pointers and callbacks. Full Proton game startup, Steam integration and performance through this backend remain open.
 
 Keep Steam and its controller layout decisions in the existing app. The signed game window participates in the same composition state machine as the native window. [Build notes](signed-steam.md) cover the separate 32-bit Wine and x86-64 console experiments. General Windows support still needs a compatible execution engine, OS calls, threads, graphics and Steam IPC.

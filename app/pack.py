@@ -43,6 +43,9 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         with open(os.environ["WIN64_SAMPLE"], "rb") as f:
             page = page.replace(b"/*sample*/", base64.b64encode(f.read()))
     add("console.html", page.replace(b"/*sample*/", b""), 0o644)
+    bootstrap = os.environ.get("LOCAL_WINE_BOOT")
+    if bootstrap and not os.environ.get("LOCAL_SIGNED_PE"):
+        raise RuntimeError("Wine bootstrap requires signed PE images")
     if os.environ.get("LOCAL_SIGNED_PE") and not os.environ.get("LOCAL_WINDOWS_PACK"):
         raise RuntimeError("Signed images need the matching Windows pack")
     if os.environ.get("LOCAL_WINDOWS_PACK"):
@@ -53,7 +56,18 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             if hashlib.sha256(pack.read()).hexdigest() != manifest["sha256"]:
                 raise ValueError("Windows pack does not match windows-pack.json")
             with zipfile.ZipFile(pack) as windows:
-                add("Frameworks/libwindows.dylib", windows.read("libwindows.dylib"), 0o755)
+                if bootstrap:
+                    library = (Path(bootstrap) / "libwindows.dylib").read_bytes()
+                    state = (Path(bootstrap) / "windows.state").read_bytes()
+                    pair = [hashlib.sha256(data).hexdigest() + "  " + name
+                            for data, name in ((library, "libwindows.dylib"), (state, "windows.state"))]
+                    if pair != (Path(bootstrap) / "signed-wine.sha256").read_text().splitlines():
+                        raise ValueError("Wine library and session state map must come from the same build")
+                    add("Frameworks/libwindows.dylib", library, 0o755)
+                    add("windows.state", state, 0o644)
+                    add("steam-helper.bin", windows.read("arm64ec-windows/steam.exe"), 0o644)
+                else:
+                    add("Frameworks/libwindows.dylib", windows.read("libwindows.dylib"), 0o755)
         if os.environ.get("LOCAL_SIGNED_PE"):
             folder = Path(os.environ["LOCAL_SIGNED_PE"])
             raw = (folder / "signed-pe.json").read_bytes()

@@ -1,0 +1,36 @@
+--- Windows.m
++++ Windows.m
+@@ -211,1 +211,7 @@
++void *dd_signed_ntdll;
++int (*dd_guest_main)(void);
++__attribute__((visibility("default"))) void signed_windows_ntdll(void *base, int (*entry)(void)) {
++    dd_signed_ntdll = base;
++    dd_guest_main = entry;
++}
+ __attribute__((visibility("default"))) bool windows_start(const char *files, const char *prefix, const char *program, const char *arguments, const char *start_in, char *const env[], void *client,
+@@ -221,3 +228,3 @@
+     stop_programs_wanted = 0;
+-    if (!code_pool()) { restore(); return false; }
++    if (!dd_signed_ntdll || getenv("WINE_IOS_JIT_SIZE")) { restore(); return false; }
+     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+@@ -248,3 +255,3 @@
+     setenv("DXMT_CENSUS_THROTTLE", "1", 0);  // DXMT's report on its memory every 10 seconds, not several times a second between frames
+-    swap_file();
++    setenv("MADEIRA_NO_UNIXCALL_DIRECT", "1", 1);
+     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
+@@ -257,3 +264,3 @@
+     winios_display_mode_changed(atoi(getenv("MADEIRA_SCREEN_W")), atoi(getenv("MADEIRA_SCREEN_H")));
+-    dispatch_async(dispatch_get_main_queue(), ^{ game_window_show(); });
++    note("Signed Wine: starting server");
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+@@ -264,3 +271,3 @@
+         if (bad || !wineserver_ready) note("windows: the server did not start (%d)", bad = bad ? bad : -1);
+-        else { give_room(); bad = wine_process_start(place); }
++        else { note("Signed Wine: server ready"); bad = wine_process_start(place); }
+         note("windows: %s in %s: %s", getenv("MADEIRA_EXE"), place, bad ? "did not start" : "started");
+@@ -270,5 +277,2 @@
+         session_end(restore);
+-        code_pool_empty();
+-        keep_room();
+-        dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
+         free(place);

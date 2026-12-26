@@ -5,12 +5,81 @@ extern void shell_note(const char *, ...);
 extern bool shell_unlocked(void);
 
 static uint32_t (*wineCRC)(uint32_t, const void *, int);
+static NSCondition *sessionCondition(void) {
+    static NSCondition *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSCondition new]; });
+    return lock;
+}
+static NSString *sessionRoot;
+static BOOL ready, stopping, ended = YES;
+static int guestStatus;
+static void (^request)(void);
+static uint8_t *ntdllData;
+static NSData *initialData;
 
-bool signed_pe_crc(uint32_t initial, NSData *bytes, uint32_t *value) {
-    if (!wineCRC || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE") || bytes.length > 4096) return false;
-    *value = wineCRC(initial, bytes.bytes, (int)bytes.length);
-    shell_note("Wine call: %zu bytes, CRC32 %08X, debugger %d", (size_t)bytes.length, *value, shell_unlocked());
-    return true;
+void signed_pe_finish(bool success) {
+    NSCondition *condition = sessionCondition();
+    [condition lock];
+    if (!ended && !stopping) {
+        stopping = YES;
+        guestStatus = success && ready ? 0 : 75;
+        [condition broadcast];
+    }
+    [condition unlock];
+}
+
+static int guestMain(void) {
+    @autoreleasepool {
+        NSCondition *condition = sessionCondition();
+        [condition lock];
+        ready = YES;
+        [condition broadcast];
+        while (!stopping || request) {
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
+            while (!request && !stopping) {
+                if (![condition waitUntilDate:deadline] && !request && !stopping) {
+                    stopping = YES;
+                    guestStatus = 76;
+                }
+            }
+            void (^work)(void) = request;
+            request = nil;
+            if (work) {
+                [condition unlock];
+                work();
+                [condition lock];
+            }
+        }
+        ready = NO;
+        int status = guestStatus;
+        [condition unlock];
+        return status;
+    }
+}
+
+void signed_pe_crc(uint32_t initial, NSData *bytes, void (^reply)(id, NSString *)) {
+    if (!wineCRC || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE") || bytes.length > 4096) {
+        reply(nil, @"Signed Wine unavailable");
+        return;
+    }
+    BOOL live = [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"] != nil;
+    void (^work)(void) = ^{
+        uint32_t value = wineCRC(initial, bytes.bytes, (int)bytes.length);
+        shell_note("Wine call: %zu bytes, CRC32 %08X, Wine thread %d, debugger %d",
+                   (size_t)bytes.length, value, live, shell_unlocked());
+        dispatch_async(dispatch_get_main_queue(), ^{ reply(@(value), nil); });
+    };
+    if (!live) { work(); return; }
+    NSCondition *condition = sessionCondition();
+    [condition lock];
+    BOOL accepted = ready && !stopping && !request;
+    if (accepted) {
+        request = work;
+        [condition signal];
+    }
+    [condition unlock];
+    if (!accepted) reply(nil, @"Wine guest thread unavailable");
 }
 
 static uint8_t *image(NSDictionary *module, unsigned *rebased) {
@@ -35,6 +104,81 @@ static uint8_t *image(NSDictionary *module, unsigned *rebased) {
     return base;
 }
 
+static void bootstrapEnded(int code) {
+    NSCondition *condition = sessionCondition();
+    shell_note("Signed Wine: session ended %d, debugger %d", code, shell_unlocked());
+    [condition lock];
+    memcpy(ntdllData, initialData.bytes, initialData.length);
+    [NSFileManager.defaultManager removeItemAtPath:sessionRoot error:nil];
+    sessionRoot = nil;
+    ended = YES;
+    ready = NO;
+    [condition broadcast];
+    [condition unlock];
+}
+
+static NSString *bootstrap(void *wine, uint8_t *nt) {
+    void (*provide)(void *, int (*)(void)) = dlsym(wine, "signed_windows_ntdll");
+    if (!provide) return @"";
+    NSCondition *condition = sessionCondition();
+    [condition lock];
+    BOOL busy = !ended;
+    [condition unlock];
+    if (busy) return @" · Wine is still stopping";
+    bool (*start)(const char *, const char *, const char *, const char *, const char *, char *const *,
+                  void *, void (*)(const char *, ...), void (*)(int)) = dlsym(wine, "windows_start");
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0];
+    NSString *common = [support stringByAppendingPathComponent:@"home/Steam/steamapps/common"];
+    NSString *share = nil;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:common error:nil]) {
+        if (![name hasPrefix:@"Proton "]) continue;
+        NSString *path = [[common stringByAppendingPathComponent:name] stringByAppendingPathComponent:@"files/share"];
+        if ([fm fileExistsAtPath:[path stringByAppendingPathComponent:@"default_pfx_arm64/system.reg"]]) { share = path; break; }
+    }
+    if (!share || !start) return @" · Wine bootstrap unavailable";
+    NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString *prefix = [root stringByAppendingPathComponent:@"pfx"];
+    NSString *files = [root stringByAppendingPathComponent:@"windows"];
+    NSString *own = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"windows"];
+    NSString *system = [prefix stringByAppendingPathComponent:@"drive_c/windows/system32"];
+    if (![fm createDirectoryAtPath:files withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![fm copyItemAtPath:[share stringByAppendingPathComponent:@"default_pfx_arm64"] toPath:prefix error:nil]) {
+        [fm removeItemAtPath:root error:nil];
+        return @" · Prefix staging failed";
+    }
+    for (NSString *dir in @[@"arm64ec-windows", @"aarch64-windows", @"i386-windows", @"compat"])
+        [fm createSymbolicLinkAtPath:[files stringByAppendingPathComponent:dir] withDestinationPath:[own stringByAppendingPathComponent:dir] error:nil];
+    [fm createSymbolicLinkAtPath:[files stringByAppendingPathComponent:@"nls"] withDestinationPath:[share stringByAppendingPathComponent:@"wine/nls"] error:nil];
+    if (![fm copyItemAtPath:[NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"]
+                    toPath:[files stringByAppendingPathComponent:@"windows.state"] error:nil] ||
+        ![fm copyItemAtPath:[NSBundle.mainBundle pathForResource:@"steam-helper" ofType:@"bin"]
+                    toPath:[system stringByAppendingPathComponent:@"ddsteam.exe"] error:nil]) {
+        [fm removeItemAtPath:root error:nil];
+        return @" · Wine files unavailable";
+    }
+    provide(nt, guestMain);
+    [condition lock];
+    sessionRoot = root;
+    ended = stopping = ready = NO;
+    guestStatus = 75;
+    [condition unlock];
+    char *env[] = {"NO_SWAP_FILE=1", NULL};
+    if (!start(files.fileSystemRepresentation, prefix.fileSystemRepresentation, "C:\\windows\\system32\\ddsteam.exe",
+               "", "C:\\windows", env, NULL, shell_note, bootstrapEnded)) {
+        bootstrapEnded(77);
+        return @" · Wine startup rejected";
+    }
+    [condition lock];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (!ended && !ready && [condition waitUntilDate:deadline]) {}
+    BOOL started = ready;
+    if (!started) stopping = YES;
+    [condition unlock];
+    return started ? @" · Wine process initialized" : @" · Wine startup failed";
+}
+
+static uint8_t *nativeNT;
 static NSString *checkImages(NSDictionary *index) {
     NSDictionary *modules = index[@"modules"], *checks = index[@"checks"];
     unsigned rebased = 0, bound = 0;
@@ -77,11 +221,14 @@ static NSString *checkImages(NSDictionary *index) {
     if (!steam || header(steam) != steam + [modules[@"steam.exe"][@"header"] unsignedIntegerValue])
         return @" · Proton header check failed";
     wineCRC = crc;
+    nativeNT = nt;
+    ntdllData = nt + end;
+    initialData = [NSData dataWithBytes:ntdllData length:[modules[@"ntdll.dll"][@"size"] unsignedIntegerValue] - end];
     shell_note("Signed PE: %u rebases, %u imports, Proton stub OK, CRC32 CBF43926, debugger %d", rebased, bound, shell_unlocked());
     return [NSString stringWithFormat:@" · ARM64EC ntdll CRC32 passed · %u rebases · %u imports", rebased, bound];
 }
 
-NSString *signed_pe_probe(void) {
+NSString *signed_pe_probe(void *wine) {
     NSString *path = [NSBundle.mainBundle pathForResource:@"signed-pe" ofType:@"json"];
     if (!path || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE")) return @"";
     static NSString *result;
@@ -91,5 +238,5 @@ NSString *signed_pe_probe(void) {
         NSDictionary *index = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         result = index ? checkImages(index) : @" · Invalid signed PE index";
     });
-    return result;
+    return nativeNT ? [result stringByAppendingString:bootstrap(wine, nativeNT)] : result;
 }
