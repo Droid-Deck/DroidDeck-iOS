@@ -37,8 +37,24 @@ if (live && process.argv.includes('--proton')) {
   });
   assert.equal(expected.exit,0);
   const mapped=execFileSync(resolve(live,'lift'),['mapped'],{encoding:'utf8'});
-  assert.deepEqual(await verifyWineCall(compiler,mapped,load(file,'ntdll.dll',['RtlComputeCrc32']),
-    async()=>0xcbf43926),expected);
+  const base=BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(mapped)[1])-4096n;
+  const image=new Uint8Array(guest.image.length);
+  image.set(new Uint8Array(file,0,1024));
+  for (let i=0;i<3;i++) image.set(new Uint8Array(file,1024+512*i,512),4096*(i+1));
+  const fromWine=(bytes,at=base)=>load(bytes,'ntdll.dll',['RtlComputeCrc32'],at);
+  const child=fromWine(image.buffer);
+  assert.deepEqual(await verifyWineCall(compiler,mapped,child,async (seed,data,rva)=>{
+    assert.equal(rva,8192);
+    assert.deepEqual(data,Array.from(image.slice(rva,rva+9)));
+    return 0xcbf43926;
+  }),expected);
+  assert.throws(()=>fromWine(image.buffer.slice(0,-1)),/Invalid Wine image/);
+  await assert.rejects(verifyWineCall(compiler,mapped,fromWine(image.buffer,base+4096n)),/entry disagree/);
+  const module=compiler.parseWat('mapped.wat',lower(decode(mapped,base+4096n),true,child));
+  const {instance}=await WebAssembly.instantiate(module.toBinary({}).buffer,{pe:{memory:child.memory}});
+  module.destroy();
+  for (const offset of [-0x100000000n,0x100000000n])
+    assert.throws(()=>instance.exports.run(0n,base+offset+65536n,0n),WebAssembly.RuntimeError);
   await assert.rejects(verifyWineCall(compiler,call,guest,async()=>0),/guest return failed/);
   console.log('Win64 call and return ABI passed');
 }

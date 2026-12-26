@@ -121,6 +121,8 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.86 | Proton Steam windows, signed gameclient, child, cancel, relaunch | 0, 75, 0 | 515 ms, 570 ms, 539 ms | 0, 0, 0 |
 | 0.3.86 | Standalone child regression | 0 | 541 ms | 0 |
 | 0.3.88 | Live signed Steam console, repeat, cancel, relaunch | 0, 0, 75, 0 | 520 ms, 566 ms, 515 ms, 537 ms | 0, 0, 0, 0 |
+| 0.3.89 | Mapped child snapshot, two app starts and a repeat | 0, 0, 0 | 502 ms, 539 ms, 528 ms | -1, -1, -1 |
+| 0.3.90 | Mapped snapshot inside Steam, repeat, cancel, relaunch | 0, 0, 75, 0 | 522 ms, 536 ms, 600 ms, 540 ms | 0, 0, 0, 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -141,6 +143,12 @@ Build 0.3.74 reached shcore, which called an x64 export thunk as ARM64 after Get
 Build 0.3.77 used Proton's unchanged steam_helper/steam.c compiled for ARM64EC with Wine's iOS TEB access. After the translated x86-64 test returned, Wine called the signed helper's own CRT entry. Its no-argument steam_command_handler attempted steam-runtime-steam-remote and steam through Wine's Unix interface. Madeira's iOS implementation returned STATUS_NOT_SUPPORTED (0xc00000bb). Proton returned zero in this case. That status proves neither delivery to the Steam client nor game launch. A repeat run logged both forwarding attempts but lost a concurrent WebKit result line.
 
 Build 0.3.78 logged the WebKit result before releasing Wine's thread. In both runs all 35 signed DLLs returned success during process attach, the x86-64 CRC fixture returned through FEX/Wasm, and Proton's ARM64EC entry reached both forwarding attempts with debugger 0. Both reported the same unsupported native forwarding status. Check the shell log and each run's private Madeira log with `python tools/check_signed_wine.py <shell-log> --helper --wine-log <madeira-log>`. The build test checks 6,652 ordinary imports including forwarders. It does not establish coverage of delay-loaded code.
+
+### Wine child memory in WebKit
+
+Build 0.3.89 removed the duplicate executable from the private bootstrap HTML. FEX lifted the child entry at Wine's image base plus 4096. WebKit imported a snapshot of the mapped 16 KiB PE, and the Wasm caller passed a pointer at base plus 8192. Wine verified the nine bytes against the child and read the original pointer for RtlComputeCrc32. The result was CBF43926. The stack, import slots and writes remain local to WebKit. Full guest memory synchronization remains open.
+
+All three 0.3.89 runs failed the strict descriptor count check despite returning zero. That count covers the entire app. Build 0.3.90 logged descriptor type changes. On its first run a socket closed and a regular file opened. Ownership is undetermined. The next three runs had no observed type changes. All four in one live Steam process passed the strict count, Steam connection and debugger checks. Use `--mapped` with `--steam-windows --steam-log <probe.log> --wine-log <madeira-log>` to check the last mapped pointer against Wine's image base.
 
 ### Proton Steam window thread
 

@@ -14,6 +14,8 @@ async function compile(wabt, text, win64, guest=null) {
 
 export async function verifyWineCall(wabt,text,guest,invoke) {
   if (guest.imports.join()!=='RtlComputeCrc32' || guest.entry!==4096) throw Error('Wrong PE fixture');
+  if (guest.mapped && BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(text)?.[1] ?? 0)!==guest.base+BigInt(guest.entry))
+    throw Error('Wine mapping and FEX entry disagree');
   const {instance}=await compile(wabt,text,true,guest);
   const view=new DataView(guest.memory.buffer);
   const top=view.byteLength-40;
@@ -26,7 +28,7 @@ export async function verifyWineCall(wabt,text,guest,invoke) {
       link!==guest.base+BigInt(guest.entry+25) || ptr<guest.base || length>4096n ||
       ptr+length>guest.base+BigInt(guest.image.length)) throw Error('Invalid Win64 call frame');
   const data=new Uint8Array(view.buffer,Number(ptr-guest.base),Number(length));
-  const value=await invoke(Number(initial),Array.from(data));
+  const value=await invoke(Number(initial),Array.from(data),Number(ptr-guest.base));
   const [pc,end,exit]=run(next,sp+8n,BigInt(value));
   if (pc!==stop || end!==stack+8n || exit!==0n) throw Error('Wine call or guest return failed');
   return {exit:Number(exit),crc:value};

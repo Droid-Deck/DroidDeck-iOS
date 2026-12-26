@@ -26,6 +26,15 @@ def verify_child(wine, status):
     child, parent, mapping, entry, base = values
     if not child or not parent or child == parent or not base or base != mapping or entry != base + 4096:
         raise ValueError("Inconsistent child process or entry address")
+    return base
+
+
+def verify_snapshot(text, base):
+    run = text.rsplit("Signed Wine: starting server", 1)[-1]
+    snapshot = re.search(r"Signed Wine: snapshot 16384 bytes at (0x[0-9a-f]+)", run)
+    data = re.search(r"Signed Wine: CRC input from child RVA 8192 at (0x[0-9a-f]+)", run)
+    if not snapshot or not data or snapshot.end() > data.start() or int(snapshot[1], 16) != base or int(data[1], 16) != base + 8192:
+        raise ValueError("Snapshot or CRC input does not match Wine's mapped child")
 
 
 def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False,
@@ -105,10 +114,13 @@ if __name__ == "__main__":
     mode.add_argument("--child", action="store_true", help="require Proton to launch a mapped x86-64 child")
     mode.add_argument("--steam-windows", action="store_true", help="check the child with Proton's Steam windows")
     parser.add_argument("--steam-log", type=Path, help="require live SteamClient017 connections in probe.log")
+    parser.add_argument("--mapped", action="store_true", help="match the last snapshot and CRC pointer to Wine's image base")
     args = parser.parse_args()
     if args.steam_log and not args.steam_windows:
         parser.error("--steam-log needs --steam-windows")
     args.child |= args.steam_windows
+    if args.mapped and not args.child:
+        parser.error("--mapped needs --child or --steam-windows")
     args.steam_dlls |= args.helper or args.child
     if args.steam_dlls and not args.wine_log:
         parser.error("--steam-dlls needs --wine-log")
@@ -155,7 +167,9 @@ if __name__ == "__main__":
         if args.steam_dlls and "module not found for forward" in wine:
             parser.error("Unresolved forwarded export")
         if args.child:
-            verify_child(wine, results[-1])
+            base = verify_child(wine, results[-1])
+            if args.mapped:
+                verify_snapshot(args.log.read_text(encoding="utf-8", errors="replace"), base)
         if args.helper:
             for command in ("steam-runtime-steam-remote", "steam"):
                 _, found, wine = wine.partition(f"signed Proton command forwarding: {command}\n")

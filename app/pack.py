@@ -111,7 +111,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             guest = lift.with_name("wine-call.exe").read_bytes()
             if not notice.exists() or hashlib.sha256(guest).hexdigest() != "2469ec536b52fd78287f54ab0ca28a9316a1272e4b9a00e0d67cdbd8380b966d":
                 raise ValueError("Expected the pinned Win64 call fixture and Proton build")
-            test = test.replace(b"/*guest*/", base64.b64encode(guest))
+            test = test.replace(b"/*guest*/", b"" if bootstrap else base64.b64encode(guest))
             if bootstrap:
                 add("wine-call.bin", guest, 0o644)
             test = test.replace(b"/*loader*/", (Path(app) / "win64.js").read_bytes())

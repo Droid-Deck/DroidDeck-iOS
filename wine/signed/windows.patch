@@ -39,3 +39,29 @@
 -        keep_room();
 -        dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
          free(place);
+--- Session.m
++++ Session.m
+@@ -508,1 +508,15 @@
+-static int open_files(void) { int n = 0; for (int i = 0; i < getdtablesize() && i < 10240; i++) n += fcntl(i, F_GETFD) != -1; return n; }
++static unsigned char before[FILES];
++static int open_files(bool start) {
++    int count = 0, limit = getdtablesize();
++    for (int i = 0; i < limit && i < FILES; ++i) {
++        BOOL open = fcntl(i, F_GETFD) != -1;
++        count += open;
++        if (!open && (start || !before[i])) continue;
++        struct stat s;
++        unsigned char type = open ? (fstat(i, &s) ? 255 : (s.st_mode & S_IFMT) >> 12) ?: 254 : 0;
++        if (!start && before[i] != type)
++            note("Signed Wine: fd %d type %u -> %u", i, before[i], type);
++        before[i] = type;
++    }
++    return count;
++}
+@@ -532,1 +547,2 @@
+-    files_before = open_files();
++    memset(before, 0, sizeof(before));
++    files_before = open_files(true);
+@@ -582,1 +598,1 @@
+-    note("windows: cleaned up in %.0f ms: %zu MB of heap, %llu MB of addresses, %d files (%d more open than before), %d references to Metal's objects", (CFAbsoluteTimeGetCurrent() - began) * 1000, in_heap >> 20, freed >> 20, files, open_files() - files_before, metal);
++    note("windows: cleaned up in %.0f ms: %zu MB of heap, %llu MB of addresses, %d files (%d more open than before), %d references to Metal's objects", (CFAbsoluteTimeGetCurrent() - began) * 1000, in_heap >> 20, freed >> 20, files, open_files(false) - files_before, metal);

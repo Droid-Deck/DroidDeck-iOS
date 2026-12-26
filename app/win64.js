@@ -1,5 +1,5 @@
 // PE32+ console subset. Guest addresses stay in a private WASM linear memory.
-function loadWindowsImage(file, dll, symbols) {
+function loadWindowsImage(file, dll, symbols, mappedBase = null) {
     const fail = message => { throw new Error(message); };
     if(file.byteLength < 64 || file.byteLength > 16*1024*1024) fail("Unsupported file size");
     const pe = new DataView(file);
@@ -8,7 +8,10 @@ function loadWindowsImage(file, dll, symbols) {
     const header = long(60), opt = header + 24;
     if (word(0) !== 0x5a4d || long(header) !== 0x4550 || word(header+4) !== 0x8664 ||
         word(opt) !== 0x20b || word(opt+68) !== 3) fail("Choose an x86-64 Windows console executable.");
-    const size = long(opt+56), entry = long(opt+16), base = pe.getBigUint64(opt+24,true);
+    const size = long(opt+56), entry = long(opt+16), base = mappedBase ?? pe.getBigUint64(opt+24,true);
+    const mapped = mappedBase !== null;
+    if (mapped && (file.byteLength !== size || base <= 0n || (base & 4095n) || base + BigInt(size) > 1n<<63n))
+        fail("Invalid Wine image mapping");
     if (!size || size > 16*1024*1024 || word(header+6)>96) fail("Unsupported image size");
     if(u32Header(9) || u32Header(13) || u32Header(14)) fail("TLS, delay imports and .NET are unsupported.");
     function u32Header(index) { return long(opt+112+index*8); }
@@ -17,10 +20,12 @@ function loadWindowsImage(file, dll, symbols) {
     const image = new Uint8Array(memory.buffer,0,size), view = new DataView(memory.buffer,0,size);
     const u32 = at => view.getUint32(at,true);
     const sections = [];
+    if (mapped) image.set(new Uint8Array(file));
     for(let i=0; i<word(header+6); i++) {
         const s = opt + word(header+20) + i*40;
         const start = long(s+12), bytes = long(s+16);
-        image.set(new Uint8Array(file,long(s+20),bytes),start);
+        if (start + bytes > size) fail("Invalid section range");
+        if (!mapped) image.set(new Uint8Array(file,long(s+20),bytes),start);
         if (long(s+36)&0x20000000) sections.push([start,start+bytes]);
     }
     const string = at => {
@@ -40,7 +45,7 @@ function loadWindowsImage(file, dll, symbols) {
             view.setBigUint64(to,BigInt(imports.push(name)),true);
         }
     }
-    return {image,view,u32,imports,base,entry,sections,memory,pages};
+    return {image,view,u32,imports,base,entry,sections,memory,pages,mapped};
 }
 
 async function runWindows(file, input, frontend) {

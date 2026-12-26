@@ -4,8 +4,8 @@
 
 extern bool shell_unlocked(void);
 extern NSString *signed_pe_probe(void *wine);
-extern NSString *signed_pe_lift(void *library);
-extern void signed_pe_crc(uint32_t, NSData *, void (^)(id, NSString *));
+extern NSDictionary *signed_pe_lift(void *library);
+extern void signed_pe_crc(uint32_t, NSData *, NSUInteger, void (^)(id, NSString *));
 extern void signed_pe_finish(bool success);
 extern void shell_note(const char *, ...);
 static _Atomic(bool) active;
@@ -20,7 +20,8 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     if (self.closed) { reply(nil, @"Console closed"); return; }
     NSDictionary *call = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
     NSArray *data = call[@"data"];
-    if (![data isKindOfClass:NSArray.class] || data.count > 4096 || ![call[@"seed"] isKindOfClass:NSNumber.class]) {
+    if (![data isKindOfClass:NSArray.class] || data.count > 4096 || ![call[@"seed"] isKindOfClass:NSNumber.class] ||
+        ![call[@"rva"] isKindOfClass:NSNumber.class]) {
         reply(nil, @"Invalid Wine call");
         return;
     }
@@ -33,7 +34,7 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
         }
         *dst++ = [byte unsignedCharValue];
     }
-    signed_pe_crc([call[@"seed"] unsignedIntValue], bytes, reply);
+    signed_pe_crc([call[@"seed"] unsignedIntValue], bytes, [call[@"rva"] unsignedIntegerValue], reply);
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (self.closed || ![message.body isKindOfClass:NSDictionary.class]) return;
@@ -119,7 +120,7 @@ static NSString *probeWine(void) {
                 if (!lift) shell_note("FEX IR: %s", dlerror());
                 for (unsigned i = 0; lift && i < count; ++i) {
                     if (i == 3 && [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"]) {
-                        NSString *dump = signed_pe_lift(handle);
+                        NSDictionary *dump = signed_pe_lift(handle);
                         if (dump) [dumps addObject:dump];
                         break;
                     }

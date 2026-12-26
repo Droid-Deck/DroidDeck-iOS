@@ -28,7 +28,7 @@ export function lower({version, ops}, win64=false, guest=null) {
   };
   const c = n => '(i64.const '+n+')';
   const u32 = e => '(i64.and '+e+' '+c('0xffffffff')+')';
-  const addr = e => '(i32.wrap_i64 '+(guest?'(i64.sub '+e+' '+c(guest.base)+')':e)+')';
+  const addr = e => guest ? '(call $address '+e+')' : '(i32.wrap_i64 '+e+')';
   if (guest) {
     set('r0','(local.get $rax)');
     set('r4','(local.get $rsp)');
@@ -215,7 +215,10 @@ export function lower({version, ops}, win64=false, guest=null) {
   }
   if (!returns||!branches) throw Error('Incomplete control flow');
   if (win64) emit('unreachable ) unreachable');
-  const signature = guest ? '(import "pe" "memory" (memory 1)) (func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) (result i64 i64 i64 i64 i64 i64 i64 i64)' :
+  const signature = guest ? '(import "pe" "memory" (memory 1)) '+
+    '(func $address (param $va i64) (result i32) (local.set $va (i64.sub (local.get $va) '+c(guest.base)+')) '+
+    '(if (i64.gt_u (local.get $va) (i64.const 0xffffffff)) (then unreachable)) (i32.wrap_i64 (local.get $va))) '+
+    '(func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) (result i64 i64 i64 i64 i64 i64 i64 i64)' :
     '(memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64'+(win64?' i64':'')+')';
   return '(module '+signature+'\n'+
     [...locals].map(k=>'(local $'+k+' i64)').join(' ')+'\n'+code.join('\n')+'))';

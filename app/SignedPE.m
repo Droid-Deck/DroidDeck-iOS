@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
 
 extern void shell_note(const char *, ...);
 extern bool shell_unlocked(void);
@@ -39,13 +40,28 @@ void signed_pe_finish(bool success) {
 
 static const uint8_t *childEntry;
 
-NSString *signed_pe_lift(void *library) {
+enum { entryRVA = 4096, fixtureSize = 16384 };
+
+NSDictionary *signed_pe_lift(void *library) {
     const char *(*lift)(const uint8_t *) = dlsym(library, "fex_lift_mapped");
     NSCondition *condition = sessionCondition();
     [condition lock];
-    const char *dump = ready && childEntry && lift ? lift(childEntry) : NULL;
-    NSString *result = dump ? [NSString stringWithUTF8String:dump] : nil;
-    if (result) shell_note("Signed Wine: FEX lifted mapped Win64 child entry, debugger %d", shell_unlocked());
+    NSDictionary *result = nil;
+    if (ready && !stopping && childEntry && lift) {
+        vm_address_t base = (vm_address_t)childEntry - entryRVA;
+        vm_size_t copied = 0;
+        NSMutableData *image = [NSMutableData dataWithLength:fixtureSize];
+        if (!vm_read_overwrite(mach_task_self(), base, fixtureSize, (vm_address_t)image.mutableBytes, &copied)
+            && copied == fixtureSize) {
+            const char *dump = lift(childEntry);
+            if (dump) {
+                result = @{@"ir": [NSString stringWithUTF8String:dump], @"base": @(base).stringValue,
+                           @"image": [image base64EncodedStringWithOptions:0]};
+                shell_note("Signed Wine: FEX lifted mapped Win64 child entry, debugger %d", shell_unlocked());
+                shell_note("Signed Wine: snapshot %zu bytes at %p", (size_t)copied, (void *)base);
+            }
+        }
+    }
     [condition unlock];
     return result;
 }
@@ -85,14 +101,24 @@ static int guestMain(const uint8_t *entry) {
     }
 }
 
-void signed_pe_crc(uint32_t initial, NSData *bytes, void (^reply)(id, NSString *)) {
+void signed_pe_crc(uint32_t initial, NSData *bytes, NSUInteger rva, void (^reply)(id, NSString *)) {
     if (!wineCRC || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE") || bytes.length > 4096) {
         reply(nil, @"Signed Wine unavailable");
         return;
     }
     BOOL live = [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"] != nil;
     void (^work)(void) = ^{
-        uint32_t value = wineCRC(initial, bytes.bytes, (int)bytes.length);
+        const void *input = bytes.bytes;
+        if (live) {
+            if (!childEntry || !bytes.length || rva < 0x2000 || rva >= 0x2080 || bytes.length > 0x2080 - rva ||
+                memcmp(childEntry + (rva - entryRVA), input, bytes.length)) {
+                dispatch_async(dispatch_get_main_queue(), ^{ reply(nil, @"Wine child data mismatch"); });
+                return;
+            }
+            input = childEntry + (rva - entryRVA);
+            shell_note("Signed Wine: CRC input from child RVA %zu at %p", (size_t)rva, input);
+        }
+        uint32_t value = wineCRC(initial, input, (int)bytes.length);
         shell_note("Wine call: %zu bytes, CRC32 %08X, Wine thread %d, debugger %d",
                    (size_t)bytes.length, value, live, shell_unlocked());
         dispatch_async(dispatch_get_main_queue(), ^{ reply(@(value), nil); });
