@@ -114,16 +114,15 @@ static bool unpack(NSData *zip, NSString *into, bool (^want)(NSString *name)) {
     return true;
 }
 
-// A receipt alone can survive a partial install. The game launcher consumes
-// the files inside legacycompat, not the receipt or the empty directory.
+// game_prepare copies this directory and runs the evaluator for install scripts.
+// A receipt or an unrelated surviving file alone cannot establish readiness.
 static bool windows_files(NSString *version) {
-    NSString *dir = at(version, [FOR_WINDOWS stringByAppendingPathComponent:@"legacycompat"]);
-    for (NSString *name in [FM contentsOfDirectoryAtPath:dir error:nil]) {
-        struct stat st;
-        if (!lstat([dir stringByAppendingPathComponent:name].fileSystemRepresentation, &st) &&
-            S_ISREG(st.st_mode) && st.st_size > 0) return true;
-    }
-    return false;
+    NSString *dir = at(version, FOR_WINDOWS);
+    struct stat st;
+    for (NSString *name in @[@"legacycompat/iscriptevaluator.exe", @"steamclient.dll", @"steamclient64.dll"])
+        if (lstat([dir stringByAppendingPathComponent:name].fileSystemRepresentation, &st) ||
+            !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
+    return true;
 }
 
 static NSArray<NSString *> *versions(void) {  // complete ones, newest first
@@ -176,6 +175,8 @@ static NSString *update(Tell tell) {
     files[FOR_WINDOWS] = linux_files[FOR_WINDOWS];
     hashes[FOR_WINDOWS] = linux_hashes[FOR_WINDOWS];
 
+    // A failed repair must not leave the old marker covering a partial copy.
+    if (has(version, @"complete") && ![FM removeItemAtPath:at(version, @"complete") error:nil]) return nil;
     NSString *before = versions().firstObject;
     NSArray *names = [[files.allKeys filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *p, NSDictionary *x) { return wanted(p) || [p isEqual:FOR_WINDOWS]; }]]
         sortedArrayUsingSelector:@selector(compare:)];

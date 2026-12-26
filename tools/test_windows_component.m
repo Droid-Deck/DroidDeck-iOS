@@ -65,11 +65,11 @@ void shell_note(const char *fmt, ...) {}
 
 int main(void) { @autoreleasepool {
     if (NSBundle.mainBundle.bundleIdentifier) return 2;
-    // Tiny ZIP with one test-owned text file, generated once for a deterministic fixture.
-    package = [[NSData alloc] initWithBase64EncodedString:@"UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAXAAAAbGVnYWN5Y29tcGF0L3NhbXBsZS50eHRmaXh0dXJlUEsBAhQDFAAAAAAAAAAhAO5A5QUHAAAABwAAABcAAAAAAAAAAAAAAIABAAAAAGxlZ2FjeWNvbXBhdC9zYW1wbGUudHh0UEsFBgAAAAABAAEARQAAADwAAAAAAA==" options:0];
+    // Tiny ZIP with three test-owned text files, generated once for a deterministic fixture.
+    package = [[NSData alloc] initWithBase64EncodedString:@"UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAhAAAAbGVnYWN5Y29tcGF0L2lzY3JpcHRldmFsdWF0b3IuZXhlZml4dHVyZVBLAwQUAAAAAAAAACEA7kDlBQcAAAAHAAAADwAAAHN0ZWFtY2xpZW50LmRsbGZpeHR1cmVQSwMEFAAAAAAAAAAhAO5A5QUHAAAABwAAABEAAABzdGVhbWNsaWVudDY0LmRsbGZpeHR1cmVQSwECFAMUAAAAAAAAACEA7kDlBQcAAAAHAAAAIQAAAAAAAAAAAAAAgAEAAAAAbGVnYWN5Y29tcGF0L2lzY3JpcHRldmFsdWF0b3IuZXhlUEsBAhQDFAAAAAAAAAAhAO5A5QUHAAAABwAAAA8AAAAAAAAAAAAAAIABRgAAAHN0ZWFtY2xpZW50LmRsbFBLAQIUAxQAAAAAAAAAIQDuQOUFBwAAAAcAAAARAAAAAAAAAAAAAACAAXoAAABzdGVhbWNsaWVudDY0LmRsbFBLBQYAAAAAAwADAMsAAACwAAAAAAA=" options:0];
     digest = sha256(package);
     int failed = 0;
-    for (NSString *name in @[@"offline", @"http", @"absent", @"bad-hash", @"no-mac", @"payload", @"ok", @"lost-files", @"empty"]) {
+    for (NSString *name in @[@"offline", @"http", @"absent", @"bad-hash", @"no-mac", @"payload", @"ok", @"lost-files", @"empty", @"unrelated", @"missing64", @"zero", @"denied"]) {
         scenario = name;
         dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         base = dir;
@@ -77,31 +77,45 @@ int main(void) { @autoreleasepool {
         [FM createDirectoryAtPath:at(@"41",@"") withIntermediateDirectories:YES attributes:nil error:nil];
         [FM createDirectoryAtPath:at(@"41",@"have") withIntermediateDirectories:YES attributes:nil error:nil];
         [FM createDirectoryAtPath:at(@"41",@"bins_misc_linuxarm64/legacycompat") withIntermediateDirectories:YES attributes:nil error:nil];
-        [@"previous" writeToFile:at(@"41",@"bins_misc_linuxarm64/legacycompat/sample.txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [@"previous" writeToFile:at(@"41",@"bins_misc_linuxarm64/legacycompat/iscriptevaluator.exe") atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        for (NSString *dll in @[@"steamclient.dll", @"steamclient64.dll"])
+            [@"x" writeToFile:at(@"41", [@"bins_misc_linuxarm64" stringByAppendingPathComponent:dll]) atomically:YES encoding:NSUTF8StringEncoding error:nil];
         [@"old" writeToFile:at(@"41",@"have/bins_misc_linuxarm64") atomically:YES encoding:NSUTF8StringEncoding error:nil];
         mark(@"41",@"complete"); mark(@"41",@"good");
-        BOOL repair = [name isEqual:@"lost-files"] || [name isEqual:@"empty"];
+        BOOL repair = [@[@"lost-files", @"empty", @"unrelated", @"missing64", @"zero"] containsObject:name];
         if (repair) {
             [FM createDirectoryAtPath:at(@"42",@"have") withIntermediateDirectories:YES attributes:nil error:nil];
             [digest writeToFile:at(@"42",@"have/bins_misc_linuxarm64") atomically:YES encoding:NSUTF8StringEncoding error:nil];
             if ([name isEqual:@"empty"]) [FM createDirectoryAtPath:at(@"42",@"bins_misc_linuxarm64/legacycompat") withIntermediateDirectories:YES attributes:nil error:nil];
+            if ([@[@"unrelated", @"missing64", @"zero"] containsObject:name]) {
+                NSString *dest = at(@"42",@"bins_misc_linuxarm64");
+                if (![FM copyItemAtPath:at(@"41",@"bins_misc_linuxarm64") toPath:dest error:nil]) abort();
+                NSString *lost = [dest stringByAppendingPathComponent:[name isEqual:@"missing64"] ? @"steamclient64.dll" : @"legacycompat/iscriptevaluator.exe"];
+                if (![FM removeItemAtPath:lost error:nil]) abort();
+                if ([name isEqual:@"zero"]) [NSData.data writeToFile:lost atomically:YES];
+                [@"x" writeToFile:[dest stringByAppendingPathComponent:@"legacycompat/other"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            }
             mark(@"42",@"complete");
         }
         BOOL previous = [choose() isEqual:@"41"];
         NSString *version = update(^(double part){});
         BOOL need = repair || [name isEqual:@"ok"];
         BOOL complete = has(@"42",@"complete");
-        BOOL component = has(@"42",@"have/bins_misc_linuxarm64") && has(@"42",@"bins_misc_linuxarm64/legacycompat/sample.txt");
+        BOOL component = has(@"42",@"have/bins_misc_linuxarm64") && has(@"42",@"bins_misc_linuxarm64/legacycompat/iscriptevaluator.exe");
+        if (need) {
+            for (NSString *name in @[@"legacycompat/iscriptevaluator.exe", @"steamclient.dll", @"steamclient64.dll"])
+                component &= [[NSData dataWithContentsOfFile:at(@"42", [@"bins_misc_linuxarm64" stringByAppendingPathComponent:name])] length] == 7;
+        }
         BOOL valid = previous && complete == need && (version != nil) == need && component == need && has(@"41",@"good")
             && [choose() isEqual:(need ? @"42" : @"41")];
         NSUInteger requests = downloads;
         scenario = @"ok";
-        valid &= [update(^(double part){}) isEqual:@"42"] && has(@"42",@"bins_misc_linuxarm64/legacycompat/sample.txt");
+        valid &= [update(^(double part){}) isEqual:@"42"] && has(@"42",@"bins_misc_linuxarm64/legacycompat/iscriptevaluator.exe");
         if (need) valid &= requests == downloads;
         printf("%s previous=%d complete=%d component=%d pass=%d\n",name.UTF8String,previous,complete,component,valid);
         failed += !valid;
         if (![FM removeItemAtPath:dir error:nil]) abort();
     }
-    printf("cases=9 failures=%d\n",failed);
+    printf("cases=13 failures=%d\n",failed);
     return failed != 0;
 }}
