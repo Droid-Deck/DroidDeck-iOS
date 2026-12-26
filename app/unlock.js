@@ -3,6 +3,16 @@
 const le = h => BigInt("0x" + h.match(/../g).reverse().join(""));
 const back = n => n.toString(16).padStart(16, "0").match(/../g).reverse().join("");
 const hex = n => n.toString(16);
+// StikDebug's prepare_memory_region writes 9 hex digits of each address and reports success for what it wrote elsewhere, so memory above 64 GB is
+// written to here: the last byte of a page and the first of the next one in one request, which is half as many requests as one for each page.
+const approve = (at, size) => {
+    if (at + size <= 1n << 36n) return prepare_memory_region(at, size), true;
+    for (let page = at; page < at + size; page += 0x8000n) {
+        const two = page + 0x4000n < at + size;
+        if (send_command("M" + hex(two ? page + 0x3fffn : page) + (two ? ",2:6969" : ",1:69")) !== "OK") return false;
+    }
+    return true;
+};
 log("attach: " + send_command("vAttach;" + hex(get_pid())));
 for (let done = false; !done;) {
     const stop = send_command("c");
@@ -19,7 +29,7 @@ for (let done = false; !done;) {
     let at = reg("00");
     if (what === 1n) {
         if (!at) at = BigInt("0x" + send_command("_M" + hex(size) + ",rx"));
-        prepare_memory_region(at, size);
+        if (!approve(at, size)) at = 0n;
     } else if (what === 3n) {
         const bytes = send_command("m" + hex(from) + "," + hex(size));
         if (send_command("M" + hex(at) + "," + hex(size) + ":" + bytes) !== "OK") at = 0n;

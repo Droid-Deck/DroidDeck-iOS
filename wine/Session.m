@@ -94,9 +94,23 @@ static int flags_there(uint64_t at, uint64_t size, int flags) {
     os_unfair_lock_unlock(&places_lock);
     return taken ? flags : flags | VM_FLAGS_OVERWRITE;
 }
+static bool touches_lent(uint64_t at, uint64_t size) {
+    uint64_t to = at + size;
+    return (at < lent_end && to > lent) || (at < windows_end && to > windows) || (at < fixed_end && to > fixed);
+}
+// What is lent is only emptied: unmapped, the system would put something of its own there. A range can reach into such a place from outside, as neighbours are one (mark).
 static int give_back(uint64_t at, uint64_t size) {
-    if (!session_is_lent(at) || !session_is_lent(at + size - 1)) return REAL(munmap)((void *)at, size);
-    return REAL(mmap)((void *)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED ? -1 : 0;
+    const uint64_t kept[3][2] = {{lent, lent_end}, {windows, windows_end}, {fixed, fixed_end}};
+    uint64_t to = at + size;
+    for (int i = 0; i < 3; i++) {
+        uint64_t from = MAX(at, kept[i][0]), end = MIN(to, kept[i][1]);
+        if (from >= end) continue;
+        int bad = REAL(mmap)((void *)from, end - from, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED ? -1 : 0;
+        if (at < from) bad |= give_back(at, from - at);
+        if (end < to) bad |= give_back(end, to - end);
+        return bad;
+    }
+    return REAL(munmap)((void *)at, size);
 }
 void *session_lent(size_t *size) {
     void *(*lend)(size_t *) = dlsym(RTLD_DEFAULT, "lend_to_game");
@@ -140,9 +154,9 @@ kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t
 kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
     AND_MARK(REAL(mach_vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
 }
-kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return session_is_lent(at) ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
+kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return touches_lent(at, size) ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
 kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
-kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return session_is_lent(at) ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
+kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return touches_lent(at, size) ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
 // A place that was given back where it does not show here belongs to somebody else by now: the system's malloc says so in the kind of the memory.
 static bool somebody_elses(int kind) { return (kind >= 2 && kind <= 12) || kind == VM_MEMORY_STACK; }
 static void check_places(void) {
@@ -498,8 +512,10 @@ static int files_before;
 static int standard[3];
 static void put_back_standard(void) { for (int i = 0; i < 3; i++) if (standard[i] >= 0) { REAL(dup2)(standard[i], i); REAL(close)(standard[i]); } }
 __attribute__((visibility("default"))) bool windows_can_start(void) { return !unclean; }
-extern uint64_t madeira_get_present_count(void);
-__attribute__((visibility("default"))) uint64_t windows_pictures(void) { return madeira_get_present_count(); }
+// Direct3D's and OpenGL's pictures, and those of plain windows such as a game's launcher
+extern uint64_t madeira_frame_count(void);
+extern unsigned long long winios_surface_present_count(void);
+__attribute__((visibility("default"))) uint64_t windows_pictures(void) { return madeira_frame_count() + winios_surface_present_count(); }
 bool session_begin(NSString *folder) {
     if (!started) {
         pthread_key_create(&living, leaving);

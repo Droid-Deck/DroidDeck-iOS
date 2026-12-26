@@ -43,6 +43,17 @@ static void crashed(int sig, siginfo_t *si, void *ctx) {
     void *f[60]; int deep = backtrace(f, 60);
     write(log_fd, b, n); backtrace_symbols_fd(f, deep, log_fd);
     write(notes_fd, b, n); backtrace_symbols_fd(f, deep, notes_fd);
+    // Whose memory it was, and what it allowed, is not in the stack.
+    vm_address_t at = (vm_address_t)si->si_addr;
+    vm_size_t size = 0;
+    natural_t depth = 16;
+    struct vm_region_submap_info_64 about;
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    if (!vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&about, &count) && at <= (vm_address_t)si->si_addr)
+        n = snprintf(b, sizeof b, "there: %p + %#lx, kind %u, access %d of %d\n", (void *)at, (unsigned long)size, about.user_tag, about.protection, about.max_protection);
+    else n = snprintf(b, sizeof b, "there: nothing\n");
+    write(log_fd, b, n);
+    write(notes_fd, b, n);
     signal(sig, SIG_DFL); raise(sig);
 }
 // The short log that the player can share (Setup.m). Nothing that Steam or a game writes goes there.

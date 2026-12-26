@@ -165,6 +165,11 @@ static char *const *with_settings(NSString *script, char *const env[], NSMutable
         settings[@"WINEDLLOVERRIDES"] = [others stringByAppendingString:@";d3d12,d3d12core=n"];
         if (!settings[@"VKD3D_FEATURE_LEVEL"] && !value(env, "VKD3D_FEATURE_LEVEL")) settings[@"VKD3D_FEATURE_LEVEL"] = @"12_0";  // all but tiled resources, which are asked for apart
     }
+    // Graphics memory is the phone's own, and iOS ends the app at its limit. Told of all of it, Unreal under Direct3D 12 (Severed Steel) fills past that before its menu. A choice in the launch options stays.
+    if (!value(env, "DXVK_CONFIG") && !value(env, "DXVK_CONFIG_FILE")) {
+        size_t video = MAX(((os_proc_available_memory() >> 20) / 3 + 128) / 256, 2) * 256;
+        settings[@"DXVK_CONFIG"] = [NSString stringWithFormat:@"dxgi.maxDeviceMemory = %zu; dxgi.maxSharedMemory = %zu", video, video];
+    }
     // A game that ships dgVoodoo for DirectDraw (Syberia) crashes in it on our Direct3D 11, and Wine's own DirectDraw runs it. A choice in the launch options stays.
     NSString *overrides = settings[@"WINEDLLOVERRIDES"] ?: @(value(env, "WINEDLLOVERRIDES") ?: "");
     if (![overrides containsString:@"ddraw"] && [NSFileManager.defaultManager fileExistsAtPath:[beside stringByAppendingPathComponent:@"dgVoodoo.conf"]])
@@ -183,21 +188,56 @@ static char *const *with_settings(NSString *script, char *const env[], NSMutable
     for (size_t i = 0; i < given; i++) all[n++] = strdup(env[i]);
     return all;
 }
-static void prepare_windows(void) {
+static bool prepare_windows(void) {
     bool (*prepare)(void (*)(const char *, ...)) = load() ? dlsym(lib, "windows_prepare") : NULL;
-    if (prepare) prepare(probe_log);
+    if (!prepare) { probe_log("windows: preparation unavailable"); return false; }
+    if (!prepare(probe_log)) { probe_log("windows: preparation rejected"); return false; }
+    return true;
 }
 static bool is_32bit(NSString *program);
+static bool enough_addresses(uint64_t ceiling) {
+    return ceiling >= 0x7400000000ULL;
+}
+static bool test_space(void) {
+    task_vm_info_data_t vm = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) ||
+        count < TASK_VM_INFO_REV2_COUNT) {
+        probe_log("windows: test address range unavailable");
+        return false;
+    }
+    if (enough_addresses(vm.max_address)) return true;
+    probe_log("windows: insufficient address range for test");
+    return false;
+}
+static void finish_test_setup(NSString *documents) {
+    extern void shell_leave_debugger(void);
+    if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
+}
+// The engine also reports asynchronous startup errors through this callback.
+static void test_ended(int code) {
+    probe_log("windows: test engine result %d", code);
+}
 // Development only: Documents/windows.txt runs one program without Steam. Its lines are the program, its arguments, the folder to start in and variables.
 bool game_test(void) {
     NSString *documents = windows_folder().stringByDeletingLastPathComponent;
-    NSString *text = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"windows.txt"] encoding:NSUTF8StringEncoding error:nil];
-    if (!text.length) return false;
+    NSError *error = nil;
+    NSString *text = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"windows.txt"] encoding:NSUTF8StringEncoding error:&error];
+    if (!text && [error.domain isEqual:NSCocoaErrorDomain] && error.code == NSFileReadNoSuchFileError) return false;
+    if (!text) {
+        probe_log("windows: unreadable test request");
+        finish_test_setup(documents);
+        return true;
+    }
     NSMutableArray<NSString *> *line = [NSMutableArray new];
     for (NSString *s in [text componentsSeparatedByString:@"\n"]) [line addObject:[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
     while (line.count < 3) [line addObject:@""];
-    probe_log("windows: test of %s", line[0].UTF8String);
-    prepare_windows();
+    // A handled test must never fall through to a personal Steam session.
+    if (!line[0].length || !test_space()) {
+        if (!line[0].length) probe_log("windows: missing test program");
+        finish_test_setup(documents);
+        return true;
+    }
     NSString *proton = nil, *prefix = [documents stringByAppendingPathComponent:@"windows-test"];
     NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
     for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:common error:nil])
@@ -210,9 +250,14 @@ bool game_test(void) {
     if (proton) { make_prefix(proton, prefix, nil); link_proton(proton, prefix); }
     if ([line[0] hasPrefix:@"C:"] && is_32bit([prefix stringByAppendingFormat:@"/drive_c%@", [[line[0] substringFromIndex:2] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]])) setenv("MADEIRA_WOW_HOLD_WINDOWS", "2", 1);
     // As when Steam runs: with a debugger every exception and signal stops the whole app.
-    extern void shell_leave_debugger(void);
-    if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
-    game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments, nil) : given, NULL, NULL);
+    bool prepared = prepare_windows();
+    finish_test_setup(documents);
+    if (!prepared) {
+        for (int i = 0; i < n; ++i) free(given[i]);
+        return true;
+    }
+    if (!game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments, nil) : given, NULL, test_ended))
+        probe_log("windows: test launch request rejected");
     return true;
 }
 // What Steam asks for when it starts a game with our compatibility tool: run waitforexitandrun <program> <arguments>. As with Proton, the game's Windows
@@ -374,6 +419,7 @@ extern void leaks_game(bool starts);
 // Steam keeps for a user points to what it keeps for the connection, and the next game would be given what is left.
 static void (*game_over)(int code);
 static void ended_early(int code);
+static double game_began;
 static volatile bool asked_to_stop;
 static bool evaluator;  // this is Steam's program for install scripts, not a game
 // Steam runs it before each start of a game. For a script that has run in the game's Windows folder, Windows does not have to start: its hash is kept there.
@@ -400,9 +446,12 @@ static void close_connections(void) {
     }
     probe_log("game: %d connections to Steam closed, %d users", closed, users);
 }
+static uint64_t watched;
 static void ended(int code) {
+    watched++;
     leaks_game(false);
-    note_to_share("%s ended with %d, %zu MB of memory left", evaluator ? "install script" : "game", code, (size_t)os_proc_available_memory() >> 20);
+    note_to_share("%s ended with %d after %.0f s, %zu MB of memory left", evaluator ? "install script" : "game", code, CACurrentMediaTime() - game_began,
+                  (size_t)os_proc_available_memory() >> 20);
     if (evaluator && !code && !asked_to_stop) [script_hash writeToFile:script_mark atomically:YES encoding:NSUTF8StringEncoding error:nil];
     // A game that crashed inside Steam's library may have left it locked. Steam has to hear of the end all the same.
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -577,7 +626,7 @@ static bool has_room(void) {
     bool right = has_right(@"com.apple.developer.kernel.increased-memory-limit");
     probe_log("game: %s, iOS %s, %zu MB left, addresses up to %llx, memory right %d", phone.machine, UIDevice.currentDevice.systemVersion.UTF8String,
               os_proc_available_memory() >> 20, i.max_address, right);
-    if (i.max_address >= 0x7400000000) return true;
+    if (enough_addresses(i.max_address)) return true;
     if (right) tell(@"Games can't run on this device", @"iOS gives apps fewer addresses here than Windows games need. Steam works, games don't.", nil, nil);
     else tell(@"Games can't run in this install", @"DroidDeck was installed without Apple's \u201cIncreased Memory Limit\u201d right. Steam works without it, games don't.\n\n"
               "Install the app again with a tool that gives it this right, such as iloader.", nil, nil);
@@ -586,18 +635,32 @@ static bool has_room(void) {
 void game_stop(void);
 static uint64_t pictures_before;
 extern uint64_t game_pictures(void);
+// Wine counts the pictures; some, such as Peggle's, are only known to what puts them on the screen (wine/Gamescope.m).
+static bool drew(void) {
+    int (*frames)(double *, int) = lib ? dlsym(lib, "gamescope_frames") : NULL;
+    double last;
+    return game_pictures() != pictures_before || (frames && frames(&last, 1) == 1 && last > game_began);
+}
 static void ended_early(int code) {
-    if (evaluator || asked_to_stop || game_pictures() != pictures_before) return;
+    if (evaluator || asked_to_stop || drew()) return;
     note_to_share("the game ended with %d before it drew anything", code);
     tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitHub.", @"Share the log", ^{ share_logs(); });
 }
 
-// Steam's threads have no autorelease pool.
 // How many pictures games have drawn so far, for the log
 uint64_t game_pictures(void) {
     uint64_t (*count)(void) = lib ? dlsym(lib, "windows_pictures") : NULL;
     return count ? count() : 0;
 }
+// Who reports a slow start cannot say how long it was, so the log does.
+static void watch_for_picture(uint64_t game) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (game != watched) return;
+        if (!drew()) watch_for_picture(game);
+        else note_to_share("the game drew its first picture after %.0f s", CACurrentMediaTime() - game_began);
+    });
+}
+// Steam's threads have no autorelease pool.
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
         dispatch_async(dispatch_get_main_queue(), ^{ told(); });  // about the game before
@@ -612,7 +675,10 @@ __attribute__((visibility("default"))) bool game_run(char *const argv[], char *c
         if (!has_room()) return false;
         asked_to_stop = false;
         pictures_before = game_pictures();
+        uint64_t game = ++watched;
+        game_began = CACurrentMediaTime();
         bool good = !steam_is_stuck && run(argv, env, folder, over);
+        if (good && !evaluator) watch_for_picture(game);
         if (asked_to_stop) game_stop();  // while it was being prepared
         bool (*again)(void) = lib ? dlsym(lib, "windows_can_start") : NULL;
         if (!good && (steam_is_stuck || (again && !again()))) ask_to_close();
