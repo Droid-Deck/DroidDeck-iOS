@@ -36,6 +36,9 @@ if (live && process.argv.includes('--proton')) {
     return 0xcbf43926;
   });
   assert.equal(expected.exit,0);
+  const mapped=execFileSync(resolve(live,'lift'),['mapped'],{encoding:'utf8'});
+  assert.deepEqual(await verifyWineCall(compiler,mapped,load(file,'ntdll.dll',['RtlComputeCrc32']),
+    async()=>0xcbf43926),expected);
   await assert.rejects(verifyWineCall(compiler,call,guest,async()=>0),/guest return failed/);
   console.log('Win64 call and return ABI passed');
 }

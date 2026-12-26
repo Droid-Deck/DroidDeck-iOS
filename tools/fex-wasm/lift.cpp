@@ -10,6 +10,7 @@
 #include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/fextl/sstream.h>
 #include <cstdio>
+#include <cstring>
 
 namespace {
 #include "kernels.h"
@@ -26,7 +27,7 @@ struct Image final : FEXCore::HLE::SyscallHandler {
 };
 }
 
-extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned index) {
+static const char *lift(unsigned index, const uint8_t *mapped) {
     static const uint8_t *const programs[] = {kernel, variant,
 #ifdef PROTON_HELPER
         helper, guest + 0x400,
@@ -41,7 +42,7 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
         return true;
     }();
     (void)initialized;
-    const auto ip = uintptr_t(programs[index]);
+    const auto ip = uintptr_t(mapped ? mapped : programs[index]);
     Image image{ip & ~uintptr_t(4095)};
     FEXCore::HostFeatures features{};
     features.SupportsFlagM = true;
@@ -74,11 +75,35 @@ extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned 
     result = out.str();
     return result.c_str();
 }
+
+extern "C" __attribute__((visibility("default"))) const char *fex_lift(unsigned index) {
+    return lift(index, nullptr);
+}
+
+extern "C" __attribute__((visibility("default"))) const char *fex_lift_mapped(const uint8_t *entry) {
+#ifdef PROTON_HELPER
+    if (entry && !(uintptr_t(entry) & 4095) && !std::memcmp(entry, guest + 0x400, 512))
+        return lift(3, entry);
+#endif
+    return nullptr;
+}
 #ifdef __APPLE__
 // No generated ARM code should ever reach the instruction cache.
 extern "C" void __clear_cache(void *, void *) { std::abort(); }
 #else
 int main(int argc, char **argv) {
+#ifdef PROTON_HELPER
+    if (argc == 2 && !strcmp(argv[1], "mapped")) {
+        alignas(4096) uint8_t page[4096]{};
+        std::memcpy(page, guest + 0x400, 512);
+        if (fex_lift_mapped(nullptr) || fex_lift_mapped(page + 1)) return 1;
+        auto text = fex_lift_mapped(page);
+        if (!text) return 1;
+        std::puts(text);
+        page[0] ^= 1;
+        return fex_lift_mapped(page) != nullptr;
+    }
+#endif
     if (argc == 2) {
         auto text = fex_lift(!strcmp(argv[1],"call") ? 3 : 2);
         if (!text) return 1;

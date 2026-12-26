@@ -4,8 +4,32 @@ from pathlib import Path
 import re
 
 
-def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False):
-    ucrt = ucrt or helper
+def verify_child(wine, status):
+    patterns = [
+        r'NtCreateUserProcess: image=.*wine-call\.exe"',
+        r'\[Wine child\] teb=0x[0-9a-f]+ child_peb=(0x[0-9a-f]+) \(parent_peb=(0x[0-9a-f]+)\)',
+        r'\[Wine child\] init_first_thread ret=0, pid=[1-9]\d*, tid=[1-9]\d*',
+        r'\[x64-image\] .*wine-call\.exe" (0x[0-9a-f]+)\+0x4000 mapped without a pool copy',
+        r'\[Wine child\] PE loaded: Machine=0x8664 TransferAddress=(0x[0-9a-f]+) ImageBase=(0x[0-9a-f]+)',
+        rf'\[Wine child thread\] child exited with code {status}\b',
+        rf'NtTerminateProcess\(handle=0x0, exit_code={status:#x}\)',
+    ]
+    if "signed Proton command forwarding:" in wine:
+        raise ValueError("Unexpected command forwarding instead of the child launch")
+    values = []
+    for pattern in patterns:
+        match = re.search(pattern, wine)
+        if not match:
+            raise ValueError(f"Missing Wine child evidence for {pattern}")
+        values.extend(int(value, 16) for value in match.groups())
+        wine = wine[match.end():]
+    child, parent, mapping, entry, base = values
+    if not child or not parent or child == parent or not base or base != mapping or entry != base + 4096:
+        raise ValueError("Inconsistent child process or entry address")
+
+
+def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False):
+    ucrt = ucrt or helper or child
     attach = attach or ucrt
     kernel = kernel or attach
     starts = text.split("Signed Wine: starting server")[1:]
@@ -36,11 +60,20 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
                 stages.append("Signed Wine: kernelbase and kernel32 process attach passed")
             if ucrt:
                 stages.append("Signed Wine: ucrtbase process attach passed")
+        if child:
+            stages += ["Signed Wine: entering Proton steam.exe",
+                       "Signed Wine: init_process_done status 0, TEB 1 PEB 1",
+                       "Signed Wine: process query 0, matching PEB 1",
+                       "Signed Wine: registered AMD64 child, distinct PEB, entry RVA 4096"]
+            if code == 0:
+                stages.append("Signed Wine: FEX lifted mapped Win64 child entry, debugger 0")
         if code == 0:
             stages += ["Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0",
                        "FEX IR: 800 bytes matched, Proton cases 54, Wine return 1, debugger 0"]
             if helper:
                 stages.append("Signed Wine: entering Proton steam.exe")
+        if child:
+            stages.append(f"Signed Wine: child returning {code}")
         stages += [f"windows: ended with {code}", "windows: cleaned up in ", "(0 more open than before)"]
         remaining = run[:end.start()]
         for stage in stages:
@@ -62,14 +95,16 @@ if __name__ == "__main__":
     parser.add_argument("--ucrt", action="store_true", help="also require the C runtime entry point")
     parser.add_argument("--wine-log", type=Path, help="verify DLL entry returns in the last session's Madeira log")
     parser.add_argument("--steam-dlls", action="store_true", help="require every signed Steam dependency to attach")
-    parser.add_argument("--helper", action="store_true", help="require Proton's no-argument command handler")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--helper", action="store_true", help="require Proton's no-argument command handler")
+    mode.add_argument("--child", action="store_true", help="require Proton to launch a mapped x86-64 child")
     args = parser.parse_args()
-    args.steam_dlls |= args.helper
+    args.steam_dlls |= args.helper or args.child
     if args.steam_dlls and not args.wine_log:
         parser.error("--steam-dlls needs --wine-log")
     args.ucrt |= args.steam_dlls
     results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
-                       args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper)
+                       args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper, args.child)
     if args.wine_log:
         wine = args.wine_log.read_text(encoding="utf-8", errors="replace")
         if args.steam_dlls:
@@ -85,9 +120,11 @@ if __name__ == "__main__":
             _, found, wine = wine.partition(f'signed DLL entry returned success: L"{module}"')
             if not found:
                 parser.error(f"No ordered DLL entry return for {module}")
+        if args.steam_dlls and "module not found for forward" in wine:
+            parser.error("Unresolved forwarded export")
+        if args.child:
+            verify_child(wine, results[-1])
         if args.helper:
-            if "module not found for forward" in wine:
-                parser.error("Unresolved forwarded export")
             for command in ("steam-runtime-steam-remote", "steam"):
                 _, found, wine = wine.partition(f"signed Proton command forwarding: {command}\n")
                 if not found:

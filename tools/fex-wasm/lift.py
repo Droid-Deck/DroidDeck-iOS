@@ -113,7 +113,8 @@ def build(source, out, sdk, libcxx, proton):
             (stubs / path).write_text((sdk / path).read_text().replace(", arm64e.x1-ios", ""))
         run("ld64.lld-18", "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
             "-syslibroot", stubs, "-dylib", "-dead_strip", "-install_name", "@rpath/FEXLift.dylib",
-            "-exported_symbol", "_fex_lift", "-o", out / "FEXLift.dylib", out / "lift.o",
+            "-exported_symbol", "_fex_lift", "-exported_symbol", "_fex_lift_mapped",
+            "-o", out / "FEXLift.dylib", out / "lift.o",
             *libraries, "-lc++", "-lSystem")
         return
     run("clang++-18", "-o", out / "lift", out / "lift.o",

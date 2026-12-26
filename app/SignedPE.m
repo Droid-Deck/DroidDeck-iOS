@@ -37,10 +37,28 @@ void signed_pe_finish(bool success) {
     [condition unlock];
 }
 
-static int guestMain(void) {
+static const uint8_t *childEntry;
+
+NSString *signed_pe_lift(void *library) {
+    const char *(*lift)(const uint8_t *) = dlsym(library, "fex_lift_mapped");
+    NSCondition *condition = sessionCondition();
+    [condition lock];
+    const char *dump = ready && childEntry && lift ? lift(childEntry) : NULL;
+    NSString *result = dump ? [NSString stringWithUTF8String:dump] : nil;
+    if (result) shell_note("Signed Wine: FEX lifted mapped Win64 child entry, debugger %d", shell_unlocked());
+    [condition unlock];
+    return result;
+}
+
+static int guestMain(const uint8_t *entry) {
     @autoreleasepool {
         NSCondition *condition = sessionCondition();
         [condition lock];
+        if (!entry || ready || ended || shell_unlocked()) {
+            [condition unlock];
+            return 80;
+        }
+        childEntry = entry;
         ready = YES;
         [condition broadcast];
         while (!stopping || request) {
@@ -59,6 +77,7 @@ static int guestMain(void) {
                 [condition lock];
             }
         }
+        childEntry = NULL;
         ready = NO;
         int status = guestStatus;
         [condition unlock];
@@ -127,7 +146,7 @@ static void bootstrapEnded(int code) {
 }
 
 static NSString *bootstrap(void *wine) {
-    void (*provide)(uint8_t **, unsigned, int (*)(void)) = dlsym(wine, "signed_windows_images");
+    void (*provide)(uint8_t **, unsigned, int (*)(const uint8_t *)) = dlsym(wine, "signed_windows_child");
     if (!provide) return @"";
     for (int i = 0; i < wineImageCount; ++i)
         if (!images[i]) return @" · Missing Wine modules";
@@ -180,6 +199,8 @@ static NSString *bootstrap(void *wine) {
     [fm createSymbolicLinkAtPath:[files stringByAppendingPathComponent:@"nls"] withDestinationPath:[share stringByAppendingPathComponent:@"wine/nls"] error:nil];
     if (![fm copyItemAtPath:[NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"]
                     toPath:[files stringByAppendingPathComponent:@"windows.state"] error:nil] ||
+        ![fm copyItemAtPath:[NSBundle.mainBundle pathForResource:@"wine-call" ofType:@"bin"]
+                    toPath:[system stringByAppendingPathComponent:@"wine-call.exe"] error:nil] ||
         ![fm copyItemAtPath:[NSBundle.mainBundle pathForResource:@"steam-helper" ofType:@"bin"]
                     toPath:[system stringByAppendingPathComponent:@"ddsteam.exe"] error:nil]) {
         [fm removeItemAtPath:root error:nil];
@@ -191,9 +212,9 @@ static NSString *bootstrap(void *wine) {
     ended = stopping = ready = NO;
     guestStatus = 75;
     [condition unlock];
-    char *env[] = {"NO_SWAP_FILE=1", NULL};
+    char *env[] = {"NO_SWAP_FILE=1", "MADEIRA_NO_STEAM_IDENTITY=1", NULL};
     if (!start(files.fileSystemRepresentation, prefix.fileSystemRepresentation, "C:\\windows\\system32\\ddsteam.exe",
-               "", "C:\\windows", env, NULL, shell_note, bootstrapEnded)) {
+               "C:\\windows\\system32\\wine-call.exe", "C:\\windows", env, NULL, shell_note, bootstrapEnded)) {
         bootstrapEnded(77);
         return @" · Wine startup rejected";
     }

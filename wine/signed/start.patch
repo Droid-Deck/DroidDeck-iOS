@@ -1,18 +1,18 @@
 --- loader_ios.c
 +++ loader_ios.c
-@@ -1681,2 +1681,40 @@
+@@ -1681,2 +1681,37 @@
 +static NTSTATUS signed_loader(void *stage)
 +{
 +    extern void (*note)(const char *, ...);
-+    extern int (*dd_guest_main)(void);
++    extern void *dd_parent_peb;
 +    extern unsigned char **dd_images;
 +    extern unsigned dd_image_count;
-+    int status;
 +    if (stage == NtCurrentTeb()) {
 +        note("Signed Wine: LdrInitializeThunk reached loader_init with matching TEB");
 +        return 0;
 +    }
 +    if (stage && stage == peb->ProcessHeap) {
++        dd_parent_peb = peb;
 +        peb->ImageBaseAddress = dd_images[dd_image_count - 1];
 +        note("Signed Wine: process heap and parameters ready");
 +        return 0;
@@ -32,12 +32,9 @@
 +    }
 +    note("Signed Wine: kernelbase and kernel32 process attach passed");
 +    note("Signed Wine: ucrtbase process attach passed");
-+    status = dd_guest_main();
-+    if (status) wine_ios_exit(status);
 +    note("Signed Wine: entering Proton steam.exe");
 +    return 0;
 +}
-+
 +
  static const unixlib_entry_t unix_call_funcs[] =
  {
@@ -58,20 +55,30 @@
 +        note("Signed Wine: dispatchers bound, TEB %d PEB %d", !!NtCurrentTeb(), !!peb);
 +    }
      WINE_IOS_LOG("load_wow64_ntdll...");
+@@ -4256,2 +4256,5 @@
++        if (ios_cur_image_info()->Machine != IMAGE_FILE_MACHINE_AMD64)
++            CHILD_BOOT_FAIL( "signed loader expects an AMD64 child\n" );
++#if 0 /* The WebKit child does not run a JIT copy of PE ntdll. */
+         if (is_arm64ec() != (ios_cur_image_info()->Machine == IMAGE_FILE_MACHINE_AMD64))
+         {
+@@ -4357,1 +4360,2 @@
++#endif
+         /* Keep peb = child_peb through server_init_process_done, because:
 --- server_ios.c
 +++ server_ios.c
-@@ -6750,3 +6750,14 @@
+@@ -6750,3 +6750,15 @@
      assert( !status );
 +    {
 +        extern void (*note)(const char *, ...);
 +        note("Signed Wine: init_process_done status %x, TEB %d PEB %d", status, !!teb, !!peb);
-+        extern int (*dd_guest_main)(void);
++        extern int (*dd_guest_main)(const unsigned char *);
++        extern void *dd_parent_peb;
 +        PROCESS_BASIC_INFORMATION info;
 +        if (status || !teb || !peb || !dd_guest_main) wine_ios_exit(72);
 +        status = NtQueryInformationProcess(NtCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL);
 +        note("Signed Wine: process query %x, matching PEB %d", status, !status && info.PebBaseAddress == peb);
 +        if (status || info.PebBaseAddress != peb) wine_ios_exit(74);
-+        note("Signed Wine: entering Windows loader");
++        if (!dd_parent_peb) note("Signed Wine: entering Windows loader");
 +    }
  #ifdef WINE_IOS
      /* On iOS, the parent's PE code (CreateProcessInternalW) should call
@@ -83,6 +90,27 @@
          }
 +#endif
      }
+@@ -7153,2 +7153,20 @@
+         ios_child_boot_unlock();   /* ml1213: the child's unix boot is done */
++        {
++            extern void *dd_parent_peb;
++            extern int (*dd_guest_main)(const unsigned char *);
++            extern void (*note)(const char *, ...);
++            if (dd_parent_peb && NtCurrentTeb()->Peb != dd_parent_peb)
++            {
++                const SECTION_IMAGE_INFORMATION *image = ios_cur_image_info();
++                unsigned char *base = NtCurrentTeb()->Peb->ImageBaseAddress;
++                int result = 81;
++                if (image->Machine == IMAGE_FILE_MACHINE_AMD64 && base && image->TransferAddress == base + 4096)
++                {
++                    note("Signed Wine: registered AMD64 child, distinct PEB, entry RVA 4096");
++                    result = dd_guest_main(image->TransferAddress);
++                }
++                note("Signed Wine: child returning %d", result);
++                NtTerminateProcess(GetCurrentProcess(), result);
++            }
++        }
+         signal_start_thread( ios_subfloor_low_entry( ios_cur_image_info()->TransferAddress,
 --- signal_arm64_ios.c
 +++ signal_arm64_ios.c
 @@ -16869,2 +16869,3 @@

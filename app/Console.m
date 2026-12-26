@@ -4,6 +4,7 @@
 
 extern bool shell_unlocked(void);
 extern NSString *signed_pe_probe(void *wine);
+extern NSString *signed_pe_lift(void *library);
 extern void signed_pe_crc(uint32_t, NSData *, void (^)(id, NSString *));
 extern void signed_pe_finish(bool success);
 extern void shell_note(const char *, ...);
@@ -117,6 +118,11 @@ static NSString *probeWine(void) {
                 const char *(*lift)(unsigned) = handle ? dlsym(handle, "fex_lift") : NULL;
                 if (!lift) shell_note("FEX IR: %s", dlerror());
                 for (unsigned i = 0; lift && i < count; ++i) {
+                    if (i == 3 && [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"]) {
+                        NSString *dump = signed_pe_lift(handle);
+                        if (dump) [dumps addObject:dump];
+                        break;
+                    }
                     const char *dump = lift(i);
                     if (!dump) break;
                     [dumps addObject:[NSString stringWithUTF8String:dump]];

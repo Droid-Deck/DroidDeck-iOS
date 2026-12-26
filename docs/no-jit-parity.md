@@ -117,6 +117,7 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.76 | Attach the regular import graph and imm32 | 0 | 567 ms | 0 |
 | 0.3.77 | First Proton command handler run | 0 | 571 ms | 0 |
 | 0.3.78 | Two runs of Proton's no-argument path | 0, 0 | 569 ms, 502 ms | 0, 0 |
+| 0.3.81 | Proton launched x86-64 child, cancel, relaunch | 0, 75, 0 | 598 ms, 567 ms, 519 ms | 0, 0, 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -137,6 +138,12 @@ Build 0.3.74 reached shcore, which called an x64 export thunk as ARM64 after Get
 Build 0.3.77 used Proton's unchanged steam_helper/steam.c compiled for ARM64EC with Wine's iOS TEB access. After the translated x86-64 test returned, Wine called the signed helper's own CRT entry. Its no-argument steam_command_handler attempted steam-runtime-steam-remote and steam through Wine's Unix interface. Madeira's iOS implementation returned STATUS_NOT_SUPPORTED (0xc00000bb). Proton returned zero in this case. That status proves neither delivery to the Steam client nor game launch. A repeat run logged both forwarding attempts but lost a concurrent WebKit result line.
 
 Build 0.3.78 logged the WebKit result before releasing Wine's thread. In both runs all 35 signed DLLs returned success during process attach, the x86-64 CRC fixture returned through FEX/Wasm, and Proton's ARM64EC entry reached both forwarding attempts with debugger 0. Both reported the same unsupported native forwarding status. Check the shell log and each run's private Madeira log with `python tools/check_signed_wine.py <shell-log> --helper --wine-log <madeira-log>`. The build test checks 6,652 ordinary imports including forwarders. It does not establish coverage of delay-loaded code.
+
+### Proton launching an x86-64 child
+
+Build 0.3.79 inherited Madeira's fallback Thumper identity and stopped on Steam window thread startup. The standalone fixture uses Madeira's no-identity option from 0.3.80 onward. That build passed once, then mistook a new session for a child because the parent PEB pointer survived teardown. Build 0.3.81 clears the pointer when registering the signed images. All three launches ran in one iPhone process with debugger 0. The cancelled child returned 75 and Proton propagated 75. The subsequent run completed successfully.
+
+Proton's ARM64EC helper started wine-call.exe through Wine's CreateProcessW path. Wine registered a distinct process and mapped the AMD64 image without a pool copy. FEXCore read the mapped entry at RVA 4096. WebKit executed the translated caller, the Wine child thread serviced RtlComputeCrc32 and the caller returned zero. The fixture still has its own Wasm memory and a restricted import bridge. This test uses a console launch, without a Steam game identity. It does not establish native Steam window thread support or game launch from the client.
 
 The regular windows_start still uses code_pool. The private bootstrap currently requires a local signed build, an installed Windows pack and a Steam-installed ARM64 Proton. General Windows thread transitions, shared guest memory, callbacks, game launch through the real Steam session and matched FEX/Wasm performance measurements remain open.
 
