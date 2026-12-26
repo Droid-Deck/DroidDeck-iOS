@@ -125,32 +125,58 @@
 
   // A running game. SteamOS's compositor learns from this page whether the game, Steam over the game or Steam alone is to be seen. The page says so on
   // every system, and here the app hears it through the console (CefHost.m). The menu lists the game as on SteamOS, where Steam draws over games itself.
+  let binding;
   setInterval(() => {
     const store = window.SteamUIStore, page = store?.WindowStore?.GamepadUIMainWindowInstance, screen = page?.BrowserWindow?.SteamClient?.Window;
+    // Steam can replace a page but reuse its window. Restore only hooks we own.
+    if (binding?.current()) return;
+    binding?.detach();
+    binding = undefined;
     if (!screen || screen.steamPlay) return;
     const compose = screen.SetComposition;
-    let last;
+    let pending;
+    const current = () => binding?.current === current && window.SteamUIStore === store &&
+      store.WindowStore?.GamepadUIMainWindowInstance === page &&
+      page.BrowserWindow?.SteamClient?.Window === screen;
+    const scope = store.ScopeRunningApps, run = store.SetRunningApp;
+    binding = { current, detach() {
+      if (screen.SetComposition === wrappedCompose) screen.SetComposition = compose;
+      if (store.ScopeRunningApps === wrappedScope) store.ScopeRunningApps = scope;
+      if (store.SetRunningApp === wrappedRun) store.SetRunningApp = run;
+      if (state.resume === resume) state.resume = () => {};
+      screen.steamPlay = false;
+    } };
     screen.steamPlay = true;
-    page.VirtualKeyboardManager?.IsShowingVirtualKeyboard?.Subscribe((open) => console.debug("keyboard " + +open));
+    page.VirtualKeyboardManager?.IsShowingVirtualKeyboard?.Subscribe((open) => current() && console.debug("keyboard " + +open));
     // When a game has started, Steam goes to its page for a running game once it looks again. What it says before that would show for a moment.
-    screen.SetComposition = (now, ...rest) => {
-      last = now;
-      setTimeout(() => store.OnGameRunStateChanged());
-      setTimeout(() => last === now && console.debug("composition " + now), now < 2 ? 0 : 80);
+    const wrappedCompose = screen.SetComposition = (now, ...rest) => {
+      setTimeout(() => { if (current()) store.OnGameRunStateChanged(); });
+      // An A → B → A transition must not revive the first A timer.
+      if (pending?.state !== now) {
+        const ticket = pending = { state: now };
+        setTimeout(() => {
+          if (pending !== ticket) return;
+          pending = undefined;
+          if (current()) console.debug("composition " + now);
+        }, now < 2 ? 0 : 80);
+      }
       return compose.call(screen, now, ...rest);
     };
-    state.resume = () => { page.MenuStore.CloseSideMenus(); store.NavigateToRunningApp(); };
+    const resume = state.resume = () => {
+      if (!current()) return;
+      page.MenuStore.CloseSideMenus();
+      store.NavigateToRunningApp();
+    };
     // Steam takes a game for running as long as it knows a window of it, and nobody tells it here that the window is gone.
-    const scope = store.ScopeRunningApps;
-    store.ScopeRunningApps = function () {
+    const wrappedScope = store.ScopeRunningApps = function () {
+      if (!current()) return scope.call(this);
       for (const app of [...this.m_runningAppIDs]) if (![1, 2, 4].includes(appStore.GetAppOverviewByAppID(app)?.display_status)) {
         page.CompositionStateStore.m_mapFocusableApps.delete(app);
         this.WindowStore.RemoveRunningAppWindowIDs(app);
       }
       return scope.call(this);
     };
-    const run = store.SetRunningApp;
-    store.SetRunningApp = function (app) { run.call(this, app); if (this.MainRunningApp?.appid === app && this.MainRunningApp.display_status === 4) state.resume(); };
+    const wrappedRun = store.SetRunningApp = function (app) { run.call(this, app); if (current() && this.MainRunningApp?.appid === app && this.MainRunningApp.display_status === 4) state.resume(); };
   }, 1000);
 
   // Only Windows games run here. So the default tool is for all of them, also for those that Steam would take a Linux edition of.
