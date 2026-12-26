@@ -325,6 +325,7 @@ extern void leaks_game(bool starts);
 // Steam keeps for a user points to what it keeps for the connection, and the next game would be given what is left.
 static void (*game_over)(int code);
 static void ended_early(int code);
+static double game_began;
 static volatile bool asked_to_stop;
 static bool evaluator;  // this is Steam's program for install scripts, not a game
 // Steam runs it before each start of a game. For a script that has run in the game's Windows folder, Windows does not have to start: its hash is kept there.
@@ -355,7 +356,8 @@ static uint64_t watched;
 static void ended(int code) {
     watched++;
     leaks_game(false);
-    note_to_share("%s ended with %d, %zu MB of memory left", evaluator ? "install script" : "game", code, (size_t)os_proc_available_memory() >> 20);
+    note_to_share("%s ended with %d after %.0f s, %zu MB of memory left", evaluator ? "install script" : "game", code, CACurrentMediaTime() - game_began,
+                  (size_t)os_proc_available_memory() >> 20);
     if (evaluator && !code && !asked_to_stop) [script_hash writeToFile:script_mark atomically:YES encoding:NSUTF8StringEncoding error:nil];
     // A game that crashed inside Steam's library may have left it locked. Steam has to hear of the end all the same.
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -533,9 +535,8 @@ static bool has_room(void) {
 }
 void game_stop(void);
 static uint64_t pictures_before;
-static double game_began;
 extern uint64_t game_pictures(void);
-// Direct3D's pictures are counted; those of older games, such as Peggle, are only known to what puts them on the screen (wine/Gamescope.m).
+// Wine counts the pictures; some, such as Peggle's, are only known to what puts them on the screen (wine/Gamescope.m).
 static bool drew(void) {
     int (*frames)(double *, int) = lib ? dlsym(lib, "gamescope_frames") : NULL;
     double last;
