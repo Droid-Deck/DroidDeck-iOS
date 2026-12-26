@@ -5,6 +5,7 @@
 extern bool shell_unlocked(void);
 extern NSString *signed_pe_probe(void *wine);
 extern NSDictionary *signed_pe_lift(void *library);
+extern NSString *signed_pe_callee(void *library, NSUInteger rva);
 extern void signed_pe_call(NSDictionary *, NSData *, void (^)(id, NSString *));
 extern void signed_pe_finish(bool success);
 extern void shell_note(const char *, ...);
@@ -13,11 +14,32 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
 
 @interface ConsoleReport : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
 @property(nonatomic) BOOL closed;
+@property(nonatomic, copy) NSString *(^callee)(NSUInteger);
 @end
 @implementation ConsoleReport
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
                 replyHandler:(void (^)(id, NSString *))reply {
     if (self.closed) { reply(nil, @"Console closed"); return; }
+    if ([message.name isEqualToString:@"wineLift"]) {
+        NSNumber *rva = message.body;
+        if (![rva isKindOfClass:NSNumber.class] || !self.callee ||
+            ![rva isEqualToNumber:@(rva.unsignedIntegerValue)] || rva.unsignedIntegerValue >= (16u << 20)) {
+            reply(nil, @"Invalid Wine code offset");
+            return;
+        }
+        NSThread *worker = [[NSThread alloc] initWithBlock:^{
+            @autoreleasepool {
+                NSString *dump = self.callee(rva.unsignedIntegerValue);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (self.closed || !dump) reply(nil, @"Wine callee unavailable");
+                    else reply(dump, nil);
+                });
+            }
+        }];
+        worker.stackSize = 8 * 1024 * 1024;
+        [worker start];
+        return;
+    }
     NSDictionary *call = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
     NSArray *data = call[@"data"];
     if (![call[@"name"] isKindOfClass:NSString.class] || ![call[@"size"] isKindOfClass:NSNumber.class]) {
@@ -54,6 +76,8 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     if (self.closed || ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *record = message.body;
     if (record[@"lift"]) {
+        if (record[@"guestCalls"]) shell_note("FEX IR: %u guest calls, %u translated functions, %u Wine imports",
+            [record[@"guestCalls"] unsignedIntValue], [record[@"functions"] unsignedIntValue], [record[@"calls"] unsignedIntValue]);
         shell_note("FEX IR: %d bytes matched, Proton cases %d, Wine return %d, debugger %d", [record[@"lift"] intValue],
                    [record[@"proton"] intValue], [record[@"returned"] intValue], shell_unlocked());
         signed_pe_finish([record[@"returned"] boolValue]);
@@ -135,7 +159,14 @@ static NSString *probeWine(void) {
                 for (unsigned i = 0; lift && i < count; ++i) {
                     if (i == 3 && [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"]) {
                         NSDictionary *dump = signed_pe_lift(handle);
-                        if (dump) [dumps addObject:dump];
+                        if (dump) {
+                            [dumps addObject:dump];
+                            self.report.callee = ^NSString *(NSUInteger rva) {
+                                @synchronized (WinConsole.class) {
+                                    return signed_pe_callee(handle, rva);
+                                }
+                            };
+                        }
                         break;
                     }
                     const char *dump = lift(i);
@@ -166,6 +197,8 @@ static NSString *probeWine(void) {
     cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     self.report = [ConsoleReport new];
     [cfg.userContentController addScriptMessageHandler:self.report name:@"report"];
+    if ([NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"])
+        [cfg.userContentController addScriptMessageHandlerWithReply:self.report contentWorld:WKContentWorld.pageWorld name:@"wineLift"];
     if ([NSBundle.mainBundle pathForResource:@"signed-pe" ofType:@"json"])
         [cfg.userContentController addScriptMessageHandlerWithReply:self.report contentWorld:WKContentWorld.pageWorld name:@"wineCall"];
     WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];

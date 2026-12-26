@@ -49,6 +49,23 @@ void signed_pe_finish(bool success) {
 
 static const struct signed_guest *child;
 
+NSString *signed_pe_callee(void *library, NSUInteger rva) {
+    const char *(*lift)(const uint8_t *, size_t, size_t) = dlsym(library, "fex_lift_section");
+    NSCondition *condition = sessionCondition();
+    [condition lock];
+    NSString *result = nil;
+    if (ready && !stopping && child && lift && !shell_unlocked() && rva >= child->code_start &&
+        rva - child->code_start < child->code_size) {
+        const char *dump = lift(child->base + child->code_start, child->code_size, rva - child->code_start);
+        if (dump) {
+            result = [NSString stringWithUTF8String:dump];
+            shell_note("Signed Wine: FEX callee RVA %zu, PC %p", (size_t)rva, child->base + rva);
+        }
+    }
+    [condition unlock];
+    return result;
+}
+
 NSDictionary *signed_pe_lift(void *library) {
     const char *(*lift)(const uint8_t *, size_t, size_t) = dlsym(library, "fex_lift_section");
     NSCondition *condition = sessionCondition();

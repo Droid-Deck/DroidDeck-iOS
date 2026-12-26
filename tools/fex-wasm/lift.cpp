@@ -92,14 +92,15 @@ extern "C" void __clear_cache(void *, void *) { std::abort(); }
 #else
 int main(int argc, char **argv) {
 #ifdef PROTON_HELPER
-    if (argc == 3 && !strcmp(argv[1], "section")) {
+    if (argc >= 3 && !strcmp(argv[1], "section")) {
         alignas(4096) uint8_t page[4096]{};
-        size_t offset = std::strtoul(argv[2], nullptr, 0);
         size_t size = std::fread(page, 1, sizeof(page), stdin);
         if (fex_lift_section(nullptr, size, 0) || fex_lift_section(page, size, size)) return 1;
-        auto text = fex_lift_section(page, size, offset);
-        if (!text) return 1;
-        std::puts(text);
+        for (int i = 2; i < argc; ++i) {
+            auto text = fex_lift_section(page, size, std::strtoul(argv[i], nullptr, 0));
+            if (!text) return 1;
+            std::puts(text);
+        }
         return 0;
     }
 #endif

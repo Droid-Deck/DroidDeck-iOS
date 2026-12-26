@@ -35,17 +35,21 @@ try {
     out.textContent+='\n\nProton steam_helper · strchrW\n'+result.ops+' IR ops · '+result.bytes+' Wasm bytes\n'+proton+' Win64 cases passed';
   }
   let returned=false;
+  let stats={};
   if (dumps.length===4) {
     const child=dumps[3];
     const file=Uint8Array.from(atob(child.image ?? '/*guest*/'),c=>c.charCodeAt(0)).buffer;
     const guest=loadWindowsImage(file,'ntdll.dll',['RtlComputeCrc32','RtlFillMemory','RtlCreateHeap','RtlAllocateHeap','RtlFreeHeap','RtlDestroyHeap'],
       child.image ? BigInt(child.base) : null,child.image ? BigInt(child.stack) : null);
     const result=await verifyWineCall(compiler,child.ir ?? child,guest,call=>
-      window.webkit.messageHandlers.wineCall.postMessage(call));
+      window.webkit.messageHandlers.wineCall.postMessage(call),
+      rva=>window.webkit.messageHandlers.wineLift.postMessage(rva));
+    stats={guestCalls:result.guestCalls,functions:result.functions,calls:result.calls};
     returned=true;
     out.textContent+='\n\nwine-call.exe · Win64 → Wine\nCRC32 '+result.crc.toString(16).toUpperCase()+' · exit '+result.exit;
+    out.textContent+='\n'+result.guestCalls+' guest calls · '+result.functions+' functions · '+result.calls+' Wine calls';
   }
-  report.postMessage({lift:matched,proton,returned});
+  report.postMessage({lift:matched,proton,returned,...stats});
 } catch (error) {
   out.textContent = 'Failed · '+error;
   report.postMessage({lift:0});

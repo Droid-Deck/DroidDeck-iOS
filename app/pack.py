@@ -109,7 +109,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         test = (root / "lift.html").read_bytes().replace(b"/*expected*/", json.dumps(expected).encode())
         if os.environ.get("LOCAL_SIGNED_PE"):
             guest = lift.with_name("wine-heap.exe" if bootstrap else "wine-call.exe").read_bytes()
-            pin = ("e060a1553ad433d49d4ee84b51cf1e6c652060c9ecd38bdb2c148efa853e4fe6" if bootstrap else
+            pin = ("f6c7b9f0466ca29f559d2d389ea9259a5fe15e3ee9faffe7a2e4eb1aa55586c8" if bootstrap else
                    "ba6bf2c75f4253bab27bea52c6767932d42702aa371ed311557017e3b1597493")
             if not notice.exists() or hashlib.sha256(guest).hexdigest() != pin:
                 raise ValueError("Expected the pinned Win64 call fixture and Proton build")

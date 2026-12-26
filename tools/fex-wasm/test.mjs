@@ -46,7 +46,7 @@ if (live && process.argv.includes('--proton')) {
   const expected=await verifyWineCall(compiler,call,guest,service);
   assert.equal(expected.exit,0);
   assert.equal(expected.calls,4);
-  const liftSection=(input,offset)=>execFileSync(resolve(live,'lift'),['section',String(offset)],{input,encoding:'utf8'});
+  const liftSection=(input,...offsets)=>execFileSync(resolve(live,'lift'),['section',...offsets.map(String)],{input,encoding:'utf8'});
   const tiny=Uint8Array.of(0xcc,0x48,0x31,0xc0,0xc3);
   assert.match(liftSection(tiny,1),/ExitFunction/);
   assert.throws(()=>liftSection(tiny,tiny.length),{status:1});
@@ -66,9 +66,9 @@ if (live && process.argv.includes('--proton')) {
   const {instance}=await WebAssembly.instantiate(module.toBinary({}).buffer,{pe:{memory:child.memory}});
   module.destroy();
   for (const offset of [-0x100000000n,0x100000000n])
-    assert.throws(()=>instance.exports.run(0n,base+offset+65536n,0n),WebAssembly.RuntimeError);
+    assert.throws(()=>instance.exports.run(0n,base+offset+65536n,0n,0n,0n,0n,0n),WebAssembly.RuntimeError);
   for (const offset of [-8n,0n,65552n])
-    assert.throws(()=>instance.exports.run(0n,child.stackBase+offset,0n),WebAssembly.RuntimeError);
+    assert.throws(()=>instance.exports.run(0n,child.stackBase+offset,0n,0n,0n,0n,0n),WebAssembly.RuntimeError);
   assert.throws(()=>load(image.buffer,'ntdll.dll',symbols,base,base+4096n),/Invalid guest stack/);
   const readOnly=fromWine(image.buffer);
   for (const section of readOnly.dataSections) section.writable=false;
@@ -87,7 +87,7 @@ if (live && process.argv.includes('--proton')) {
   const heapFile=readFileSync(resolve(live,'wine-heap.exe'));
   const heapEntry=heapFile.readUInt32LE(heapFile.readUInt32LE(60)+40);
   assert.equal(heapEntry,0x1010);
-  const heapIR=liftSection(heapFile.subarray(1024,1536),heapEntry-4096);
+  const [heapIR,calleeIR]=liftSection(heapFile.subarray(1024,1536),heapEntry-4096,0x190).split(/(?=^IR-pre 0x)/m);
   const heapBase=BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(heapIR)[1])-BigInt(heapEntry);
   const raw=new Uint8Array(20480);
   raw.set(heapFile.subarray(0,1024));
@@ -121,7 +121,27 @@ if (live && process.argv.includes('--proton')) {
       [onStack?'0':String(second),onStack?65424:4088,9,'123456789']);
     return {value:0xcbf43926,data};
   };
-  assert.deepEqual(await verifyWineCall(compiler,heapIR,heapGuest(),heapService),{calls:12,crc:0xcbf43926,exit:0});
+  let lifts=0;
+  const liftGuest=async entry=>{
+    assert.equal(entry,0x1190);
+    lifts++;
+    return calleeIR;
+  };
+  await assert.rejects(verifyWineCall(compiler,heapIR,heapGuest(),heapService),/Invalid guest call target/);
+  await assert.rejects(verifyWineCall(compiler,heapIR,heapGuest(),heapService,async()=>heapIR),/callee address mismatch/);
+  const damaged=heapGuest();
+  await assert.rejects(verifyWineCall(compiler,heapIR,damaged,async request=>{
+    if (request.name==='RtlComputeCrc32') {
+      const stack=new BigUint64Array(damaged.memory.buffer,damaged.stackOffset);
+      const slot=stack.indexOf(heapBase+0x1055n);
+      assert(slot>=0);
+      stack[slot]+=1n;
+    }
+    return heapService(request);
+  },async()=>calleeIR),/Invalid guest return frame/);
+  assert.deepEqual(await verifyWineCall(compiler,heapIR,heapGuest(),heapService,liftGuest),
+    {calls:12,guestCalls:3,functions:2,crc:0xcbf43926,exit:0});
+  assert.equal(lifts,1);
   const liveGuest=heapGuest();
   const heapWat=lower(decode(heapIR,heapBase+BigInt(heapEntry)),true,liveGuest)
     .replace('(func $heap ', '(func $heap (export "resolveHeap") ');

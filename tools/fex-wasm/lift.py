@@ -37,11 +37,12 @@ def wine_call(out, header, heap=False):
     name = "wine-heap" if heap else "wine-call"
     obj = out / (name + ".obj")
     exe = out / (name + ".exe")
-    run("clang-18", "-target", "x86_64-w64-mingw32", "-O2", *(["-DWINE_HEAP", "-fpatchable-function-entry=16,16"] if heap else []), "-c", here / "wine-call.c", "-o", obj)
+    flags = ["-DWINE_HEAP", "-fpatchable-function-entry=16,16", "-fno-optimize-sibling-calls"] if heap else []
+    run("clang-18", "-target", "x86_64-w64-mingw32", "-O2", *flags, "-c", here / "wine-call.c", "-o", obj)
     run("lld-link-18", "-entry:entry", "-subsystem:console", "-timestamp:0", "-out:" + str(exe),
         obj, "/usr/x86_64-w64-mingw32/lib/libntdll.a")
     data = exe.read_bytes()
-    pin = ("e060a1553ad433d49d4ee84b51cf1e6c652060c9ecd38bdb2c148efa853e4fe6" if heap else
+    pin = ("f6c7b9f0466ca29f559d2d389ea9259a5fe15e3ee9faffe7a2e4eb1aa55586c8" if heap else
            "ba6bf2c75f4253bab27bea52c6767932d42702aa371ed311557017e3b1597493")
     if hashlib.sha256(data).hexdigest() != pin:
         raise ValueError(f"Unexpected {name}.exe layout")

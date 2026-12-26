@@ -35,8 +35,7 @@ export function lower({version, ops}, win64=false, guest=null) {
     for (const r of saved) set(r,'(global.get $saved_'+r+')');
     set('r0','(local.get $rax)');
     set('r4','(local.get $rsp)');
-    set('r8',c(0));
-    set('r9',c(0));
+    for (const i of [1,2,8,9]) set('r'+i,'(local.get $arg'+i+')');
   } else {
     set(win64?'r1':'r0', '(i64.extend_i32_u (local.get $seed))');
     set(win64?'r2':'r1', '(i64.extend_i32_u (local.get $count))');
@@ -102,7 +101,7 @@ export function lower({version, ops}, win64=false, guest=null) {
         set('r'+reg,get(a));
         break;
       case 'Constant': case 'InlineConstant': put(c(imm(a))); break;
-      case 'EntrypointOffset':
+      case 'InlineEntrypointOffset': case 'EntrypointOffset':
         if (!guest || width!==64) fail();
         put(c(guest.base+BigInt(guest.entry)+BigInt(imm(a))));
         break;
@@ -248,16 +247,17 @@ export function lower({version, ops}, win64=false, guest=null) {
           branches++;
           break;
         }
-        if (b!=='Return'||returns++) fail();
+        if (b!=='Return'||(!guest && returns)) fail();
+        returns++;
         emit('(return '+get(a)+' '+get('r4')+(win64?' '+get('r0'):'')+(guest?(' '+c(0)).repeat(6):'')+')');
         break;
       default: fail();
     }
   }
-  if (!returns||!branches) throw Error('Incomplete control flow');
+  if (!returns||(!guest && !branches)) throw Error('Incomplete control flow');
   if (win64) emit('unreachable ) unreachable');
   const signature = guest ? '(import "pe" "memory" (memory 1)) '+
-    saved.map(r=>'(global $saved_'+r+' (mut i64) (i64.const 0))').join(' ')+
+    saved.map(r=>'(global $saved_'+r+' (export "'+r+'") (mut i64) (i64.const 0))').join(' ')+
     '(func $heap (param $va i64) (param $size i64) (result i32) (local $p i32) (local $delta i64) '+
     '(local.set $p (i32.const '+guest.heapTable+')) (loop $next '+
       '(if (i64.eqz (i64.load (local.get $p))) (then unreachable)) '+
@@ -277,7 +277,8 @@ export function lower({version, ops}, win64=false, guest=null) {
         '(if (i32.and (i64.ge_u (local.get $off) '+c(s.start)+') (i64.le_u (i64.add (local.get $off) (local.get $size)) '+c(s.end)+')) '+
         '(then (return (i32.wrap_i64 (local.get $off)))))').join(' ')+
     ' unreachable)) (i32.wrap_i64 (local.get $off))) ' +
-    '(func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) (result i64 i64 i64 i64 i64 i64 i64 i64 i64)' :
+    '(func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) '+
+    '(param $arg1 i64) (param $arg2 i64) (param $arg8 i64) (param $arg9 i64) (result i64 i64 i64 i64 i64 i64 i64 i64 i64)' :
     '(memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64'+(win64?' i64':'')+')';
   return '(module '+signature+'\n'+
     [...locals].map(k=>'(local $'+k+(vectors.has(k)?' v128)':' i64)')).join(' ')+'\n'+code.join('\n')+'))';

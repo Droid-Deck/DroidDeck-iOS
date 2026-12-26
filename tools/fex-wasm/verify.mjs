@@ -50,7 +50,7 @@ export function wineHeap(guest) {
   return {add,remove,blocks};
 }
 
-export async function verifyWineCall(wabt,text,guest,invoke) {
+export async function verifyWineCall(wabt,text,guest,invoke,lift) {
   if (!guest.sections.some(([start,end])=>guest.entry>=start && guest.entry<end))
     throw Error('Entry outside executable section');
   if (guest.mapped && BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(text)?.[1] ?? 0)!==guest.base+BigInt(guest.entry))
@@ -61,21 +61,55 @@ export async function verifyWineCall(wabt,text,guest,invoke) {
   const stack=guest.stackBase+BigInt(top-guest.stackOffset);
   const stop=0x76543210n;
   view.setBigUint64(top,stop,true);
-  const {run}=instance.exports;
+  const functions=new Map([[guest.base+BigInt(guest.entry),instance.exports]]);
+  const callers=[];
+  const saved=['r3','r5','r6','r7','r12','r13','r14','r15'];
+  let current=instance.exports;
+  const run=(next,sp,rax)=>current.run(next,sp,rax,0n,0n,0n,0n);
+  const executable=pc=>guest.sections.some(([lo,hi])=>pc>=guest.base+BigInt(lo) && pc<guest.base+BigInt(hi));
   const heap=wineHeap(guest);
-  let handle=0n, frame=run(0n,stack,0n), value, calls=0;
-  while (frame[0]!==stop) {
-    const [target,sp,,rcx,rdx,r8,next,link,r9]=frame;
+  let handle=0n, frame=run(0n,stack,0n), value, calls=0, guestCalls=0;
+  while (true) {
+    const [target,sp,rax,rcx,rdx,r8,next,link,r9]=frame;
+    if (!next) {
+      if (!callers.length) break;
+      const caller=callers.pop();
+      if (target!==caller.link || sp!==caller.sp+8n) throw Error('Invalid guest return frame');
+      current=caller.fn;
+      saved.forEach((key,i)=>current[key].value=caller.regs[i]);
+      frame=run(caller.next,sp,rax);
+      continue;
+    }
     const name=guest.imports[Number(target)-1];
-    if (++calls>256 || !name || sp<guest.stackBase || sp>stack-40n || (sp&15n)!==8n ||
-        !next || link!==view.getBigUint64(guest.stackOffset+Number(sp-guest.stackBase),true) ||
-        !guest.sections.some(([lo,hi])=>link>=guest.base+BigInt(lo) && link<guest.base+BigInt(hi)))
+    const ceiling=callers.length ? callers[callers.length-1].sp : stack;
+    if (calls+guestCalls>=256 || sp<guest.stackBase || sp>ceiling-40n || (sp&15n)!==8n ||
+        link!==view.getBigUint64(guest.stackOffset+Number(sp-guest.stackBase),true) || !executable(link))
       throw Error('Invalid Win64 call frame');
+    if (!name) {
+      if (!lift || !guest.mapped || !executable(target)) throw Error('Invalid guest call target');
+      let fn=functions.get(target);
+      if (!fn) {
+        const entry=Number(target-guest.base);
+        const dump=await lift(entry);
+        if (BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(dump)?.[1] ?? 0)!==target)
+          throw Error('FEX callee address mismatch');
+        fn=(await compile(wabt,dump,true,{...guest,entry})).instance.exports;
+        functions.set(target,fn);
+      }
+      const regs=saved.map(key=>current[key].value);
+      callers.push({fn:current,next,link,sp,regs});
+      current=fn;
+      saved.forEach((key,i)=>current[key].value=regs[i]);
+      guestCalls++;
+      frame=current.run(0n,sp,rax,rcx,rdx,r8,r9);
+      continue;
+    }
+    calls++;
     if (name!=='RtlComputeCrc32' && name!=='RtlFillMemory') {
       const start=guest.stackOffset+Number(sp-guest.stackBase);
       const create=name==='RtlCreateHeap', allocate=name==='RtlAllocateHeap', free=name==='RtlFreeHeap';
       if (create) {
-        if (handle || rcx!==2n || rdx || r8 || r9 || sp>stack-56n ||
+        if (handle || rcx!==2n || rdx || r8 || r9 || sp>ceiling-56n ||
             view.getBigUint64(start+40,true) || view.getBigUint64(start+48,true)) throw Error('Invalid heap creation');
       } else if (!handle || rcx!==handle || (allocate && (rdx!==8n || r8<=0n || r8>0x1000000n)) ||
                  (free && (rdx || !heap.blocks.some(b=>b.base===r8))) ||
@@ -117,7 +151,7 @@ export async function verifyWineCall(wabt,text,guest,invoke) {
   }
   const [pc,end,exit]=frame;
   if (!calls || handle || pc!==stop || end!==stack+8n || exit!==0n) throw Error('Wine call or guest return failed');
-  return {exit:Number(exit),crc:value,calls};
+  return {exit:Number(exit),crc:value,calls,guestCalls,functions:functions.size};
 }
 
 export async function verifyHelper(wabt,text) {

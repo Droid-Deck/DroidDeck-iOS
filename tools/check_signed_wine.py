@@ -104,7 +104,7 @@ def verify_stack(run, code, heap=False):
 
 
 def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False,
-             steam_windows=False, stack=False, heap=False, entry_rva=4096):
+             steam_windows=False, stack=False, heap=False, entry_rva=4096, guest_calls=False):
     ucrt = ucrt or helper or child
     attach = attach or ucrt
     kernel = kernel or attach
@@ -147,7 +147,7 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
                        f"Signed Wine: registered AMD64 child, distinct PEB, entry RVA {entry_rva}\n"]
             if code == 0:
                 stages.append("Signed Wine: FEX lifted mapped Win64 child entry, debugger 0")
-            if entry_rva != 4096 and (code == 0 or "FEX lifted mapped" in run):
+            if (entry_rva != 4096 or guest_calls) and (code == 0 or "FEX lifted mapped" in run):
                 section = re.search(r"code RVA (\d+) size (\d+), FEX PC (0x[0-9a-f]+)", run)
                 image = re.search(r"snapshot (\d+) bytes at (0x[0-9a-f]+)", run)
                 if not section or not image:
@@ -155,9 +155,19 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
                 start, length = int(section[1]), int(section[2])
                 if not start <= entry_rva < start + length <= int(image[1]) or int(section[3], 16) != int(image[2], 16) + entry_rva:
                     raise ValueError("FEX PC outside the mapped entry section or wrong RVA")
+                if guest_calls and (code == 0 or "cancelling with two live allocations" in run):
+                    callees = re.findall(r"Signed Wine: FEX callee RVA (\d+), PC (0x[0-9a-f]+)", run)
+                    if len(callees) != 1:
+                        raise ValueError("Expected one FEX callee translation per session")
+                    rva, pc = int(callees[0][0]), int(callees[0][1], 16)
+                    if rva == entry_rva or not start <= rva < start + length or pc != int(image[2], 16) + rva:
+                        raise ValueError("Wrong FEX callee address")
+                    stages.append(f"Signed Wine: FEX callee RVA {rva}, PC {pc:#x}")
         if code == 0:
-            stages += ["Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0",
-                       "FEX IR: 800 bytes matched, Proton cases 54, Wine return 1, debugger 0"]
+            stages.append("Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0")
+            if guest_calls:
+                stages.append("FEX IR: 3 guest calls, 2 translated functions, 12 Wine imports")
+            stages.append("FEX IR: 800 bytes matched, Proton cases 54, Wine return 1, debugger 0")
             if helper:
                 stages.append("Signed Wine: entering Proton steam.exe")
         if child:
@@ -196,11 +206,12 @@ if __name__ == "__main__":
     parser.add_argument("--round-trip", action="store_true", help="require Wine to modify the child buffer before CRC")
     parser.add_argument("--stack", action="store_true", help="check image and stack calls and every guest stack release")
     parser.add_argument("--heap", action="store_true", help="require live allocations, heap calls, frees and heap destruction")
+    parser.add_argument("--guest-calls", action="store_true", help="check three calls to one cached x86-64 callee")
     args = parser.parse_args()
     if args.steam_log and not args.steam_windows:
         parser.error("--steam-log needs --steam-windows")
     args.child |= args.steam_windows
-    args.heap |= args.cancel_live_heap
+    args.heap |= args.cancel_live_heap or args.guest_calls
     args.cancel_relaunch |= args.cancel_live_heap
     args.stack |= args.heap
     args.round_trip |= args.stack
@@ -213,7 +224,7 @@ if __name__ == "__main__":
     args.ucrt |= args.steam_dlls
     results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
                        args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper, args.child,
-                       args.steam_windows, args.stack, args.heap, args.entry_rva)
+                       args.steam_windows, args.stack, args.heap, args.entry_rva, args.guest_calls)
     if args.cancel_live_heap:
         runs = args.log.read_text(encoding="utf-8", errors="replace").split("Signed Wine: starting server")[1:]
         if len(runs) < 2 or "Signed Wine: cancelling with two live allocations" not in runs[-2]:

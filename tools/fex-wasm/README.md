@@ -85,6 +85,12 @@ RtlFillMemory writes directly into the mapped destination. RtlComputeCrc32 reads
 
 Rebuild the private Wine library for the signed_windows_child_v3 interface and rebuild FEXLift for fex_lift_section. Wine validates the mapped transfer address against the PE entry and passes the readable, non-writable executable section to FEX. The live translator uses the actual address and limits decoding to that section with a 256-instruction budget. The host harness feeds section bytes through stdin. The live heap test uses 16 bytes of padding before the entry so the verifier needs `--entry-rva 0x1010`. Earlier builds default to 0x1000. Only the phone calls Wine.
 
+### Calls within the guest image
+
+The live heap build calls a separate x86-64 checksum function. For a call into the entry section, WebKit requests the target RVA from the signed FEX frontend on the phone. Each translated function has a Wasm instance in a session-local cache. Instances share memory. The dispatcher saves the caller's nonvolatile integer registers, checks the return address and stack pointer, and passes RCX, RDX, R8 and R9 to the callee. It limits the run to 256 calls including imports. Tail calls, cross-module translation, vector arguments and unwinding remain open.
+
+Use `--steam-windows --entry-rva 0x1010 --guest-calls --wine-log <last-wine-log> --steam-log <probe-log>` with tools/check_signed_wine.py. Add `--cancel-live-heap` for a run launched with `--cancel-live-heap-once` followed by a successful run in the same process. The verifier expects one callee translation in each of these sessions and three guest calls on success.
+
 ### Wine heap allocations
 
 With LOCAL_SIGNED_PE and the Wine bootstrap enabled, keep the generated wine-heap.exe beside FEXLift and rebuild the signed ntdll export metadata. The packer stages this second build of wine-call.c under the original launch name. The standalone test still uses wine-call.exe.
