@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include "../wine/SignedGuest.h"
 
 extern void shell_note(const char *, ...);
 extern bool shell_unlocked(void);
@@ -39,24 +40,23 @@ void signed_pe_finish(bool success) {
     [condition unlock];
 }
 
-static const uint8_t *childEntry;
-
-enum { entryRVA = 4096, fixtureSize = 20480, dataRVA = 0x3000, dataSize = 16 };
+static const struct signed_guest *child;
 
 NSDictionary *signed_pe_lift(void *library) {
     const char *(*lift)(const uint8_t *) = dlsym(library, "fex_lift_mapped");
     NSCondition *condition = sessionCondition();
     [condition lock];
     NSDictionary *result = nil;
-    if (ready && !stopping && childEntry && lift) {
-        vm_address_t base = (vm_address_t)childEntry - entryRVA;
+    if (ready && !stopping && child && lift) {
+        vm_address_t base = (vm_address_t)child->base;
         vm_size_t copied = 0;
-        NSMutableData *image = [NSMutableData dataWithLength:fixtureSize];
-        if (!vm_read_overwrite(mach_task_self(), base, fixtureSize, (vm_address_t)image.mutableBytes, &copied)
-            && copied == fixtureSize) {
-            const char *dump = lift(childEntry);
+        NSMutableData *image = [NSMutableData dataWithLength:child->size];
+        if (!vm_read_overwrite(mach_task_self(), base, child->size, (vm_address_t)image.mutableBytes, &copied)
+            && copied == child->size) {
+            const char *dump = lift(child->entry);
             if (dump) {
                 result = @{@"ir": [NSString stringWithUTF8String:dump], @"base": @(base).stringValue,
+                           @"stack": @((uintptr_t)child->stack).stringValue,
                            @"image": [image base64EncodedStringWithOptions:0]};
                 shell_note("Signed Wine: FEX lifted mapped Win64 child entry, debugger %d", shell_unlocked());
                 shell_note("Signed Wine: snapshot %zu bytes at %p", (size_t)copied, (void *)base);
@@ -67,15 +67,15 @@ NSDictionary *signed_pe_lift(void *library) {
     return result;
 }
 
-static int guestMain(const uint8_t *entry) {
+static int guestMain(const struct signed_guest *guest) {
     @autoreleasepool {
         NSCondition *condition = sessionCondition();
         [condition lock];
-        if (!entry || ready || ended || shell_unlocked()) {
+        if (!guest || !guest->entry || !guest->stack || guest->stack_size != 65536 || ready || ended || shell_unlocked()) {
             [condition unlock];
             return 80;
         }
-        childEntry = entry;
+        child = guest;
         ready = YES;
         [condition broadcast];
         while (!stopping || request) {
@@ -94,7 +94,7 @@ static int guestMain(const uint8_t *entry) {
                 [condition lock];
             }
         }
-        childEntry = NULL;
+        child = NULL;
         ready = NO;
         int status = guestStatus;
         [condition unlock];
@@ -102,50 +102,68 @@ static int guestMain(const uint8_t *entry) {
     }
 }
 
-void signed_pe_call(NSString *name, uint32_t argument, NSData *bytes, NSUInteger rva, NSUInteger size,
+static uint8_t *childBuffer(BOOL stack, NSUInteger offset, NSUInteger size, BOOL *writable) {
+    if (stack) {
+        *writable = YES;
+        if (offset >= child->stack_size || size > child->stack_size - offset) return NULL;
+        return (uint8_t *)child->stack + offset;
+    }
+    for (unsigned i = 0; i < child->count; ++i) {
+        const struct signed_region *region = &child->regions[i];
+        if (offset < region->start || offset - region->start >= region->length ||
+            size > region->length - (offset - region->start)) continue;
+        *writable = region->writable;
+        return child->base + offset;
+    }
+    return NULL;
+}
+
+void signed_pe_call(NSString *name, uint32_t argument, NSData *bytes, BOOL stack, NSUInteger rva,
                     void (^reply)(id, NSString *)) {
     BOOL fill = [name isEqualToString:@"RtlFillMemory"];
+    NSUInteger size = bytes.length;
     if (!wineCRC || !wineFill || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE") ||
         (!fill && ![name isEqualToString:@"RtlComputeCrc32"]) ||
-        bytes.length != dataSize || !size || rva < dataRVA || rva >= dataRVA + dataSize ||
-        size > dataRVA + dataSize - rva) {
+        !size || size > 4096) {
         reply(nil, @"Signed Wine unavailable");
         return;
     }
     BOOL live = [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"] != nil;
     void (^work)(void) = ^{
-        uint8_t local[dataSize], *region = local;
+        __attribute__((objc_precise_lifetime)) NSMutableData *local = live ? nil : bytes.mutableCopy;
+        uint8_t *buffer = local.mutableBytes;
         if (live) {
-            region = (uint8_t *)childEntry + (dataRVA - entryRVA);
-            if (fill && vm_write(mach_task_self(), (vm_address_t)region, (vm_offset_t)bytes.bytes, dataSize)) {
-                dispatch_async(dispatch_get_main_queue(), ^{ reply(nil, @"Wine child data is not writable"); });
+            BOOL writable = NO;
+            buffer = childBuffer(stack, rva, size, &writable);
+            if (!buffer || (fill && !writable)) {
+                dispatch_async(dispatch_get_main_queue(), ^{ reply(nil, @"Invalid Wine buffer"); });
                 return;
             }
-            if (memcmp(region, bytes.bytes, dataSize)) {
+            if (!fill && memcmp(buffer, bytes.bytes, size) &&
+                (!writable || vm_write(mach_task_self(), (vm_address_t)buffer, (vm_offset_t)bytes.bytes, (unsigned)size))) {
                 dispatch_async(dispatch_get_main_queue(), ^{ reply(nil, @"Wine child data mismatch"); });
                 return;
             }
-        } else memcpy(local, bytes.bytes, dataSize);
-        uint8_t *buffer = region + (rva - dataRVA);
+        }
         uint32_t value = 0;
         if (fill) {
             wineFill(buffer, size, (uint8_t)argument);
-            if (live) shell_note("Signed Wine: RtlFillMemory child RVA %zu at %p, %zu bytes, first %u",
-                                 (size_t)rva, buffer, (size_t)size, buffer[0]);
+            if (live) shell_note("Signed Wine: RtlFillMemory %s %zu at %p, %zu bytes, first %u",
+                                 stack ? "stack offset" : "child RVA", (size_t)rva, buffer, (size_t)size, buffer[0]);
         } else {
-            if (live) shell_note("Signed Wine: CRC input from child RVA %zu at %p", (size_t)rva, buffer);
+            if (live) shell_note("Signed Wine: CRC input from %s %zu at %p", stack ? "stack offset" : "child RVA", (size_t)rva, buffer);
             value = wineCRC(argument, buffer, (int)size);
             shell_note("Wine call: %zu bytes, CRC32 %08X, Wine thread %d, debugger %d",
                        (size_t)size, value, live, shell_unlocked());
         }
-        NSMutableArray *updated = [NSMutableArray arrayWithCapacity:dataSize];
-        for (unsigned i = 0; i < dataSize; i++) [updated addObject:@(region[i])];
+        NSMutableArray *updated = [NSMutableArray arrayWithCapacity:size];
+        for (unsigned i = 0; i < size; i++) [updated addObject:@(buffer[i])];
         dispatch_async(dispatch_get_main_queue(), ^{ reply(@{@"value": @(value), @"data": updated}, nil); });
     };
     if (!live) { work(); return; }
     NSCondition *condition = sessionCondition();
     [condition lock];
-    BOOL accepted = ready && childEntry && !stopping && !request;
+    BOOL accepted = ready && child && !stopping && !request;
     if (accepted) {
         request = work;
         [condition signal];
@@ -191,7 +209,7 @@ static void bootstrapEnded(int code) {
 }
 
 static NSString *bootstrap(void *wine) {
-    void (*provide)(uint8_t **, unsigned, int (*)(const uint8_t *)) = dlsym(wine, "signed_windows_child");
+    void (*provide)(uint8_t **, unsigned, signed_guest_main) = dlsym(wine, "signed_windows_child_v2");
     if (!provide) return @"";
     for (int i = 0; i < wineImageCount; ++i)
         if (!images[i]) return @" · Missing Wine modules";

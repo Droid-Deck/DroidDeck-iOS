@@ -124,6 +124,7 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.89 | Mapped child snapshot, two app starts and a repeat | 0, 0, 0 | 502 ms, 539 ms, 528 ms | -1, -1, -1 |
 | 0.3.90 | Mapped snapshot inside Steam, repeat, cancel, relaunch | 0, 0, 75, 0 | 522 ms, 536 ms, 600 ms, 540 ms | 0, 0, 0, 0 |
 | 0.3.91 | Two Wine imports with writable guest data, cancel, relaunch | 0, 75, 0 | 514 ms, 493 ms, 552 ms | 0, 0, 0 |
+| 0.3.92 | Wine image and guest stack buffers, cancel, relaunch | 0, 75, 0 | 562 ms, 499 ms, 549 ms | 0, 0, 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -152,6 +153,8 @@ Build 0.3.89 removed the duplicate executable from the private bootstrap HTML. F
 All three 0.3.89 runs failed the strict descriptor count check despite returning zero. That count covers the entire app. Build 0.3.90 logged descriptor type changes. On its first run a socket closed and a regular file opened. Ownership is undetermined. The next three runs had no observed type changes. All four in one live Steam process passed the strict count, Steam connection and debugger checks. Use `--mapped` with `--steam-windows --steam-log <probe.log> --wine-log <madeira-log>` to check the last mapped pointer against Wine's image base.
 
 Build 0.3.91 transferred a 16-byte writable region in both directions. The new 20-instruction Win64 fixture wrote the first eight bytes, then called Wine's RtlFillMemory on byte nine. Wine's RtlComputeCrc32 saw the combined data in the child. Translated x86 read back the changed byte and checked it independently of the CRC. Both runs returned zero, including the relaunch after cancellation. The host test deliberately corrupted each result separately and the caller rejected each change. Use the new `--round-trip` check with the live Steam flags. This still uses a private stack and a fixed buffer in one pinned image. General Wine memory, multiple guest threads and real game launches remain open.
+
+Build 0.3.92 on iPhone 15 Plus ran a 42-instruction Win64 caller from the live Steam console with debugger 0. Wine supplied three data sections and allocated a separate 64 KiB guest stack. The caller used RtlFillMemory and RtlComputeCrc32 on both an image buffer and a local stack buffer. Both checksums matched CBF43926. The child released the stack on each run including cancellation. The verifier's `--stack` option checks the pointer arithmetic, ordered calls and release. The bridge transfers only the requested buffers, up to 4 KiB per call. It still lacks heap mappings, general import dispatch and more than one guest thread.
 
 ### Proton Steam window thread
 

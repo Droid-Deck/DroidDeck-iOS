@@ -31,25 +31,27 @@ if (live && process.argv.includes('--proton')) {
   const file=Uint8Array.from(readFileSync(resolve(live,'wine-call.exe'))).buffer;
   const symbols=['RtlComputeCrc32','RtlFillMemory'];
   const guest=load(file,'ntdll.dll',symbols);
-  const service=async ({name,argument,data,rva,size})=>{
+  const service=async ({name,argument,data,rva,size,onStack})=>{
+    const offset=onStack ? 65536-80 : 0x3000;
+    assert.equal(data.length,size);
     if (name==='RtlFillMemory') {
-      assert.deepEqual([argument,rva,size],[57,0x3008,1]);
-      assert.equal(Buffer.from(data.slice(0,8)).toString(),'12345678');
-      data[8]=argument;
+      assert.deepEqual([argument,rva,size],[57,offset+8,1]);
+      data[0]=argument;
       return {value:0,data};
     }
-    assert.deepEqual([name,argument,rva,size],['RtlComputeCrc32',0,0x3000,9]);
+    assert.deepEqual([name,argument,rva,size],['RtlComputeCrc32',0,offset,9]);
     assert.equal(Buffer.from(data.slice(0,9)).toString(),'123456789');
     return {value:0xcbf43926,data};
   };
   const expected=await verifyWineCall(compiler,call,guest,service);
   assert.equal(expected.exit,0);
+  assert.equal(expected.calls,4);
   const mapped=execFileSync(resolve(live,'lift'),['mapped'],{encoding:'utf8'});
   const base=BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(mapped)[1])-4096n;
   const image=new Uint8Array(guest.image.length);
   image.set(new Uint8Array(file,0,1024));
   for (const [i,rva] of [4096,8192,16384].entries()) image.set(new Uint8Array(file,1024+512*i,512),rva);
-  const fromWine=(bytes,at=base)=>load(bytes,'ntdll.dll',symbols,at);
+  const fromWine=(bytes,at=base)=>load(bytes,'ntdll.dll',symbols,at,0x7100000000n);
   const child=fromWine(image.buffer);
   assert.deepEqual(await verifyWineCall(compiler,mapped,child,service),expected);
   assert.throws(()=>fromWine(image.buffer.slice(0,-1)),/Invalid Wine image/);
@@ -59,10 +61,16 @@ if (live && process.argv.includes('--proton')) {
   module.destroy();
   for (const offset of [-0x100000000n,0x100000000n])
     assert.throws(()=>instance.exports.run(0n,base+offset+65536n,0n),WebAssembly.RuntimeError);
-  for (const corrupt of ['value','data']) {
+  for (const offset of [-8n,0n,65552n])
+    assert.throws(()=>instance.exports.run(0n,child.stackBase+offset,0n),WebAssembly.RuntimeError);
+  assert.throws(()=>load(image.buffer,'ntdll.dll',symbols,base,base+4096n),/Invalid guest stack/);
+  const readOnly=fromWine(image.buffer);
+  for (const section of readOnly.dataSections) section.writable=false;
+  await assert.rejects(verifyWineCall(compiler,mapped,readOnly,service),WebAssembly.RuntimeError);
+  for (const corrupt of ['value','data']) for (const onStack of [true,false]) {
     await assert.rejects(verifyWineCall(compiler,mapped,fromWine(image.buffer),async request=>{
       const result=await service(request);
-      if (request.name==='RtlComputeCrc32') {
+      if (request.name==='RtlComputeCrc32' && request.onStack===onStack) {
         if (corrupt==='value') result.value=0;
         else result.data[8]=0;
       }

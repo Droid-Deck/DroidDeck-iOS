@@ -1,5 +1,5 @@
 // PE32+ console subset. Guest addresses stay in a private WASM linear memory.
-function loadWindowsImage(file, dll, symbols, mappedBase = null) {
+function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = null) {
     const fail = message => { throw new Error(message); };
     if(file.byteLength < 64 || file.byteLength > 16*1024*1024) fail("Unsupported file size");
     const pe = new DataView(file);
@@ -19,14 +19,21 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null) {
     const memory = new WebAssembly.Memory({initial:pages, maximum:pages});
     const image = new Uint8Array(memory.buffer,0,size), view = new DataView(memory.buffer,0,size);
     const u32 = at => view.getUint32(at,true);
-    const sections = [];
+    const stackSize = 65536, stackOffset = memory.buffer.byteLength - stackSize;
+    stackBase ??= base + BigInt(stackOffset);
+    const stackEnd = stackBase + BigInt(stackSize);
+    if (stackBase <= 0n || (stackBase & 15n) || stackEnd > (1n << 63n) ||
+        (stackBase < base + BigInt(size) && stackEnd > base)) fail("Invalid guest stack");
+    const sections = [], dataSections = [];
     if (mapped) image.set(new Uint8Array(file));
     for(let i=0; i<word(header+6); i++) {
         const s = opt + word(header+20) + i*40;
         const start = long(s+12), bytes = long(s+16);
-        if (start + bytes > size) fail("Invalid section range");
+        const end = start + long(s+8), flags = long(s+36);
+        if (start + bytes > size || end > size) fail("Invalid section range");
         if (!mapped) image.set(new Uint8Array(file,long(s+20),bytes),start);
-        if (long(s+36)&0x20000000) sections.push([start,start+bytes]);
+        if (flags&0x20000000) sections.push([start,start+bytes]);
+        else if (flags&0x40000000) dataSections.push({start,end,writable:!!(flags&0x80000000)});
     }
     const string = at => {
         const end = image.indexOf(0,at);
@@ -45,7 +52,7 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null) {
             view.setBigUint64(to,BigInt(imports.push(name)),true);
         }
     }
-    return {image,view,u32,imports,base,entry,sections,memory,pages,mapped};
+    return {image,view,u32,imports,base,entry,sections,memory,pages,mapped,dataSections,stackBase,stackSize,stackOffset};
 }
 
 async function runWindows(file, input, frontend) {

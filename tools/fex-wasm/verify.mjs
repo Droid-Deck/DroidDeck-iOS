@@ -19,22 +19,27 @@ export async function verifyWineCall(wabt,text,guest,invoke) {
   const {instance}=await compile(wabt,text,true,guest);
   const view=new DataView(guest.memory.buffer);
   const top=view.byteLength-40;
-  const stack=guest.base+BigInt(top);
+  const stack=guest.stackBase+BigInt(top-guest.stackOffset);
   const stop=0x76543210n;
   view.setBigUint64(top,stop,true);
   const {run}=instance.exports;
-  const region=new Uint8Array(view.buffer,0x3000,16);
-  let frame=run(0n,stack,0n), value;
-  for (const [expected,offset] of [['RtlFillMemory',50],['RtlComputeCrc32',67]]) {
+  let frame=run(0n,stack,0n), value, calls=0;
+  while (frame[0]!==stop) {
     const [target,sp,,rcx,rdx,r8,next,link]=frame;
     const name=guest.imports[Number(target)-1];
-    if (name!==expected || sp!==stack-48n || !next || link!==view.getBigUint64(top-48,true) ||
-        link!==guest.base+BigInt(guest.entry+offset)) throw Error('Invalid Win64 call frame');
+    if (++calls>256 || !name || sp<guest.stackBase || sp>stack-40n || (sp&15n)!==8n ||
+        !next || link!==view.getBigUint64(guest.stackOffset+Number(sp-guest.stackBase),true) ||
+        !guest.sections.some(([lo,hi])=>link>=guest.base+BigInt(lo) && link<guest.base+BigInt(hi)))
+      throw Error('Invalid Win64 call frame');
     const fill=name==='RtlFillMemory';
     const [ptr,length,arg]=fill ? [rcx,rdx,r8&255n] : [rdx,r8&0xffffffffn,rcx&0xffffffffn];
-    const rva=ptr-guest.base;
-    if (rva<0x3000n || length<=0n || rva+length>0x3010n) throw Error('Invalid Wine buffer');
-    const reply=await invoke({name,rva:Number(rva),size:Number(length),argument:Number(arg),data:Array.from(region)});
+    const onStack=ptr>=guest.stackBase && ptr<guest.stackBase+BigInt(guest.stackSize);
+    const rva=ptr-(onStack?guest.stackBase:guest.base);
+    if (length<=0n || length>4096n || rva<0n || (onStack ? rva+length>BigInt(guest.stackSize) :
+        !guest.dataSections.some(s=>rva>=BigInt(s.start) && rva+length<=BigInt(s.end) && (!fill || s.writable))))
+      throw Error('Invalid Wine buffer');
+    const region=new Uint8Array(view.buffer,(onStack?guest.stackOffset:0)+Number(rva),Number(length));
+    const reply=await invoke({name,onStack,rva:Number(rva),size:Number(length),argument:Number(arg),data:Array.from(region)});
     if (!Number.isInteger(reply.value) || reply.value<0 || reply.value>0xffffffff ||
         !Array.isArray(reply.data) || reply.data.length!==region.length ||
         reply.data.some(x=>!Number.isInteger(x)||x<0||x>255)) throw Error('Invalid Wine response');
@@ -43,8 +48,8 @@ export async function verifyWineCall(wabt,text,guest,invoke) {
     frame=run(next,sp+8n,BigInt(value));
   }
   const [pc,end,exit]=frame;
-  if (pc!==stop || end!==stack+8n || exit!==0n) throw Error('Wine call or guest return failed');
-  return {exit:Number(exit),crc:value};
+  if (!calls || pc!==stop || end!==stack+8n || exit!==0n) throw Error('Wine call or guest return failed');
+  return {exit:Number(exit),crc:value,calls};
 }
 
 export async function verifyHelper(wabt,text) {

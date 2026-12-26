@@ -47,8 +47,31 @@ def verify_snapshot(text, base, round_trip=False):
             raise ValueError("Missing mapped Wine write before CRC")
 
 
+def verify_stack(run, code):
+    match = re.search(r"Signed Wine: guest stack (0x[0-9a-f]+) size 65536, image size 20480, data sections [1-9]\d*", run)
+    if not match or not int(match[1], 16):
+        raise ValueError("No guest stack allocation")
+    stack = int(match[1], 16)
+    body, released, after = run[match.end():].partition("Signed Wine: guest stack release 0\n")
+    if not released or f"Signed Wine: child returning {code}" not in after:
+        raise ValueError("Missing guest stack release before child exit")
+    if code:
+        return
+    image = re.search(r"Signed Wine: snapshot 20480 bytes at (0x[0-9a-f]+)", body)
+    if not image or stack < int(image[1], 16) + 20480 and int(image[1], 16) < stack + 65536:
+        raise ValueError("Missing or overlapping guest memory")
+    verify_snapshot(body, int(image[1], 16), True)
+    crc = "Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0"
+    for stage in ["CRC input from child RVA 12288", crc,
+                  f"RtlFillMemory stack offset 65464 at {stack+65464:#x}, 1 bytes, first 57",
+                  f"CRC input from stack offset 65456 at {stack+65456:#x}", crc, "FEX IR: 800 bytes matched"]:
+        _, found, body = body.partition(stage)
+        if not found:
+            raise ValueError(f"Missing ordered guest call evidence for {stage}")
+
+
 def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False,
-             steam_windows=False):
+             steam_windows=False, stack=False):
     ucrt = ucrt or helper or child
     attach = attach or ucrt
     kernel = kernel or attach
@@ -100,6 +123,8 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=
             stages.append(f"Signed Wine: child returning {code}")
         stages += [f"windows: ended with {code}", "windows: cleaned up in ", "(0 more open than before)"]
         remaining = run[:end.start()]
+        if stack:
+            verify_stack(remaining, code)
         for stage in stages:
             _, found, remaining = remaining.partition(stage)
             if not found:
@@ -126,10 +151,12 @@ if __name__ == "__main__":
     parser.add_argument("--steam-log", type=Path, help="require live SteamClient017 connections in probe.log")
     parser.add_argument("--mapped", action="store_true", help="match the last snapshot and CRC pointer to Wine's image base")
     parser.add_argument("--round-trip", action="store_true", help="require Wine to modify the child buffer before CRC")
+    parser.add_argument("--stack", action="store_true", help="check image and stack calls and every guest stack release")
     args = parser.parse_args()
     if args.steam_log and not args.steam_windows:
         parser.error("--steam-log needs --steam-windows")
     args.child |= args.steam_windows
+    args.round_trip |= args.stack
     args.mapped |= args.round_trip
     if args.mapped and not args.child:
         parser.error("--mapped needs --child or --steam-windows")
@@ -139,7 +166,7 @@ if __name__ == "__main__":
     args.ucrt |= args.steam_dlls
     results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
                        args.kernel, args.attach or args.wine_log is not None, args.ucrt, args.helper, args.child,
-                       args.steam_windows)
+                       args.steam_windows, args.stack)
     if args.wine_log:
         wine = args.wine_log.read_text(encoding="utf-8", errors="replace")
         if args.steam_windows:

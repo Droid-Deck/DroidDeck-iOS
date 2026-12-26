@@ -83,12 +83,14 @@
          /* Keep peb = child_peb through server_init_process_done, because:
 --- server_ios.c
 +++ server_ios.c
+@@ -0,0 +1 @@
++#include "/ours/SignedGuest.h"
 @@ -6750,3 +6750,15 @@
      assert( !status );
 +    {
 +        extern void (*note)(const char *, ...);
 +        note("Signed Wine: init_process_done status %x, TEB %d PEB %d", status, !!teb, !!peb);
-+        extern int (*dd_guest_main)(const unsigned char *);
++        extern signed_guest_main dd_guest_main;
 +        extern void *dd_parent_peb;
 +        PROCESS_BASIC_INFORMATION info;
 +        if (status || !teb || !peb || !dd_guest_main) wine_ios_exit(72);
@@ -107,11 +109,11 @@
          }
 +#endif
      }
-@@ -7153,2 +7153,20 @@
+@@ -7153,2 +7153,51 @@
          ios_child_boot_unlock();   /* ml1213: the child's unix boot is done */
 +        {
 +            extern void *dd_parent_peb;
-+            extern int (*dd_guest_main)(const unsigned char *);
++            extern signed_guest_main dd_guest_main;
 +            extern void (*note)(const char *, ...);
 +            if (dd_parent_peb && NtCurrentTeb()->Peb != dd_parent_peb)
 +            {
@@ -121,7 +123,38 @@
 +                if (image->Machine == IMAGE_FILE_MACHINE_AMD64 && base && image->TransferAddress == base + 4096)
 +                {
 +                    note("Signed Wine: registered AMD64 child, distinct PEB, entry RVA 4096");
-+                    result = dd_guest_main(image->TransferAddress);
++                    const IMAGE_DOS_HEADER *dos = (const void *)base;
++                    if (dos->e_magic != IMAGE_DOS_SIGNATURE || (unsigned)dos->e_lfanew > 4096 - sizeof(IMAGE_NT_HEADERS64))
++                        NtTerminateProcess(GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT);
++                    const IMAGE_NT_HEADERS64 *nt = (const void *)(base + dos->e_lfanew);
++                    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
++                    unsigned count = nt->FileHeader.NumberOfSections;
++                    struct signed_guest guest = { .base = base, .entry = image->TransferAddress,
++                        .size = nt->OptionalHeader.SizeOfImage, .stack_size = 65536 };
++                    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
++                        count > 96 || (const unsigned char *)(sec + count) > base + 4096 ||
++                        guest.size < 8192 || guest.size > 16 * 1024 * 1024 ||
++                        nt->OptionalHeader.AddressOfEntryPoint != (unsigned)(guest.entry - base))
++                        NtTerminateProcess(GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT);
++                    for (unsigned i = 0; i < count; ++i) {
++                        unsigned start = sec[i].VirtualAddress, length = sec[i].Misc.VirtualSize;
++                        if (!length || start < nt->OptionalHeader.SizeOfHeaders || start >= guest.size ||
++                            length > guest.size - start) NtTerminateProcess(GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT);
++                        if ((sec[i].Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ)) != IMAGE_SCN_MEM_READ)
++                            continue;
++                        guest.regions[guest.count++] = (struct signed_region){start, length, !!(sec[i].Characteristics & IMAGE_SCN_MEM_WRITE)};
++                    }
++                    SIZE_T stack_size = guest.stack_size;
++                    if (!NtAllocateVirtualMemory(NtCurrentProcess(), &guest.stack, 0, &stack_size,
++                                                 MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
++                        note("Signed Wine: guest stack %p size %zu, image size %u, data sections %u",
++                             guest.stack, guest.stack_size, guest.size, guest.count);
++                        result = dd_guest_main(&guest);
++                        stack_size = 0;
++                        NTSTATUS status = NtFreeVirtualMemory(NtCurrentProcess(), &guest.stack, &stack_size, MEM_RELEASE);
++                        note("Signed Wine: guest stack release %x", status);
++                        if (status) result = 82;
++                    }
 +                }
 +                note("Signed Wine: child returning %d", result);
 +                NtTerminateProcess(GetCurrentProcess(), result);

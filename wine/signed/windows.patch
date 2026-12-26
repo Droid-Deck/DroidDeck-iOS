@@ -1,12 +1,13 @@
 --- Windows.m
 +++ Windows.m
-@@ -211,1 +211,12 @@
+@@ -211,1 +211,13 @@
++#include "SignedGuest.h"
 +void *dd_signed_ntdll;
 +unsigned char **dd_images;
 +unsigned dd_image_count;
 +void *dd_parent_peb;
-+int (*dd_guest_main)(const unsigned char *);
-+__attribute__((visibility("default"))) void signed_windows_child(unsigned char **images, unsigned count, int (*entry)(const unsigned char *)) {
++signed_guest_main dd_guest_main;
++__attribute__((visibility("default"))) void signed_windows_child_v2(unsigned char **images, unsigned count, signed_guest_main entry) {
 +    dd_parent_peb = NULL;
 +    dd_signed_ntdll = images[0];
 +    dd_images = images; dd_image_count = count;

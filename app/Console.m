@@ -5,7 +5,7 @@
 extern bool shell_unlocked(void);
 extern NSString *signed_pe_probe(void *wine);
 extern NSDictionary *signed_pe_lift(void *library);
-extern void signed_pe_call(NSString *, uint32_t, NSData *, NSUInteger, NSUInteger, void (^)(id, NSString *));
+extern void signed_pe_call(NSString *, uint32_t, NSData *, BOOL, NSUInteger, void (^)(id, NSString *));
 extern void signed_pe_finish(bool success);
 extern void shell_note(const char *, ...);
 static _Atomic(bool) active;
@@ -22,7 +22,8 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     NSArray *data = call[@"data"];
     if (![data isKindOfClass:NSArray.class] || data.count > 4096 || ![call[@"name"] isKindOfClass:NSString.class] ||
         ![call[@"argument"] isKindOfClass:NSNumber.class] || ![call[@"size"] isKindOfClass:NSNumber.class] ||
-        ![call[@"rva"] isKindOfClass:NSNumber.class]) {
+        ![call[@"rva"] isKindOfClass:NSNumber.class] || ![call[@"onStack"] isKindOfClass:NSNumber.class] ||
+        [call[@"size"] unsignedIntegerValue] != data.count) {
         reply(nil, @"Invalid Wine call");
         return;
     }
@@ -35,8 +36,8 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
         }
         *dst++ = [byte unsignedCharValue];
     }
-    signed_pe_call(call[@"name"], [call[@"argument"] unsignedIntValue], bytes, [call[@"rva"] unsignedIntegerValue],
-                   [call[@"size"] unsignedIntegerValue], reply);
+    signed_pe_call(call[@"name"], [call[@"argument"] unsignedIntValue], bytes, [call[@"onStack"] boolValue],
+                   [call[@"rva"] unsignedIntegerValue], reply);
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (self.closed || ![message.body isKindOfClass:NSDictionary.class]) return;

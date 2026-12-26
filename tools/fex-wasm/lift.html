@@ -38,7 +38,8 @@ try {
   if (dumps.length===4) {
     const child=dumps[3];
     const file=Uint8Array.from(atob(child.image ?? '/*guest*/'),c=>c.charCodeAt(0)).buffer;
-    const guest=loadWindowsImage(file,'ntdll.dll',['RtlComputeCrc32','RtlFillMemory'],child.image ? BigInt(child.base) : null);
+    const guest=loadWindowsImage(file,'ntdll.dll',['RtlComputeCrc32','RtlFillMemory'],
+      child.image ? BigInt(child.base) : null,child.image ? BigInt(child.stack) : null);
     const result=await verifyWineCall(compiler,child.ir ?? child,guest,call=>
       window.webkit.messageHandlers.wineCall.postMessage(call));
     returned=true;

@@ -40,7 +40,7 @@ def wine_call(out, header):
     run("lld-link-18", "-entry:entry", "-subsystem:console", "-timestamp:0", "-out:" + str(exe),
         obj, "/usr/x86_64-w64-mingw32/lib/libntdll.a")
     data = exe.read_bytes()
-    if hashlib.sha256(data).hexdigest() != "904bcea87da53bdb923c95a2d911739ccd315ddc936db13b9ed77a8a8a789905":
+    if hashlib.sha256(data).hexdigest() != "ba6bf2c75f4253bab27bea52c6767932d42702aa371ed311557017e3b1597493":
         raise ValueError("Unexpected wine-call.exe layout")
     print("alignas(4096) static const uint8_t guest[4096] = {", ",".join(map(str, data)), "};", file=header)
 

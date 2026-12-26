@@ -65,7 +65,7 @@ static const char *lift(unsigned index, const uint8_t *mapped) {
     auto block = context->GenerateIR(&thread,ip,false,64);
     if (!block.IRView || thread.CPUBackend) return nullptr;
     if (index == 2 && (block.TotalInstructions != 9 || block.TotalInstructionsLength != 23)) return nullptr;
-    if (index == 3 && (block.TotalInstructions != 20 || block.TotalInstructionsLength != 90)) return nullptr;
+    if (index == 3 && (block.TotalInstructions != 42 || block.TotalInstructionsLength != 162)) return nullptr;
     if (index < 2 && (block.TotalInstructions != 14 ||
         block.TotalInstructionsLength != (index ? variant_size : kernel_size))) return nullptr;
     fextl::stringstream out;

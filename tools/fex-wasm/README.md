@@ -79,7 +79,11 @@ For live Steam, choose Start Steam without JIT, wait for Home, hold the controll
 
 The emitter traps addresses that would wrap when narrowed to Wasm32. It saves nonvolatile Win64 general registers across calls, including RSI which holds the buffer address. Each FEX ExitFunction Call suspends the caller. WebKit checks the stack and return address, dispatches the import using RCX, RDX and R8, then resumes the continuation with RAX and the updated buffer.
 
-Only the 16 bytes at RVA 0x3000 are synchronized. The child thread copies the Wasm data into Wine before RtlFillMemory, returns the modified bytes and checks both copies agree before RtlComputeCrc32. The Win64 caller checks both the CRC and a fresh load from the buffer. The stack and import slots stay private to Wasm. Add `--round-trip` to the live Steam log check to require both pointers and the changed byte in the final session. The Node tests use a mock service and independently corrupt the memory and CRC replies. Only the phone calls Wine.
+The Wine child reads the mapped PE section table and allocates a separate 64 KiB guest stack with NtAllocateVirtualMemory. WebKit maps its address into the last page of Wasm memory. The emitter checks the whole access before narrowing an address. It permits writes to the stack and writable data sections. WebKit and the native handler independently bound import buffers to one data section or the stack, up to 4 KiB per call.
+
+RtlFillMemory writes directly into the mapped destination. RtlComputeCrc32 reads from Wine after the guest sends the requested range. Both replies carry the resulting bytes back to WebKit. The caller checks both checksums and reloads the changed bytes. Only imported buffers are synchronized. The stack frame, import bindings and other guest stores stay in Wasm. The Node test substitutes a mock service and rejects independently corrupted memory and CRC replies for each region.
+
+Rebuild the private Wine library for the new signed_windows_child_v2 interface. Add `--stack` to the live Steam log check to require both pairs of calls and stack release on every session, including cancellation. Only the phone calls Wine.
 
 ## Captured pre-optimization IR to WebAssembly
 

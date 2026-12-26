@@ -28,7 +28,7 @@ export function lower({version, ops}, win64=false, guest=null) {
   };
   const c = n => '(i64.const '+n+')';
   const u32 = e => '(i64.and '+e+' '+c('0xffffffff')+')';
-  const addr = e => guest ? '(call $address '+e+')' : '(i32.wrap_i64 '+e+')';
+  const addr = (e,size=8,write=false) => guest ? '(call $address '+e+' '+c(size)+' (i32.const '+Number(write)+'))' : '(i32.wrap_i64 '+e+')';
   const saved = guest ? [3,5,6,7,12,13,14,15].map(i=>'r'+i) : [];
   if (guest) {
     for (const r of saved) set(r,'(global.get $saved_'+r+')');
@@ -187,22 +187,31 @@ export function lower({version, ops}, win64=false, guest=null) {
         if (args.join()!==['%Invalid','%Invalid',...blocks,'NEQ','Invalid','#0x1'].join() || branches++) fail();
         emit('(br_if $again (i64.eqz (i64.and '+get('nzcv')+' '+c('0x40000000')+'))))');
         break;
+      case 'LoadMem':
+      case 'StoreMem': {
+        const write=op==='StoreMem';
+        if (!guest || a!=='GPR' || width!==64 || args.slice(write?4:3).join()!=='i8,SXTX,#0x1') fail();
+        const address=addr('(i64.add '+get(write?d:b)+' '+get(write?args[3]:d)+')',8,write);
+        if (write) emit('(i64.store '+address+' '+get(b)+')');
+        else put('(i64.load '+address+')');
+        break;
+      }
       case 'LoadMemTSO':
         if (guest && a==='GPR' && width===64 && /^%Invalid,i(8|64),SXTX,#0x1$/.test(args.slice(2).join())) {
           put('(i64.load '+addr(get(b))+')');
           break;
         }
         if (a!=='GPR'||args.slice(2).join()!=='%Invalid,i16,SXTX,#0x1'||width!==16) fail();
-        put('(i64.load16_u '+addr(get(b))+')');
+        put('(i64.load16_u '+addr(get(b),2)+')');
         break;
       case 'StoreMemTSO':
         if (a!=='GPR'||args.slice(3).join()!=='%Invalid,i8,SXTX,#0x1'||![32,64].includes(width)) fail();
-        emit('(i64.store'+(width===32?'32':'')+' '+addr(get(d))+' '+get(b)+')');
+        emit('(i64.store'+(width===32?'32':'')+' '+addr(get(d),width/8,true)+' '+get(b)+')');
         break;
       case 'Push':
         if (a!=='i64') fail();
         put('(i64.sub '+get(d)+' '+c(8)+')');
-        emit('(i64.store '+addr(get(id))+' '+get(b)+')');
+        emit('(i64.store '+addr(get(id),8,true)+' '+get(b)+')');
         break;
       case 'RMWHandle': put(get(a)); break;
       case 'AllocateGPR': put(c(0)); break;
@@ -228,8 +237,17 @@ export function lower({version, ops}, win64=false, guest=null) {
   if (win64) emit('unreachable ) unreachable');
   const signature = guest ? '(import "pe" "memory" (memory 1)) '+
     saved.map(r=>'(global $saved_'+r+' (mut i64) (i64.const 0))').join(' ')+
-    '(func $address (param $va i64) (result i32) (local.set $va (i64.sub (local.get $va) '+c(guest.base)+')) '+
-    '(if (i64.gt_u (local.get $va) (i64.const 0xffffffff)) (then unreachable)) (i32.wrap_i64 (local.get $va))) '+
+    '(func $address (param $va i64) (param $size i64) (param $write i32) (result i32) (local $off i64) '+
+    '(local.set $off (i64.sub (local.get $va) '+c(guest.stackBase)+')) '+
+    '(if (i64.le_u (local.get $off) (i64.sub '+c(guest.stackSize)+' (local.get $size))) '+
+      '(then (return (i32.add (i32.const '+guest.stackOffset+') (i32.wrap_i64 (local.get $off)))))) '+
+    '(local.set $off (i64.sub (local.get $va) '+c(guest.base)+')) '+
+    '(if (i64.gt_u (local.get $off) (i64.sub '+c(guest.image.length)+' (local.get $size))) (then unreachable)) '+
+    '(if (local.get $write) (then '+
+      guest.dataSections.filter(s=>s.writable).map(s=>
+        '(if (i32.and (i64.ge_u (local.get $off) '+c(s.start)+') (i64.le_u (i64.add (local.get $off) (local.get $size)) '+c(s.end)+')) '+
+        '(then (return (i32.wrap_i64 (local.get $off)))))').join(' ')+
+    ' unreachable)) (i32.wrap_i64 (local.get $off))) ' +
     '(func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) (result i64 i64 i64 i64 i64 i64 i64 i64)' :
     '(memory (export "memory") 1) (func (export "run") (param $seed i32) (param $count i32) (result i64 i64'+(win64?' i64':'')+')';
   return '(module '+signature+'\n'+
