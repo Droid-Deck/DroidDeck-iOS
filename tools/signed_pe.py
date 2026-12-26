@@ -13,6 +13,7 @@ import pefile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("ntdll.dll", "steam.exe", "lsteamclient.dll")
+LOADER_MODULES = ("kernelbase.dll", "kernel32.dll")
 
 
 def require(ok, reason):
@@ -122,7 +123,7 @@ def build(pack, out, llvm, bootstrap=None):
     out.mkdir(parents=True, exist_ok=True)
     modules = {}
     with zipfile.ZipFile(pack) as archive:
-        for name in MODULES:
+        for name in MODULES + (LOADER_MODULES if bootstrap else ()):
             raw = ((bootstrap / name).read_bytes() if bootstrap and name == "ntdll.dll"
                    else archive.read("arm64ec-windows/" + name))
             image, split, relocs, exports, imports = inspect(raw)

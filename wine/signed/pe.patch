@@ -40,9 +40,21 @@
          wm = build_main_module();
          build_ntdll_module();
  #ifdef __arm64ec__
-@@ -5984,3 +5986,4 @@
+@@ -5984,3 +5986,16 @@
          ERR( "loader_init: [iOS] early locale_init done (casemap wired before arm64ec module)\n" );
-+        WINE_UNIX_CALL( unix_signed_loader, peb );
++        {
++            UNICODE_STRING base_name = RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernelbase.dll" );
++            UNICODE_STRING kernel_name = RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernel32.dll" );
++            void *modules[3] = {peb};
++            WINE_MODREF *base;
++            WINE_UNIX_CALL( unix_signed_loader, modules );
++            base = alloc_module( modules[1], &base_name, TRUE );
++            kernel32 = alloc_module( modules[2], &kernel_name, TRUE );
++            if (!base || !kernel32 || fixup_imports( base, NULL ) || fixup_imports( kernel32, NULL ))
++                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            node_kernel32 = kernel32->ldr.DdagNode;
++            WINE_UNIX_CALL( unix_signed_loader, NULL );
++        }
          ERR( "loader_init: calling load_arm64ec_module\n" );
          load_arm64ec_module();
 --- dlls/ntdll/signal_arm64ec.c

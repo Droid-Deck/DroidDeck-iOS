@@ -11,6 +11,24 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(__name__ == "__main__", "requires a local Windows pack and linked images")
 class SignedImages(unittest.TestCase):
+    def test_bootstrap_dependencies(self):
+        expected = {"ntdll.dll", "steam.exe", "lsteamclient.dll"}
+        if bootstrap:
+            expected.update(("kernelbase.dll", "kernel32.dll"))
+        self.assertEqual(set(index["modules"]), expected)
+        if not bootstrap:
+            return
+        import pefile
+        with zipfile.ZipFile(pack) as archive:
+            for name, dependencies in (("kernelbase.dll", {"ntdll.dll"}),
+                                       ("kernel32.dll", {"kernelbase.dll", "ntdll.dll"})):
+                pe = pefile.PE(data=archive.read("arm64ec-windows/" + name))
+                self.assertEqual({lib.dll.decode().lower() for lib in pe.DIRECTORY_ENTRY_IMPORT}, dependencies)
+                module = index["modules"][name]
+                for lib in pe.DIRECTORY_ENTRY_IMPORT:
+                    self.assertGreaterEqual(lib.struct.FirstThunk, module["split"])
+                    self.assertLessEqual(lib.struct.FirstThunk + 8 * (1 + len(lib.imports)), module["size"])
+
     def test_modules(self):
         with zipfile.ZipFile(pack) as archive:
             for name, module in index["modules"].items():

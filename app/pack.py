@@ -74,7 +74,10 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             folder = Path(os.environ["LOCAL_SIGNED_PE"])
             raw = (folder / "signed-pe.json").read_bytes()
             index = json.loads(raw)
-            if index["pack"] != manifest["sha256"] or set(index["modules"]) != {"ntdll.dll", "steam.exe", "lsteamclient.dll"}:
+            expected = {"ntdll.dll", "steam.exe", "lsteamclient.dll"}
+            if bootstrap:
+                expected.update(("kernelbase.dll", "kernel32.dll"))
+            if index["pack"] != manifest["sha256"] or set(index["modules"]) != expected:
                 raise ValueError("Mismatched signed Windows images")
             if index["modules"]["ntdll.dll"]["source"] != hashlib.sha256(ntdll).hexdigest():
                 raise ValueError("Signed ntdll must match the Wine runtime")

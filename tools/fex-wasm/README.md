@@ -47,6 +47,8 @@ This tests only the pinned build and one instance of each module. The remaining 
 
 ### Optional Wine process bootstrap
 
+This variant also signs kernelbase.dll and kernel32.dll from the pinned pack. The shell passes their bases to Wine, which registers both with alloc_module and processes the import tables with fixup_imports. The shell restores all three Wine images' writable sections on teardown. The bootstrap stops short of DLL process attach. Use `python tools/check_signed_wine.py <shell-log> --kernel` on the private device log.
+
 Use a local completed Wine build from wine/make.sh for the matching Windows pack. From the repository root in PowerShell, build a second private library in an ephemeral container. The normal build volume is mounted read-only.
 
 ```powershell

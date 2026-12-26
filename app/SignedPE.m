@@ -15,8 +15,8 @@ static NSString *sessionRoot;
 static BOOL ready, stopping, ended = YES;
 static int guestStatus;
 static void (^request)(void);
-static uint8_t *ntdllData;
-static NSData *initialData;
+static uint8_t *images[3], *writable[3];
+static NSData *initialData[3];
 
 void signed_pe_finish(bool success) {
     NSCondition *condition = sessionCondition();
@@ -108,7 +108,8 @@ static void bootstrapEnded(int code) {
     NSCondition *condition = sessionCondition();
     shell_note("Signed Wine: session ended %d, debugger %d", code, shell_unlocked());
     [condition lock];
-    memcpy(ntdllData, initialData.bytes, initialData.length);
+    for (int i = 0; i < 3; ++i)
+        memcpy(writable[i], initialData[i].bytes, initialData[i].length);
     [NSFileManager.defaultManager removeItemAtPath:sessionRoot error:nil];
     sessionRoot = nil;
     ended = YES;
@@ -117,9 +118,10 @@ static void bootstrapEnded(int code) {
     [condition unlock];
 }
 
-static NSString *bootstrap(void *wine, uint8_t *nt) {
-    void (*provide)(void *, int (*)(void)) = dlsym(wine, "signed_windows_ntdll");
+static NSString *bootstrap(void *wine) {
+    void (*provide)(uint8_t **, int (*)(void)) = dlsym(wine, "signed_windows_modules");
     if (!provide) return @"";
+    if (!images[1] || !images[2]) return @" · Missing Wine modules";
     NSCondition *condition = sessionCondition();
     [condition lock];
     BOOL busy = !ended;
@@ -174,7 +176,7 @@ static NSString *bootstrap(void *wine, uint8_t *nt) {
         [fm removeItemAtPath:root error:nil];
         return @" · Wine files unavailable";
     }
-    provide(nt, guestMain);
+    provide(images, guestMain);
     [condition lock];
     sessionRoot = root;
     ended = stopping = ready = NO;
@@ -195,7 +197,6 @@ static NSString *bootstrap(void *wine, uint8_t *nt) {
     return started ? @" · Wine process initialized" : @" · Wine startup failed";
 }
 
-static uint8_t *nativeNT;
 static NSString *checkImages(NSDictionary *index) {
     NSDictionary *modules = index[@"modules"], *checks = index[@"checks"];
     unsigned rebased = 0, bound = 0;
@@ -237,10 +238,17 @@ static NSString *checkImages(NSDictionary *index) {
     if (!header || bound != 10) return @" · Missing Wine imports";
     if (!steam || header(steam) != steam + [modules[@"steam.exe"][@"header"] unsignedIntegerValue])
         return @" · Proton header check failed";
+    NSArray *names = @[@"ntdll.dll", @"kernelbase.dll", @"kernel32.dll"];
+    for (int i = 0; i < (modules[@"kernelbase.dll"] ? 3 : 1); ++i) {
+        NSDictionary *module = modules[names[i]];
+        uint8_t *base = i ? image(module, &rebased) : nt;
+        if (!base) return @" · Wine image load failed";
+        NSUInteger split = [module[@"split"] unsignedIntegerValue];
+        images[i] = base;
+        writable[i] = base + split;
+        initialData[i] = [NSData dataWithBytes:writable[i] length:[module[@"size"] unsignedIntegerValue] - split];
+    }
     wineCRC = crc;
-    nativeNT = nt;
-    ntdllData = nt + end;
-    initialData = [NSData dataWithBytes:ntdllData length:[modules[@"ntdll.dll"][@"size"] unsignedIntegerValue] - end];
     shell_note("Signed PE: %u rebases, %u imports, Proton stub OK, CRC32 CBF43926, debugger %d", rebased, bound, shell_unlocked());
     return [NSString stringWithFormat:@" · ARM64EC ntdll CRC32 passed · %u rebases · %u imports", rebased, bound];
 }
@@ -255,5 +263,5 @@ NSString *signed_pe_probe(void *wine) {
         NSDictionary *index = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         result = index ? checkImages(index) : @" · Invalid signed PE index";
     });
-    return nativeNT ? [result stringByAppendingString:bootstrap(wine, nativeNT)] : result;
+    return wineCRC ? [result stringByAppendingString:bootstrap(wine)] : result;
 }
