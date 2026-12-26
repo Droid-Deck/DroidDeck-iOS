@@ -27,7 +27,7 @@ Build 0.3.45 used an empty test cache and treated the JIT Wine pack as missing. 
 
 ## Peggle device checks
 
-On the development iPhone 15 Plus with iOS 27.3.1, signed Steam build 1797911173 launched the installed Windows game through WebKit and Boxedwine. The separate FEX console test does not run Peggle. The host installed the app, sent test input and collected evidence. It served no game files or translated code.
+On the development iPhone 15 Plus with iOS 27.3.1, signed Steam build 1797911173 launched the installed Windows game through WebKit and Boxedwine. The separate FEX console now reaches early startup in Peggle's 32-bit executable. Gameplay measurements below still belong to the Boxedwine reference. The host installed the app, sent test input and collected evidence. It served no game files or translated code.
 
 - 0.3.22 used Steam's on-screen controller layout. The right stick aimed and R2 fired. Steam and Quick Access opened over the game, and Resume returned to the board. Steam + X sent text into the profile dialog. A physical controller is still untested.
 - One WebKit content process stopped during testing. Repeated menu use succeeded on a subsequent run. The cause is unknown.
@@ -170,6 +170,21 @@ Build 0.3.94 exercised shutdown after both allocations succeeded. Wine destroyed
 Build 0.3.95 passed from Steam Home on iPhone 15 Plus with no debugger. Wine's transfer address and FEX's program counter both matched the image base plus 0x1010, inside a 464-byte executable section at RVA 0x1000. The same translator accepts the original entry at 0x1000 on the host. The live translator no longer embeds the heap executable or matches its bytes or instruction count. Packaging still pins the test input. The frontend still translates one bounded FEX region, with a limited IR emitter and import set.
 
 Build 0.3.96 ran two translated functions in the same AMD64 child. From the live Steam console on iPhone 15 Plus, the entry at RVA 0x1010 called a helper at RVA 0x1190 with image, stack and heap pointers. That helper called Wine's RtlComputeCrc32 and returned to the translated caller. Each session logged one on-device FEX translation of the helper. The completed session recorded three guest calls, two functions, twelve Wine calls and three matching CRCs. Both sessions connected to SteamClient017 with debugger absent. The first cancelled after two heap allocations and the second returned zero. The host rejected a modified return address. The test still uses a pinned PE and a restricted integer calling convention. No game FPS follows from the cleanup times.
+
+### 32-bit Peggle startup through FEX
+
+The installed Peggle Deluxe executable is i386 with 254 imports from ten libraries. The on-device diagnostic uses the Steam controller menu and Proton helper with a neutral app ID. Steam Play, the game window, graphics, audio, controls, overlay, saves and game FPS are unverified on this route.
+
+| Build | On-device result without debugger |
+| --- | --- |
+| 0.3.97 | Read Peggle from the phone and executed 12 blocks and one return. Five signed Wine calls used the AMD64 test child. Stopped at the FS read in the exception prologue. |
+| 0.3.98 | Proton requested Peggle as its own i386 child. The 4 GiB window was unavailable after Steam started. |
+| 0.3.99 | Reserved address space before starting Steam. The first attempt failed Wine's free address space check. With the launcher's two WoW64 placeholders enabled, the i386 child reached GetStartupInfoA twice. The repeat used the usual 3 GiB free address threshold. |
+| 0.3.100 | The signed launcher set the two placeholders itself. Two consecutive runs in the same Steam process reached GetStartupInfoA without developer environment overrides. Cleanup took 537 and 545 ms with zero net open files. |
+
+Wine mapped Peggle at guest address 0x400000 and entered the diagnostic at 0x4e9849. The session exposed the real TEB32, stack bounds and mapped image to WebKit. The code read and wrote FS:[0] in the TEB mirror. Wine's process and thread IDs matched the child in the wineserver log. FEX translated on demand and Wasm executed 14 blocks including two returns. The next import was GetStartupInfoA in the block at 0x4e9675. Stopping the probe returned 75 and released the window. Both successful startup probes ended with zero net file descriptors.
+
+The i386 ntdll is mapped. The private child hook still starts at the program entry before running the full 32-bit Windows loader. Only five imported operations cross to signed Wine on the child's thread. WebKit keeps separate writable memory and has no general Wine callback support. The parent kernel32 caches startup data during process attach, so calling its GetStartupInfoA directly would return the wrong process's startup information.
 
 ### Proton Steam window thread
 

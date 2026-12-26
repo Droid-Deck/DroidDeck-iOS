@@ -7,11 +7,22 @@ import unittest
 import zipfile
 
 if __name__ == "__main__":
-    from signed_pe import LOADER_MODULES, inspect, import_stub, verify_macho
+    from signed_pe import GUEST_EXPORTS, LOADER_MODULES, inspect, import_stub, verify_macho
 
 
 @unittest.skipUnless(__name__ == "__main__", "requires a local Windows pack and linked images")
 class SignedImages(unittest.TestCase):
+    def test_x86_guest_exports(self):
+        if not bootstrap:
+            self.skipTest("requires signed Wine runtime")
+        for dll, names in GUEST_EXPORTS.items():
+            _, split, _, exports, _ = inspect((bootstrap / dll).read_bytes())
+            entries = index["modules"][dll]["guestExports"]
+            self.assertEqual(set(entries), set(names))
+            for name in names:
+                self.assertEqual(entries[name], exports[name])
+                self.assertTrue(65536 <= entries[name] < split and not entries[name] % 4)
+
     def test_bootstrap_dependencies(self):
         expected = {"ntdll.dll", "steam.exe", "lsteamclient.dll"}
         if bootstrap:

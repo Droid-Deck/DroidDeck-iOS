@@ -1,22 +1,25 @@
 // PE32+ console subset. Guest addresses stay in a private WASM linear memory.
-function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = null) {
+function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = null, bits = 64) {
+    const x86 = bits===32;
     const fail = message => { throw new Error(message); };
     if(file.byteLength < 64 || file.byteLength > 16*1024*1024) fail("Unsupported file size");
     const pe = new DataView(file);
     const word = at => pe.getUint16(at, true);
     const long = at => pe.getUint32(at, true);
     const header = long(60), opt = header + 24;
-    if (word(0) !== 0x5a4d || long(header) !== 0x4550 || word(header+4) !== 0x8664 ||
-        word(opt) !== 0x20b || word(opt+68) !== 3) fail("Choose an x86-64 Windows console executable.");
-    const size = long(opt+56), entry = long(opt+16), base = mappedBase ?? pe.getBigUint64(opt+24,true);
+    if (word(0) !== 0x5a4d || long(header) !== 0x4550 || word(header+4) !== (x86?0x14c:0x8664) ||
+        word(opt) !== (x86?0x10b:0x20b) || !(word(opt+68)===3 || (x86 && word(opt+68)===2)))
+        fail(x86?"Expected an x86 Windows executable.":"Choose an x86-64 Windows console executable.");
+    const size = long(opt+56), entry = long(opt+16), base = mappedBase ?? (x86?BigInt(long(opt+28)):pe.getBigUint64(opt+24,true));
+    if (x86 && (base<65536n || base+BigInt(size)+262144n>=1n<<32n)) fail("Invalid x86 base");
     const mapped = mappedBase !== null;
     if (mapped && (file.byteLength !== size || base <= 0n || (base & 4095n) || base + BigInt(size) > 1n<<63n))
         fail("Invalid Wine image mapping");
     if (!size || size > 16*1024*1024 || word(header+6)>96) fail("Unsupported image size");
     if(u32Header(9) || u32Header(13) || u32Header(14)) fail("TLS, delay imports and .NET are unsupported.");
-    function u32Header(index) { return long(opt+112+index*8); }
+    function u32Header(index) { return long(opt+(x86?96:112)+index*8); }
     const heapPages = symbols.includes("RtlAllocateHeap") ? 256 : 0;
-    const pages = Math.ceil(size/65536)+2+heapPages;
+    const pages = Math.ceil(size/65536)+2+heapPages+Number(x86);
     const memory = new WebAssembly.Memory({initial:pages, maximum:pages});
     const image = new Uint8Array(memory.buffer,0,size), view = new DataView(memory.buffer,0,size);
     const u32 = at => view.getUint32(at,true);
@@ -33,7 +36,10 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = nul
         const end = start + long(s+8), flags = long(s+36);
         if (start + bytes > size || end > size) fail("Invalid section range");
         if (!mapped) image.set(new Uint8Array(file,long(s+20),bytes),start);
-        if (flags&0x20000000) sections.push([start,start+bytes]);
+        if (flags&0x20000000) {
+            if (x86 && (flags&0x80000000)) fail("Writable code unsupported");
+            sections.push([start,start+bytes]);
+        }
         else if (flags&0x40000000) dataSections.push({start,end,writable:!!(flags&0x80000000)});
     }
     const string = at => {
@@ -44,9 +50,18 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = nul
     const imports = [];
     for(let d=u32Header(1), n=0; d && u32(d+12); d+=20) {
         if(++n>64) fail("Too many import tables");
-        if(string(u32(d+12)).toLowerCase()!==dll) fail("Unsupported import library");
+        const library=string(u32(d+12)).toLowerCase();
+        if(!x86 && library!==dll) fail("Unsupported import library");
         let from = u32(d) || u32(d+16), to = u32(d+16);
-        for(;u32(from); from+=8,to+=8) {
+        const stride=x86?4:8;
+        for(;u32(from); from+=stride,to+=stride) {
+            if (x86) {
+                if (imports.length>=4096 || !dataSections.some(s=>to>=s.start && to+4<=s.end)) fail("Invalid x86 import slot");
+                const key=u32(from);
+                const name=key&0x80000000 ? '#'+(key&65535) : string(key+2);
+                view.setUint32(to,imports.push(library+'!'+name),true);
+                continue;
+            }
             const name = string(u32(from)+2);
             if(imports.length>=64 || !symbols.includes(name))
                 fail("Unsupported import: "+name);
@@ -54,7 +69,7 @@ function loadWindowsImage(file, dll, symbols, mappedBase = null, stackBase = nul
         }
     }
     const heapTable=stackOffset-65536, heapOffset=heapTable-heapPages*65536;
-    return {image,view,u32,imports,base,entry,sections,memory,pages,mapped,dataSections,stackBase,stackSize,stackOffset,
+    return {bits,image,view,u32,imports,base,entry,sections,memory,pages,mapped,dataSections,stackBase,stackSize,stackOffset,
             heapTable,heapOffset};
 }
 

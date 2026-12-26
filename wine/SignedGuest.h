@@ -11,6 +11,8 @@ struct signed_guest {
     size_t stack_size;
     unsigned size, count;
     unsigned code_start, code_size;
+    void *teb;
+    unsigned guest_base, teb_addr, stack_addr;
     struct signed_region regions[96];
 };
 

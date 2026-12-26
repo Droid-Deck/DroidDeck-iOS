@@ -35,6 +35,32 @@ static NSString *const imageNames[] = {
 enum { wineImageCount = sizeof(imageNames) / sizeof(*imageNames) };
 static uint8_t *images[wineImageCount], *writable[wineImageCount];
 static NSData *initialData[wineImageCount];
+static NSDictionary *guestExports;
+
+static NSDictionary *x86Call(NSString *api) {
+    NSString *symbol = @{@"kernel32.dll!GetCurrentProcessId":@"GetCurrentProcessId",
+                         @"kernel32.dll!GetCurrentThreadId":@"GetCurrentThreadId",
+                         @"kernel32.dll!GetSystemTimeAsFileTime":@"GetSystemTimeAsFileTime",
+                         @"kernel32.dll!GetTickCount":@"GetTickCount",
+                         @"kernel32.dll!QueryPerformanceCounter":@"RtlQueryPerformanceCounter"}[api];
+    if (!symbol) return nil;
+    void *(*lookup)(void *, const char *) = [guestExports[@"RtlFindExportedRoutineByName"] pointerValue];
+    void *module = [guestExports[symbol][0] pointerValue];
+    void *expected = [guestExports[symbol][1] pointerValue];
+    if (!module || !expected || !lookup) return nil;
+    void *proc = lookup(module, symbol.UTF8String);
+    if (proc != expected) {
+        shell_note("Signed Wine: x86 unresolved %s", symbol.UTF8String);
+        return nil;
+    }
+    uint64_t output = 0;
+    uint32_t value = 0;
+    if ([symbol isEqualToString:@"GetSystemTimeAsFileTime"]) ((void (*)(uint64_t *))proc)(&output);
+    else if ([symbol isEqualToString:@"RtlQueryPerformanceCounter"]) value = ((uint8_t (*)(uint64_t *))proc)(&output);
+    else value = ((uint32_t (*)(void))proc)();
+    shell_note("Signed Wine: x86 %s value %u, output %d, debugger %d", api.UTF8String, value, output != 0, shell_unlocked());
+    return @{@"value":@(value), @"output":@(output).stringValue};
+}
 
 void signed_pe_finish(bool success) {
     NSCondition *condition = sessionCondition();
@@ -54,7 +80,12 @@ NSString *signed_pe_callee(void *library, NSUInteger rva) {
     NSCondition *condition = sessionCondition();
     [condition lock];
     NSString *result = nil;
-    if (ready && !stopping && child && lift && !shell_unlocked() && rva >= child->code_start &&
+    if (ready && !stopping && child && child->teb && !shell_unlocked()) {
+        const char *(*x86)(const uint8_t *, size_t, uint32_t, uint32_t) = dlsym(library, "fex_lift_x86");
+        const char *dump = x86 ? x86(child->base+child->code_start, child->code_size,
+                                       child->guest_base+child->code_start, (uint32_t)rva) : NULL;
+        if (dump) result = [NSString stringWithUTF8String:dump];
+    } else if (ready && !stopping && child && lift && !shell_unlocked() && rva >= child->code_start &&
         rva - child->code_start < child->code_size) {
         const char *dump = lift(child->base + child->code_start, child->code_size, rva - child->code_start);
         if (dump) {
@@ -77,6 +108,15 @@ NSDictionary *signed_pe_lift(void *library) {
         NSMutableData *image = [NSMutableData dataWithLength:child->size];
         if (!vm_read_overwrite(mach_task_self(), base, child->size, (vm_address_t)image.mutableBytes, &copied)
             && copied == child->size) {
+            if (child->teb) {
+                NSData *teb = [NSData dataWithBytes:child->teb length:4096];
+                result = @{@"pe32":[image base64EncodedStringWithOptions:0], @"base":@(child->guest_base),
+                           @"stack":@(child->stack_addr), @"stackSize":@(child->stack_size),
+                           @"fs":@(child->teb_addr), @"teb":[teb base64EncodedStringWithOptions:0]};
+                shell_note("FEX x86: Wine mapped %zu bytes, debugger %d", (size_t)copied, shell_unlocked());
+                [condition unlock];
+                return result;
+            }
             const uint8_t *code = child->base + child->code_start;
             const char *dump = lift(code, child->code_size, child->entry - code);
             if (dump) {
@@ -97,7 +137,8 @@ static int guestMain(const struct signed_guest *guest) {
     @autoreleasepool {
         NSCondition *condition = sessionCondition();
         [condition lock];
-        if (!guest || !guest->entry || !guest->stack || guest->stack_size != 65536 || ready || ended || shell_unlocked()) {
+        if (!guest || !guest->entry || !guest->stack || guest->stack_size < 4096 || guest->stack_size > 65536 ||
+            ready || ended || shell_unlocked()) {
             [condition unlock];
             return 80;
         }
@@ -210,6 +251,14 @@ void signed_pe_call(NSDictionary *call, NSData *bytes, void (^reply)(id, NSStrin
     }
     void (^work)(void) = ^{
         if (!bytes) {
+            if ([name hasPrefix:@"kernel32.dll!"]) {
+                NSDictionary *response = x86Call(name);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (response) reply(response, nil);
+                    else reply(nil, @"Wine x86 import unavailable");
+                });
+                return;
+            }
             NSNumber *result = heapCall(call);
             BOOL twoLive = allocations.count == 2 && [name isEqualToString:@"RtlAllocateHeap"] && result.unsignedLongLongValue;
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -306,7 +355,7 @@ static void bootstrapEnded(int code) {
 }
 
 static NSString *bootstrap(void *wine) {
-    void (*provide)(uint8_t **, unsigned, signed_guest_main) = dlsym(wine, "signed_windows_child_v3");
+    void (*provide)(uint8_t **, unsigned, signed_guest_main) = dlsym(wine, "signed_windows_child_v4");
     if (!provide) return @"";
     for (int i = 0; i < wineImageCount; ++i)
         if (!images[i]) return @" · Missing Wine modules";
@@ -366,7 +415,26 @@ static NSString *bootstrap(void *wine) {
         [fm removeItemAtPath:root error:nil];
         return @" · Wine files unavailable";
     }
-    BOOL steamWindows = [NSProcessInfo.processInfo.arguments containsObject:@"--signed-steam-windows"];
+    NSArray *args = NSProcessInfo.processInfo.arguments;
+    NSString *program = @"C:\\windows\\system32\\wine-call.exe";
+    NSString *cwd = @"C:\\windows";
+    NSUInteger at = [args indexOfObject:@"--fex-pe32"];
+    if (at != NSNotFound) {
+        NSString *rootPath = common.stringByResolvingSymlinksInPath;
+        NSString *relative = at+1<args.count ? args[at+1] : @"";
+        NSString *game = [rootPath stringByAppendingPathComponent:relative].stringByResolvingSymlinksInPath;
+        if (![game hasPrefix:[rootPath stringByAppendingString:@"/"]] || ![game.pathExtension.lowercaseString isEqualToString:@"exe"] ||
+            ![fm isReadableFileAtPath:game] || [game.lastPathComponent containsString:@"\""] ||
+            ![fm createSymbolicLinkAtPath:[prefix stringByAppendingPathComponent:@"drive_c/game"]
+                       withDestinationPath:game.stringByDeletingLastPathComponent error:nil]) {
+            [fm removeItemAtPath:root error:nil];
+            return @" · Game file unavailable";
+        }
+        cwd = @"C:\\game";
+        program = [NSString stringWithFormat:@"\"C:\\game\\%@\"", game.lastPathComponent];
+        shell_note("Signed Wine: requesting i386 game %s", game.lastPathComponent.UTF8String);
+    }
+    BOOL steamWindows = [args containsObject:@"--signed-steam-windows"];
     void *client = NULL;
     if (steamWindows) {
         NSString *steam = [prefix stringByAppendingPathComponent:@"drive_c/Program Files (x86)/Steam"];
@@ -396,9 +464,10 @@ static NSString *bootstrap(void *wine) {
     guestStatus = 75;
     [condition unlock];
     char *env[] = {"NO_SWAP_FILE=1", steamWindows ? "MADEIRA_STEAM_APPID=0" : "MADEIRA_NO_STEAM_IDENTITY=1",
-                   steamWindows ? "MADEIRA_STEAM_APPPATH=C:\\windows\\system32" : NULL, NULL};
+                   steamWindows ? "MADEIRA_STEAM_APPPATH=C:\\windows\\system32" : NULL, NULL, NULL};
+    if (at != NSNotFound) env[steamWindows ? 3 : 2] = "MADEIRA_WOW_HOLD_WINDOWS=2";
     if (!start(files.fileSystemRepresentation, prefix.fileSystemRepresentation, "C:\\windows\\system32\\ddsteam.exe",
-               "C:\\windows\\system32\\wine-call.exe", "C:\\windows", env, client, shell_note, bootstrapEnded)) {
+               program.UTF8String, cwd.UTF8String, env, client, shell_note, bootstrapEnded)) {
         bootstrapEnded(77);
         return @" · Wine startup rejected";
     }
@@ -454,6 +523,7 @@ static NSString *checkImages(NSDictionary *index) {
     if (!header || bound != 10) return @" · Missing Wine imports";
     if (!steam || header(steam) != steam + [modules[@"steam.exe"][@"header"] unsignedIntegerValue])
         return @" · Proton header check failed";
+    NSMutableDictionary *exports = [NSMutableDictionary dictionary];
     for (int i = 0; i < (modules[@"kernelbase.dll"] ? wineImageCount : 1); ++i) {
         NSDictionary *module = modules[imageNames[i]];
         uint8_t *base = !i ? nt : i == wineImageCount - 1 ? steam :
@@ -461,9 +531,17 @@ static NSString *checkImages(NSDictionary *index) {
         if (!base) return @" · Wine image load failed";
         NSUInteger split = [module[@"split"] unsignedIntegerValue];
         images[i] = base;
+        for (NSString *symbol in module[@"guestExports"]) {
+            NSUInteger rva = [module[@"guestExports"][symbol] unsignedIntegerValue];
+            if (rva < 65536 || rva >= split || rva % 4) return @" · Invalid x86 bridge export";
+            NSValue *address = [NSValue valueWithPointer:base+rva];
+            if ([symbol isEqualToString:@"RtlFindExportedRoutineByName"]) exports[symbol] = address;
+            else exports[symbol] = @[[NSValue valueWithPointer:base], address];
+        }
         writable[i] = base + split;
         initialData[i] = [NSData dataWithBytes:writable[i] length:[module[@"size"] unsignedIntegerValue] - split];
     }
+    guestExports = exports.copy;
     wineCRC = crc;
     wineFill = (void *)(nt + [checks[@"RtlFillMemory"] unsignedIntegerValue]);
     createHeap = (void *)(nt + [checks[@"RtlCreateHeap"] unsignedIntegerValue]);

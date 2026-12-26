@@ -1,13 +1,20 @@
 --- Windows.m
 +++ Windows.m
-@@ -211,1 +211,13 @@
+@@ -211,1 +211,20 @@
 +#include "SignedGuest.h"
++static bool dd_reserved;
++__attribute__((visibility("default"))) void signed_windows_reserve(void (*log)(const char *, ...)) {
++    note = log;
++    keep_room();
++    dd_reserved = true;
++    note("Signed Wine: reserved i386 windows %d %d", window_kept[0], window_kept[1]);
++}
 +void *dd_signed_ntdll;
 +unsigned char **dd_images;
 +unsigned dd_image_count;
 +void *dd_parent_peb;
 +signed_guest_main dd_guest_main;
-+__attribute__((visibility("default"))) void signed_windows_child_v3(unsigned char **images, unsigned count, signed_guest_main entry) {
++__attribute__((visibility("default"))) void signed_windows_child_v4(unsigned char **images, unsigned count, signed_guest_main entry) {
 +    dd_parent_peb = NULL;
 +    dd_signed_ntdll = images[0];
 +    dd_images = images; dd_image_count = count;
@@ -32,12 +39,13 @@
 @@ -264,3 +271,3 @@
          if (bad || !wineserver_ready) note("windows: the server did not start (%d)", bad = bad ? bad : -1);
 -        else { give_room(); bad = wine_process_start(place); }
-+        else { note("Signed Wine: server ready"); bad = wine_process_start(place); }
++        else { if (dd_reserved) give_room(); note("Signed Wine: server ready"); bad = wine_process_start(place); }
          note("windows: %s in %s: %s", getenv("MADEIRA_EXE"), place, bad ? "did not start" : "started");
-@@ -270,5 +277,2 @@
+@@ -270,5 +277,3 @@
          session_end(restore);
 -        code_pool_empty();
 -        keep_room();
++        if (dd_reserved) keep_room();
 -        dispatch_async(dispatch_get_main_queue(), ^{ game_window_hide(); });
          free(place);
 --- Session.m

@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import wabt from 'wabt';
 import {decode,lower} from './adapter.mjs';
-import {verify,verifyHelper,verifyWineCall,wineHeap} from './verify.mjs';
+import {verify,verifyHelper,verifyWineCall,wineHeap,runX86,attachTeb} from './verify.mjs';
 import vm from 'node:vm';
 
 const live = process.argv.includes('--lift') ? resolve(process.argv[process.argv.indexOf('--lift')+1]) : null;
@@ -22,6 +22,36 @@ const fixtures = ['kernel','variant'].map((name,i)=>[
 ]);
 const [[text,expected],[other]] = fixtures;
 const compiler = await wabt();
+async function testX86(game) {
+  const teb=new Uint8Array(4096), tib=new DataView(teb.buffer);
+  const fs=0x7ff00000n;
+  tib.setUint32(0,0xffffffff,true);
+  tib.setUint32(4,Number(game.stackBase)+game.stackSize,true);
+  tib.setUint32(24,Number(fs),true);
+  assert.throws(()=>attachTeb(game,game.stackBase,teb),/Invalid TEB32/);
+  assert.throws(()=>attachTeb(game,fs+4096n,teb),/Inconsistent Wine TEB32/);
+  attachTeb(game,fs,teb);
+  return runX86(compiler,game,(pc,[lo,hi])=>execFileSync(resolve(live,'lift'),
+    ['x86',String(Number(game.base)+lo),String(pc)],{input:game.image.subarray(lo,hi),encoding:'utf8'}),
+    async()=>({value:123,output:'123456789012345'}));
+}
+if (live) {
+  const memory=new WebAssembly.Memory({initial:4});
+  const image=new Uint8Array(memory.buffer,0,0x3000);
+  // push fs:[0], pop eax, mov [0x402000],eax, call [0x402004]
+  image.set([0x64,0xff,0x35,0,0,0,0,0x58,0xa3,0,0x20,0x40,0,0xff,0x15,4,0x20,0x40,0],0x1000);
+  image[0x2004]=1;
+  const result=await testX86({memory,image,base:0x400000n,entry:4096,bits:32,stackBase:0x70000000n,
+    stackSize:65536,stackOffset:196608,heapTable:131072,sections:[[4096,4115]],
+    dataSections:[{start:8192,end:12288,writable:true}],imports:['test!stop']});
+  assert.equal(result.reason,'test!stop');
+  assert.equal(new DataView(memory.buffer).getUint32(8192,true),0xffffffff);
+}
+if (live && process.argv.includes('--pe32')) {
+  const load=vm.runInThisContext(read('../../app/win64.js')+'\nloadWindowsImage');
+  const file=Uint8Array.from(readFileSync(process.argv[process.argv.indexOf('--pe32')+1])).buffer;
+  console.log('PE32 host with mock TEB and imports',await testX86(load(file,null,[],null,null,32)));
+}
 if (live && process.argv.includes('--proton')) {
   const helper = execFileSync(resolve(live,'lift'),['helper'],{encoding:'utf8'});
   console.log('Proton',await verifyHelper(compiler,helper));

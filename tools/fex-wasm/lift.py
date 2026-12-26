@@ -92,7 +92,7 @@ def build(source, out, sdk, libcxx, proton):
                     "-DBUILD_THUNKS=OFF", "-DTUNE_CPU=cortex-a78"]
     run("cmake", "-S", source, "-B", out, "-G", "Ninja", *platform,
         "-DCMAKE_C_COMPILER=clang-18", "-DCMAKE_CXX_COMPILER=clang++-18",
-        "-DBUILD_TESTING=OFF", "-DBUILD_FEXCONFIG=OFF",
+        "-DBUILD_TESTING=OFF", "-DBUILD_FEXCONFIG=OFF", "-DENABLE_GUEST_WINDOW=ON",
         "-DBUILD_FEX_LINUX_TESTS=OFF", "-DENABLE_FEX_ALLOCATOR=OFF", "-DENABLE_ASSERTIONS=OFF",
         "-DENABLE_LTO=OFF", "-DENABLE_CCACHE=OFF", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         "-DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON", "-DCMAKE_DISABLE_FIND_PACKAGE_range-v3=ON",
@@ -120,7 +120,7 @@ def build(source, out, sdk, libcxx, proton):
             (stubs / path).write_text((sdk / path).read_text().replace(", arm64e.x1-ios", ""))
         run("ld64.lld-18", "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
             "-syslibroot", stubs, "-dylib", "-dead_strip", "-install_name", "@rpath/FEXLift.dylib",
-            "-exported_symbol", "_fex_lift", "-exported_symbol", "_fex_lift_section",
+            "-exported_symbol", "_fex_lift", "-exported_symbol", "_fex_lift_section", "-exported_symbol", "_fex_lift_x86",
             "-o", out / "FEXLift.dylib", out / "lift.o",
             *libraries, "-lc++", "-lSystem")
         return

@@ -83,7 +83,13 @@ The Wine child reads the mapped PE section table and allocates a separate 64 KiB
 
 RtlFillMemory writes directly into the mapped destination. RtlComputeCrc32 reads from Wine after the guest sends the requested range. Both replies carry the resulting bytes back to WebKit. The caller checks both checksums and reloads the changed bytes. Only imported buffers are synchronized. The stack frame, import bindings and other guest stores stay in Wasm. The Node test substitutes a mock service and rejects independently corrupted memory and CRC replies for each region.
 
-Rebuild the private Wine library for the signed_windows_child_v3 interface and rebuild FEXLift for fex_lift_section. Wine validates the mapped transfer address against the PE entry and passes the readable, non-writable executable section to FEX. The live translator uses the actual address and limits decoding to that section with a 256-instruction budget. The host harness feeds section bytes through stdin. The live heap test uses 16 bytes of padding before the entry so the verifier needs `--entry-rva 0x1010`. Earlier builds default to 0x1000. Only the phone calls Wine.
+Rebuild the private Wine library for the signed_windows_child_v4 interface and rebuild FEXLift for fex_lift_section and fex_lift_x86. Wine validates the mapped transfer address against the PE entry and passes the readable, non-writable executable section to FEX. The live translator uses the actual address and limits decoding to that section with a 256-instruction budget. The host harness feeds section bytes through stdin. The live heap test uses 16 bytes of padding before the entry so the verifier needs `--entry-rva 0x1010`. Earlier builds default to 0x1000. Only the phone calls Wine.
+
+### i386 Steam library diagnostic
+
+Rebuild signed_pe.py metadata with the bootstrap modules and rebuild the app. For a trusted local installation, launch the development build with `--signed-steam-windows --fex-pe32 "Peggle Deluxe/Peggle.exe"`. Choose Steam without JIT, then Windows console and FEX IR in the controller menu. The path is relative to the local Steam common directory. Omitting the PE32 option retains the AMD64 test. The game bytes stay in the installed Steam library and are excluded from the IPA.
+
+Madeira's ENABLE_GUEST_WINDOW keeps the x86 guest program counter separate from the iOS address. The test uses one guest thread with a mirrored image, stack and TEB32. It stops after 256 blocks or on unsupported IR or imports. Use `python tools/check_pe32_start.py <shell-log> <madeira-log> <probe-log>` to check the current Peggle stop, Wine child identity, guest window release and Steam connection. The optional host test `node tools/fex-wasm/test.mjs --lift <build> --proton --pe32 <absolute-exe-path>` uses mock imports and a synthetic TEB. Neither test proves gameplay.
 
 ### Calls within the guest image
 

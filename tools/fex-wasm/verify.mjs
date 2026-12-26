@@ -50,6 +50,71 @@ export function wineHeap(guest) {
   return {add,remove,blocks};
 }
 
+export function attachTeb(guest,fs,teb) {
+  if (guest.bits!==32 || teb.length!==4096 || fs<65536n || fs+4096n>1n<<32n ||
+      (fs<guest.base+BigInt(guest.image.length) && fs+4096n>guest.base) ||
+      (fs<guest.stackBase+BigInt(guest.stackSize) && fs+4096n>guest.stackBase))
+    throw Error('Invalid TEB32 range');
+  const offset=guest.heapTable-65536;
+  const view=new DataView(guest.memory.buffer,offset,4096);
+  new Uint8Array(guest.memory.buffer,offset,4096).set(teb);
+  if (BigInt(view.getUint32(24,true))!==fs ||
+      BigInt(view.getUint32(4,true))!==guest.stackBase+BigInt(guest.stackSize))
+    throw Error('Inconsistent Wine TEB32');
+  guest.fs=fs;
+  guest.tebOffset=offset;
+}
+
+export async function runX86(wabt,guest,lift,invoke) {
+  const memory=new DataView(guest.memory.buffer);
+  const cache=new Map(), calls=[];
+  const top=guest.stackBase+BigInt(guest.stackSize)-16n;
+  const registers=Array(8).fill(0n);
+  registers[4]=top;
+  let pc=guest.base+BigInt(guest.entry), blocks=0, returns=0;
+  const state=()=>({pc:Number(pc),blocks,returns,calls,translated:cache.size});
+  while (blocks<256) {
+    const entry=Number(pc-guest.base);
+    const section=guest.sections.find(([lo,hi])=>entry>=lo && entry<hi);
+    if (!section) throw Error('Invalid x86 code address');
+    let run=cache.get(pc);
+    if (!run) {
+      const dump=await lift(Number(pc),section);
+      if (BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(dump)?.[1] ?? 0)!==pc) throw Error('Wrong x86 PC');
+      try {
+        run=(await compile(wabt,dump,true,{...guest,entry})).instance.exports.run;
+      } catch (error) {
+        return {...state(),reason:String(error).slice(0,120)};
+      }
+      cache.set(pc,run);
+    }
+    const [target,kind,...regs]=run(...registers);
+    registers.splice(0,8,...regs);
+    blocks++;
+    pc=target;
+    const sp=registers[4];
+    if (sp<guest.stackBase || sp>top) throw Error('Invalid x86 stack');
+    if (kind===2n) returns++;
+    if (kind!==1n || !target || target>BigInt(guest.imports.length)) continue;
+    const name=guest.imports[Number(target)-1];
+    const output=['kernel32.dll!GetSystemTimeAsFileTime','kernel32.dll!QueryPerformanceCounter'].includes(name);
+    if (!output && !['kernel32.dll!GetCurrentProcessId','kernel32.dll!GetCurrentThreadId','kernel32.dll!GetTickCount'].includes(name))
+      return {...state(),pc:Number(guest.base)+entry,reason:name};
+    const pop=output?8n:4n;
+    if (sp+pop>top) throw Error('Invalid stdcall frame');
+    const slot=guest.stackOffset+Number(sp-guest.stackBase);
+    pc=BigInt(memory.getUint32(slot,true));
+    const ptr=output?BigInt(memory.getUint32(slot+4,true)):0n;
+    if (output && (ptr<sp+pop || ptr+8n>top)) throw Error('Invalid x86 output buffer');
+    const result=await invoke(name);
+    if (output) memory.setBigUint64(guest.stackOffset+Number(ptr-guest.stackBase),BigInt(result.output),true);
+    registers[0]=BigInt.asUintN(32,BigInt(result.value));
+    registers[4]+=pop;
+    calls.push(name);
+  }
+  return {...state(),reason:'Block limit'};
+}
+
 export async function verifyWineCall(wabt,text,guest,invoke,lift) {
   if (!guest.sections.some(([start,end])=>guest.entry>=start && guest.entry<end))
     throw Error('Entry outside executable section');

@@ -126,6 +126,11 @@ def import_stub(image, split, slot, continuation):
     return rva
 
 
+GUEST_EXPORTS = {"kernel32.dll": ("GetCurrentProcessId", "GetCurrentThreadId"),
+                 "kernelbase.dll": ("GetTickCount", "GetSystemTimeAsFileTime"),
+                 "ntdll.dll": ("RtlQueryPerformanceCounter", "RtlFindExportedRoutineByName")}
+
+
 def build(pack, out, llvm, bootstrap=None):
     pin = json.loads((ROOT / "app/windows-pack.json").read_bytes())["sha256"]
     require(hashlib.sha256(pack.read_bytes()).hexdigest() == pin, "Unexpected Windows pack")
@@ -148,6 +153,8 @@ def build(pack, out, llvm, bootstrap=None):
             if name == "lsteamclient.dll":
                 slot = imports["RtlImageNtHeader"]
                 modules[name]["headerStub"] = import_stub(image, split, slot, relocs[slot])
+            if bootstrap and name in GUEST_EXPORTS:
+                modules[name]["guestExports"] = {symbol: exports[symbol] for symbol in GUEST_EXPORTS[name]}
             print(name, len(relocs), "rebases,", len(slots), "ntdll imports")
     checks = {key: native[key] for key in ("RtlComputeCrc32", "RtlCompareMemory", "RtlImageNtHeader", "RtlFillMemory",
                                             "RtlCreateHeap", "RtlAllocateHeap", "RtlFreeHeap", "RtlDestroyHeap")}

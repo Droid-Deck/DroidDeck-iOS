@@ -38,20 +38,32 @@ try {
   let stats={};
   if (dumps.length===4) {
     const child=dumps[3];
-    const file=Uint8Array.from(atob(child.image ?? '/*guest*/'),c=>c.charCodeAt(0)).buffer;
-    const guest=loadWindowsImage(file,'ntdll.dll',['RtlComputeCrc32','RtlFillMemory','RtlCreateHeap','RtlAllocateHeap','RtlFreeHeap','RtlDestroyHeap'],
-      child.image ? BigInt(child.base) : null,child.image ? BigInt(child.stack) : null);
-    const result=await verifyWineCall(compiler,child.ir ?? child,guest,call=>
-      window.webkit.messageHandlers.wineCall.postMessage(call),
-      rva=>window.webkit.messageHandlers.wineLift.postMessage(rva));
-    stats={guestCalls:result.guestCalls,functions:result.functions,calls:result.calls};
-    returned=true;
-    out.textContent+='\n\nwine-call.exe · Win64 → Wine\nCRC32 '+result.crc.toString(16).toUpperCase()+' · exit '+result.exit;
-    out.textContent+='\n'+result.guestCalls+' guest calls · '+result.functions+' functions · '+result.calls+' Wine calls';
+    if (child.pe32) {
+      const file=Uint8Array.from(atob(child.pe32),c=>c.charCodeAt(0)).buffer;
+      const game=loadWindowsImage(file,null,[],BigInt(child.base),BigInt(child.stack),32);
+      game.stackSize=child.stackSize;
+      attachTeb(game,BigInt(child.fs),Uint8Array.from(atob(child.teb),c=>c.charCodeAt(0)));
+      const result=await runX86(compiler,game,pc=>window.webkit.messageHandlers.wineLift.postMessage(pc),
+        name=>window.webkit.messageHandlers.wineCall.postMessage({name,size:0,handle:'0',pointer:'0'}));
+      document.querySelector('p').textContent='32-bit Windows · '+result.blocks+' blocks · '+result.returns+' returns · '+result.calls.length+' Wine calls';
+      out.textContent='Stopped in block 0x'+result.pc.toString(16)+'\n'+result.reason+'\n\n'+result.calls.join('\n');
+      report.postMessage({lift:matched,proton,returned:false,...result,calls:result.calls.length});
+    } else {
+      const file=Uint8Array.from(atob(child.image ?? '/*guest*/'),c=>c.charCodeAt(0)).buffer;
+      const guest=loadWindowsImage(file,'ntdll.dll',['RtlComputeCrc32','RtlFillMemory','RtlCreateHeap','RtlAllocateHeap','RtlFreeHeap','RtlDestroyHeap'],
+        child.image ? BigInt(child.base) : null,child.image ? BigInt(child.stack) : null);
+      const result=await verifyWineCall(compiler,child.ir ?? child,guest,call=>
+        window.webkit.messageHandlers.wineCall.postMessage(call),
+        rva=>window.webkit.messageHandlers.wineLift.postMessage(rva));
+      stats={guestCalls:result.guestCalls,functions:result.functions,calls:result.calls};
+      returned=true;
+      out.textContent+='\n\nwine-call.exe · Win64 → Wine\nCRC32 '+result.crc.toString(16).toUpperCase()+' · exit '+result.exit;
+      out.textContent+='\n'+result.guestCalls+' guest calls · '+result.functions+' functions · '+result.calls+' Wine calls';
+    }
   }
-  report.postMessage({lift:matched,proton,returned,...stats});
+  if (!dumps[3]?.pe32) report.postMessage({lift:matched,proton,returned,...stats});
 } catch (error) {
   out.textContent = 'Failed · '+error;
-  report.postMessage({lift:0});
+  report.postMessage({lift:0,reason:String(error).slice(0,120)});
 }
 </script>

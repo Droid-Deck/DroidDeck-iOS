@@ -73,8 +73,8 @@
 +    }
      WINE_IOS_LOG("load_wow64_ntdll...");
 @@ -4256,2 +4256,5 @@
-+        if (ios_cur_image_info()->Machine != IMAGE_FILE_MACHINE_AMD64)
-+            CHILD_BOOT_FAIL( "signed loader expects an AMD64 child\n" );
++        if (ios_cur_image_info()->Machine != IMAGE_FILE_MACHINE_AMD64 && ios_cur_image_info()->Machine != IMAGE_FILE_MACHINE_I386)
++            CHILD_BOOT_FAIL( "unsupported signed child machine\n" );
 +#if 0 /* The WebKit child does not run a JIT copy of PE ntdll. */
          if (is_arm64ec() != (ios_cur_image_info()->Machine == IMAGE_FILE_MACHINE_AMD64))
          {
@@ -109,7 +109,7 @@
          }
 +#endif
      }
-@@ -7153,2 +7153,61 @@
+@@ -7153,2 +7153,94 @@
          ios_child_boot_unlock();   /* ml1213: the child's unix boot is done */
 +        {
 +            extern void *dd_parent_peb;
@@ -120,6 +120,39 @@
 +                const SECTION_IMAGE_INFORMATION *image = ios_cur_image_info();
 +                unsigned char *base = NtCurrentTeb()->Peb->ImageBaseAddress;
 +                int result = 81;
++                if (image->Machine == IMAGE_FILE_MACHINE_I386 && base && ios_wow_base())
++                {
++                    const IMAGE_DOS_HEADER *dos = (const void *)base;
++                    if (dos->e_magic != IMAGE_DOS_SIGNATURE || (unsigned)dos->e_lfanew > 4096 - sizeof(IMAGE_NT_HEADERS32))
++                        NtTerminateProcess(GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT);
++                    const IMAGE_NT_HEADERS32 *nt = (const void *)(base + dos->e_lfanew);
++                    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
++                    unsigned count = nt->FileHeader.NumberOfSections, entry = nt->OptionalHeader.AddressOfEntryPoint;
++                    WOW_TEB *wow = get_wow_teb(NtCurrentTeb());
++                    struct signed_guest guest = { .base = base, .size = nt->OptionalHeader.SizeOfImage,
++                        .guest_base = ios_wow_guest_addr(base), .teb = wow, .teb_addr = ios_wow_guest_addr(wow) };
++                    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
++                        count > 96 || (const unsigned char *)(sec + count) > base + 4096 ||
++                        guest.size < 8192 || guest.size > 16 * 1024 * 1024 || entry >= guest.size ||
++                        !wow || wow->Tib.Self != guest.teb_addr || wow->Tib.StackBase <= wow->Tib.StackLimit)
++                        NtTerminateProcess(GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT);
++                    guest.entry = base + entry;
++                    guest.stack_size = min(65536, wow->Tib.StackBase - wow->Tib.StackLimit);
++                    guest.stack_addr = wow->Tib.StackBase - guest.stack_size;
++                    guest.stack = ios_wow_host_ptr(guest.stack_addr);
++                    for (unsigned i = 0; i < count; ++i) {
++                        unsigned start = sec[i].VirtualAddress, length = sec[i].Misc.VirtualSize;
++                        if (entry - start >= length) continue;
++                        if (start >= guest.size || length > guest.size - start || guest.code_size ||
++                            (sec[i].Characteristics & 0xe0000000u) != 0x60000000u)
++                            NtTerminateProcess(GetCurrentProcess(), STATUS_INVALID_IMAGE_FORMAT);
++                        guest.code_start = start;
++                        guest.code_size = length;
++                    }
++                    note("Signed Wine: i386 child base 0x%x entry 0x%x TEB32 0x%x PEB32 0x%x stack 0x%x size %zu",
++                         guest.guest_base, guest.guest_base + entry, guest.teb_addr, wow->Peb, guest.stack_addr, guest.stack_size);
++                    if (guest.code_size) result = dd_guest_main(&guest);
++                }
 +                if (image->Machine == IMAGE_FILE_MACHINE_AMD64 && base && image->TransferAddress)
 +                {
 +                    const IMAGE_DOS_HEADER *dos = (const void *)base;

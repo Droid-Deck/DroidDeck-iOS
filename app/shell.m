@@ -250,6 +250,13 @@ NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
     void *app = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!app) return @(dlerror());
     note("signed mode, debugger absent, %s", prepare ? "preparing libraries" : "launching Steam");
+    if (!prepare && [NSProcessInfo.processInfo.arguments containsObject:@"--fex-pe32"]) {
+        NSString *winePath = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libwindows.dylib"];
+        void *wine = dlopen(winePath.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+        void (*reserve)(void (*)(const char *, ...)) = wine ? dlsym(wine, "signed_windows_reserve") : NULL;
+        if (!reserve) return @"This build cannot reserve memory for 32-bit Windows games.";
+        reserve(note);
+    }
     if (prepare) {
         void (*stage)(UIWindow *, NSString *) = dlsym(app, "app_stage");
         if (!stage) return @"This build cannot prepare Steam.";

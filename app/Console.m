@@ -15,6 +15,7 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
 @interface ConsoleReport : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
 @property(nonatomic) BOOL closed;
 @property(nonatomic, copy) NSString *(^callee)(NSUInteger);
+@property(nonatomic) BOOL x86;
 @end
 @implementation ConsoleReport
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
@@ -23,7 +24,8 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     if ([message.name isEqualToString:@"wineLift"]) {
         NSNumber *rva = message.body;
         if (![rva isKindOfClass:NSNumber.class] || !self.callee ||
-            ![rva isEqualToNumber:@(rva.unsignedIntegerValue)] || rva.unsignedIntegerValue >= (16u << 20)) {
+            ![rva isEqualToNumber:@(rva.unsignedIntegerValue)] ||
+            rva.unsignedIntegerValue > (self.x86 ? UINT32_MAX : (16u << 20)-1)) {
             reply(nil, @"Invalid Wine code offset");
             return;
         }
@@ -76,6 +78,13 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
     if (self.closed || ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *record = message.body;
     if (record[@"lift"]) {
+        if (self.x86) {
+            NSString *reason = [record[@"reason"] isKindOfClass:NSString.class] ? record[@"reason"] : @"unknown";
+            shell_note("FEX x86: stopped at 0x%x, %u blocks, %u returns, %u Wine calls, debugger %d, %.140s",
+                       [record[@"pc"] unsignedIntValue], [record[@"blocks"] unsignedIntValue],
+                       [record[@"returns"] unsignedIntValue], [record[@"calls"] unsignedIntValue],
+                       shell_unlocked(), reason.UTF8String);
+        }
         if (record[@"guestCalls"]) shell_note("FEX IR: %u guest calls, %u translated functions, %u Wine imports",
             [record[@"guestCalls"] unsignedIntValue], [record[@"functions"] unsignedIntValue], [record[@"calls"] unsignedIntValue]);
         shell_note("FEX IR: %d bytes matched, Proton cases %d, Wine return %d, debugger %d", [record[@"lift"] intValue],
@@ -87,6 +96,7 @@ __attribute__((visibility("default"))) bool console_active(void) { return active
                [record[@"calls"] intValue], [record[@"exit"] intValue], shell_unlocked(), [record[@"fex"] intValue]);
 }
 @end
+
 
 static NSString *probeWine(void) {
     NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libwindows.dylib"];
@@ -141,7 +151,7 @@ static NSString *probeWine(void) {
 - (void)lift {
     self.lifting = YES;
     self.navigationItem.leftBarButtonItem.enabled = NO;
-    self.title = @"Lifting x86-64…";
+    self.title = @"Translating x86…";
     NSThread *worker = [[NSThread alloc] initWithBlock:^{
         @autoreleasepool {
             NSMutableArray *dumps = [NSMutableArray array];
@@ -160,6 +170,7 @@ static NSString *probeWine(void) {
                     if (i == 3 && [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"]) {
                         NSDictionary *dump = signed_pe_lift(handle);
                         if (dump) {
+                            self.report.x86 = dump[@"pe32"] != nil;
                             [dumps addObject:dump];
                             self.report.callee = ^NSString *(NSUInteger rva) {
                                 @synchronized (WinConsole.class) {
