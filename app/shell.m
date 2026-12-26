@@ -242,9 +242,13 @@ void shell_notes(void) {
 EX bool shell_unlocked(void) { return has_debugger(); }
 // With the debugger attached: starts Steam in the window. Returns what is wrong, or nil.
 NSString *shell_start(UIWindow *window, NSString *valve) {
-    // StikDebug's own script for all apps does not know CHANGE, but takes additions to itself.
+    // StikDebug's own script for all apps does not know CHANGE, but takes additions to itself. It also needs one for approving: it writes 9 hex digits of
+    // an address (unlock.js).
     static const char addition[4096] = "commands[3]=r=>{const f=littleEndianHexStringToNumber(/;02:([0-9a-f]{16});/.exec(r)[1]),n=x1.toString(16);"
-        "send_command('M'+x0.toString(16)+','+n+':'+send_command('m'+f.toString(16)+','+n))}";
+        "send_command('M'+x0.toString(16)+','+n+':'+send_command('m'+f.toString(16)+','+n))};"
+        "const q=commands[1];commands[1]=r=>{if(x0<1n<<36n)return q(r);for(let p=x0,e=x0+x1;p<e;p+=32768n)"
+        "send_command(p+16384n<e?'M'+(p+16383n).toString(16)+',2:6969':'M'+p.toString(16)+',1:69');"
+        "send_command('P0='+numberToLittleEndianHexString(x0)+';thread:'+tid+';')}";
     sigaction(SIGTRAP, &(struct sigaction){.sa_sigaction = unanswered, .sa_flags = SA_SIGINFO}, NULL);
     ask((void *)addition, strlen(addition), NULL, SCRIPT);
     if (!gather()) return @"A part of the app is missing. Install it again.";
