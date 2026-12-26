@@ -110,6 +110,7 @@ Builds 0.3.64 and 0.3.65 took control after server registration, before Wine dis
 | 0.3.69 | Wine kernelbase and kernel32 import fixups twice | 0, 0 | 525 ms, 594 ms | 0, 0 |
 | 0.3.70 | Wine DLL process attach | 0 | 532 ms | 0 |
 | 0.3.71 | Check DLL entry returns twice | 0, 0 | 587 ms, 590 ms | 0, 0 |
+| 0.3.73 | C runtime attach, cancel during startup, relaunch | 0, 75, 0 | 555 ms, 537 ms, 591 ms | 0, 0, 0 |
 
 The cancellation status 75 is local to this bootstrap. Both sessions on 0.3.65 logged debugger 0. The completed session matched all 800 kernel bytes, all 54 Proton helper cases and the CRC result. To check a private shell log, run `python tools/check_signed_wine.py <log> --cancel-relaunch`. Omit the flag for ordinary repeated launches.
 
@@ -120,6 +121,8 @@ Build 0.3.68 staged apisetschema.dll from the phone's Proton installation. Wine 
 Build 0.3.69 loaded signed kernelbase.dll and kernel32.dll from the pinned ARM64EC pack. Wine's alloc_module and fixup_imports succeeded for both on two runs in one process with debugger 0. Use `--kernel` to check this step. The Wine log showed Madeira retaining public x64 export stubs. The log also reported a failed cage holdback reservation. The test does not establish address space capacity for games, coverage of every import, DLL process attach or execution of either DLL's entry point. The translated CRC test still calls ntdll.
 
 Build 0.3.71 verified that Wine's MODULE_InitDLL called the entry points for ntdll, kernelbase and kernel32 in order and each returned success. Both sessions passed the FEX/Wasm tests with debugger 0. Check shell logs with `--attach` and add `--wine-log <madeira-log>` for the last run's DLL returns. The Windows Steam helper still needs user32, advapi32, shlwapi, shell32, msi, ole32, ucrtbase and their dependencies. The helper entry point and game performance through this path are unverified.
+
+Build 0.3.72 stopped during C runtime startup. Build 0.3.73 ran Wine's load configuration with the early ARM64EC dispatch handlers and verified all four entry returns including ucrtbase. The shell log passed `--ucrt --cancel-relaunch` with debugger 0 throughout. All 32 ucrtbase imports in the pinned Steam helper have native redirect targets in this build. The helper still needs six other direct DLLs plus their dependencies. The test has yet to execute the helper's own calls to the runtime.
 
 The normal windows_start still requires code_pool. Madeira also uses it for executable ARM64EC images. The signed path needs the rest of the loader, per-module state, Windows thread transitions, dependencies beyond ntdll and a guest memory model that supports pointers and callbacks. Full Proton game startup, Steam integration and performance through this backend remain open.
 

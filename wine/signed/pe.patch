@@ -2,7 +2,7 @@
 +++ include/winnt.h
 @@ -2587,2 +2587,11 @@
 +#elif defined(__arm64ec__) && defined(__clang__)
-+extern unsigned int ios_teb_tsd_offset;
++__declspec(selectany) __declspec(dllexport) unsigned int ios_teb_tsd_offset = 0;
 +static FORCEINLINE struct _TEB * WINAPI NtCurrentTeb(void)
 +{
 +    ULONG_PTR tsd;
@@ -12,26 +12,6 @@
 +
  #elif (defined(__aarch64__) || defined(__arm64ec__)) && defined(__GNUC__)
  register struct _TEB *__wine_current_teb __asm__("x18");
---- dlls/kernelbase/main.c
-+++ dlls/kernelbase/main.c
-@@ -42,1 +42,2 @@
-+unsigned int ios_teb_tsd_offset;
- BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
---- dlls/kernel32/kernel_main.c
-+++ dlls/kernel32/kernel_main.c
-@@ -158,1 +158,2 @@
-+unsigned int ios_teb_tsd_offset;
- BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
---- dlls/kernelbase/kernelbase.spec
-+++ dlls/kernelbase/kernelbase.spec
-@@ -1,1 +1,2 @@
-+@ extern -private ios_teb_tsd_offset
- @ stdcall AccessCheck(ptr long long ptr ptr ptr ptr ptr)
---- dlls/kernel32/kernel32.spec
-+++ dlls/kernel32/kernel32.spec
-@@ -1,1 +1,2 @@
-+@ extern -private ios_teb_tsd_offset
- # Functions exported by the Win95 kernel32.dll
 --- dlls/ntdll/unixlib.h
 +++ dlls/ntdll/unixlib.h
 @@ -171,2 +171,3 @@
@@ -40,6 +20,8 @@
  };
 --- dlls/ntdll/loader.c
 +++ dlls/ntdll/loader.c
+@@ -86,1 +86,0 @@
+-unsigned int ios_teb_tsd_offset = 0;
 @@ -1673,2 +1673,17 @@
 +        if (imp_metadata && iat_life_pre)
 +        {
@@ -83,33 +65,40 @@
          wm = build_main_module();
          build_ntdll_module();
  #ifdef __arm64ec__
-@@ -5984,3 +5986,31 @@
+@@ -5984,3 +5986,38 @@
          ERR( "loader_init: [iOS] early locale_init done (casemap wired before arm64ec module)\n" );
 +        {
-+            UNICODE_STRING base_name = RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernelbase.dll" );
-+            UNICODE_STRING kernel_name = RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernel32.dll" );
-+            void *modules[3] = {peb};
-+            WINE_MODREF *base;
-+            unsigned int *base_tsd, *kernel_tsd;
++            UNICODE_STRING names[] = {
++                RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernelbase.dll" ),
++                RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\kernel32.dll" ),
++                RTL_CONSTANT_STRING( L"\\??\\C:\\windows\\system32\\ucrtbase.dll" )
++            };
++            WINE_MODREF *refs[ARRAY_SIZE(names)];
++            void *modules[ARRAY_SIZE(names) + 1] = {peb, (void *)(ARRAY_SIZE(names) + 1)};
++            unsigned int i;
 +            WINE_UNIX_CALL( unix_signed_loader, modules );
-+            base = alloc_module( modules[1], &base_name, TRUE );
-+            kernel32 = alloc_module( modules[2], &kernel_name, TRUE );
-+            if (!base || !kernel32 || fixup_imports( base, NULL ) || fixup_imports( kernel32, NULL ))
-+                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
-+            node_kernel32 = kernel32->ldr.DdagNode;
-+            base_tsd = RtlFindExportedRoutineByName( modules[1], "ios_teb_tsd_offset" );
-+            kernel_tsd = RtlFindExportedRoutineByName( modules[2], "ios_teb_tsd_offset" );
-+            if (!base_tsd || !kernel_tsd || !ios_teb_tsd_offset)
-+                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
-+            *base_tsd = *kernel_tsd = ios_teb_tsd_offset;
++            for (i = 0; i < ARRAY_SIZE(names); i++)
++            {
++                unsigned int *tsd = RtlFindExportedRoutineByName( modules[i+1], "ios_teb_tsd_offset" );
++                refs[i] = alloc_module( modules[i+1], &names[i], TRUE );
++                if (!refs[i] || !tsd || !ios_teb_tsd_offset)
++                    NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++                *tsd = ios_teb_tsd_offset;
++                update_load_config( modules[i+1] );
++            }
++            node_kernel32 = refs[1]->ldr.DdagNode;
++            for (i = 0; i < ARRAY_SIZE(names); i++)
++                if (fixup_imports( refs[i], NULL ))
++                    NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
 +            WINE_UNIX_CALL( unix_signed_loader, peb );
-+            if (alloc_thread_tls() || process_attach( node_ntdll, context ) ||
-+                process_attach( node_kernel32, context ) ||
-+                !base->ldr.EntryPoint || !kernel32->ldr.EntryPoint ||
-+                ((base->ldr.Flags | kernel32->ldr.Flags) & (LDR_DONT_RESOLVE_REFS | LDR_DONT_CALL_DLLMAIN)) ||
-+                !(base->ldr.Flags & LDR_PROCESS_ATTACHED) ||
-+                !(kernel32->ldr.Flags & LDR_PROCESS_ATTACHED))
++            if (alloc_thread_tls() || process_attach( node_ntdll, context ))
 +                NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
++            for (i = 0; i < ARRAY_SIZE(names); i++)
++                if (process_attach( refs[i]->ldr.DdagNode, context ) ||
++                    !refs[i]->ldr.EntryPoint ||
++                    (refs[i]->ldr.Flags & (LDR_DONT_RESOLVE_REFS | LDR_DONT_CALL_DLLMAIN)) ||
++                    !(refs[i]->ldr.Flags & LDR_PROCESS_ATTACHED))
++                    NtTerminateProcess( GetCurrentProcess(), STATUS_DLL_INIT_FAILED );
 +            WINE_UNIX_CALL( unix_signed_loader, NULL );
 +            return;
 +        }
@@ -117,6 +106,15 @@
          load_arm64ec_module();
 --- dlls/ntdll/signal_arm64ec.c
 +++ dlls/ntdll/signal_arm64ec.c
+@@ -1002,5 +1002,5 @@
+-            SET_FUNC( __os_arm64x_dispatch_call, arm64x_check_call );
++            SET_FUNC( __os_arm64x_dispatch_call, __os_arm64x_check_call );
+             SET_FUNC( __os_arm64x_dispatch_call_no_redirect, __os_arm64x_dispatch_call_no_redirect );
+             SET_FUNC( __os_arm64x_dispatch_fptr, __os_arm64x_dispatch_fptr );
+-            SET_FUNC( __os_arm64x_dispatch_icall, arm64x_check_call );
+-            SET_FUNC( __os_arm64x_dispatch_icall_cfg, arm64x_check_call );
++            SET_FUNC( __os_arm64x_dispatch_icall, __os_arm64x_check_icall );
++            SET_FUNC( __os_arm64x_dispatch_icall_cfg, __os_arm64x_check_icall_cfg );
 @@ -4080 +4080,2 @@
 -                   "ldr x3, [x18, 0x60]\n\t"      /* peb */
 +                   "adrp x3, dd_signed_peb\n\t"

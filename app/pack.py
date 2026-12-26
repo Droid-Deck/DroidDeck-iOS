@@ -60,7 +60,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                     library = (Path(bootstrap) / "libwindows.dylib").read_bytes()
                     state = (Path(bootstrap) / "windows.state").read_bytes()
                     sources = {name: (Path(bootstrap) / name).read_bytes()
-                               for name in ("ntdll.dll", "kernelbase.dll", "kernel32.dll")}
+                               for name in ("ntdll.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll")}
                     pair = [hashlib.sha256(data).hexdigest() + "  " + name
                             for name, data in [("libwindows.dylib", library), ("windows.state", state), *sources.items()]]
                     if pair != (Path(bootstrap) / "signed-wine.sha256").read_text().splitlines():
@@ -77,7 +77,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             index = json.loads(raw)
             expected = {"ntdll.dll", "steam.exe", "lsteamclient.dll"}
             if bootstrap:
-                expected.update(("kernelbase.dll", "kernel32.dll"))
+                expected.update(sources)
             if index["pack"] != manifest["sha256"] or set(index["modules"]) != expected:
                 raise ValueError("Mismatched signed Windows images")
             for name, data in sources.items():

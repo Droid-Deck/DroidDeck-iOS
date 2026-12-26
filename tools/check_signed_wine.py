@@ -4,7 +4,8 @@ from pathlib import Path
 import re
 
 
-def sessions(text, loader=False, apiset=False, kernel=False, attach=False):
+def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False):
+    attach = attach or ucrt
     kernel = kernel or attach
     starts = text.split("Signed Wine: starting server")[1:]
     if not starts:
@@ -32,6 +33,8 @@ def sessions(text, loader=False, apiset=False, kernel=False, attach=False):
                 stages.append("Signed Wine: Wine resolved kernelbase and kernel32 imports")
             if attach:
                 stages.append("Signed Wine: kernelbase and kernel32 process attach passed")
+            if ucrt:
+                stages.append("Signed Wine: ucrtbase process attach passed")
         if code == 0:
             stages += ["Wine call: 9 bytes, CRC32 CBF43926, Wine thread 1, debugger 0",
                        "FEX IR: 800 bytes matched, Proton cases 54, Wine return 1, debugger 0"]
@@ -53,13 +56,17 @@ if __name__ == "__main__":
     parser.add_argument("--apiset", action="store_true", help="require loader initialization and API set mapping")
     parser.add_argument("--kernel", action="store_true", help="also require Wine kernelbase and kernel32 import fixups")
     parser.add_argument("--attach", action="store_true", help="require Wine DLL process attach after fixups")
+    parser.add_argument("--ucrt", action="store_true", help="also require the C runtime entry point")
     parser.add_argument("--wine-log", type=Path, help="verify DLL entry returns in the last session's Madeira log")
     args = parser.parse_args()
     results = sessions(args.log.read_text(encoding="utf-8", errors="replace"), args.loader, args.apiset,
-                       args.kernel, args.attach or args.wine_log is not None)
+                       args.kernel, args.attach or args.wine_log is not None, args.ucrt)
     if args.wine_log:
         wine = args.wine_log.read_text(encoding="utf-8", errors="replace")
-        for module in ("ntdll.dll", "kernelbase.dll", "kernel32.dll"):
+        modules = ["ntdll.dll", "kernelbase.dll", "kernel32.dll"]
+        if args.ucrt:
+            modules.append("ucrtbase.dll")
+        for module in modules:
             _, found, wine = wine.partition(f'signed DLL entry returned success: L"{module}"')
             if not found:
                 parser.error(f"No ordered DLL entry return for {module}")

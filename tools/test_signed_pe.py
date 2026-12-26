@@ -15,13 +15,14 @@ class SignedImages(unittest.TestCase):
     def test_bootstrap_dependencies(self):
         expected = {"ntdll.dll", "steam.exe", "lsteamclient.dll"}
         if bootstrap:
-            expected.update(("kernelbase.dll", "kernel32.dll"))
+            expected.update(("kernelbase.dll", "kernel32.dll", "ucrtbase.dll"))
         self.assertEqual(set(index["modules"]), expected)
         if not bootstrap:
             return
         import pefile
         for name, dependencies in (("kernelbase.dll", {"ntdll.dll"}),
-                                   ("kernel32.dll", {"kernelbase.dll", "ntdll.dll"})):
+                                   ("kernel32.dll", {"kernelbase.dll", "ntdll.dll"}),
+                                   ("ucrtbase.dll", {"kernel32.dll", "ntdll.dll"})):
             with self.subTest(name=name):
                 raw = (bootstrap / name).read_bytes()
                 pe = pefile.PE(data=raw)
@@ -39,11 +40,23 @@ class SignedImages(unittest.TestCase):
                     for item in lib.imports:
                         self.assertIn(aux + item.address - pe.OPTIONAL_HEADER.ImageBase - iat, relocs)
 
+    def test_steam_runtime_imports(self):
+        if not bootstrap:
+            self.skipTest("requires signed Wine runtime")
+        import pefile
+        with zipfile.ZipFile(pack) as archive:
+            steam = pefile.PE(data=archive.read("arm64ec-windows/steam.exe"))
+        runtime = next(lib for lib in steam.DIRECTORY_ENTRY_IMPORT if lib.dll.lower() == b"ucrtbase.dll")
+        image, split, _, exports, _ = inspect((bootstrap / "ucrtbase.dll").read_bytes())
+        self.assertEqual(len(runtime.imports), 32)
+        for item in runtime.imports:
+            self.assertTrue(65536 <= exports[item.name.decode()] < split <= len(image))
+
     def test_modules(self):
         with zipfile.ZipFile(pack) as archive:
             for name, module in index["modules"].items():
                 with self.subTest(name=name):
-                    raw = ((bootstrap / name).read_bytes() if bootstrap and name in {"ntdll.dll", "kernelbase.dll", "kernel32.dll"}
+                    raw = ((bootstrap / name).read_bytes() if bootstrap and name in {"ntdll.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll"}
                            else archive.read("arm64ec-windows/" + name))
                     data, split, relocs, _, imports = inspect(raw)
                     self.assertEqual(module["rebases"], [list(pair) for pair in sorted(relocs.items())])

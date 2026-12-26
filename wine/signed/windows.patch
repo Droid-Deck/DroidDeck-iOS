@@ -1,10 +1,13 @@
 --- Windows.m
 +++ Windows.m
-@@ -211,1 +211,7 @@
-+void *dd_signed_ntdll, *dd_kernelbase, *dd_kernel32;
+@@ -211,1 +211,10 @@
++void *dd_signed_ntdll;
++unsigned char **dd_images;
++unsigned dd_image_count;
 +int (*dd_guest_main)(void);
-+__attribute__((visibility("default"))) void signed_windows_modules(unsigned char **images, int (*entry)(void)) {
-+    dd_signed_ntdll = images[0]; dd_kernelbase = images[1]; dd_kernel32 = images[2];
++__attribute__((visibility("default"))) void signed_windows_images(unsigned char **images, unsigned count, int (*entry)(void)) {
++    dd_signed_ntdll = images[0];
++    dd_images = images; dd_image_count = count;
 +    dd_guest_main = entry;
 +}
  __attribute__((visibility("default"))) bool windows_start(const char *files, const char *prefix, const char *program, const char *arguments, const char *start_in, char *const env[], void *client,

@@ -15,8 +15,9 @@ static NSString *sessionRoot;
 static BOOL ready, stopping, ended = YES;
 static int guestStatus;
 static void (^request)(void);
-static uint8_t *images[3], *writable[3];
-static NSData *initialData[3];
+enum { wineImageCount = 4 };
+static uint8_t *images[wineImageCount], *writable[wineImageCount];
+static NSData *initialData[wineImageCount];
 
 void signed_pe_finish(bool success) {
     NSCondition *condition = sessionCondition();
@@ -108,7 +109,7 @@ static void bootstrapEnded(int code) {
     NSCondition *condition = sessionCondition();
     shell_note("Signed Wine: session ended %d, debugger %d", code, shell_unlocked());
     [condition lock];
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < wineImageCount; ++i)
         memcpy(writable[i], initialData[i].bytes, initialData[i].length);
     [NSFileManager.defaultManager removeItemAtPath:sessionRoot error:nil];
     sessionRoot = nil;
@@ -119,9 +120,10 @@ static void bootstrapEnded(int code) {
 }
 
 static NSString *bootstrap(void *wine) {
-    void (*provide)(uint8_t **, int (*)(void)) = dlsym(wine, "signed_windows_modules");
+    void (*provide)(uint8_t **, unsigned, int (*)(void)) = dlsym(wine, "signed_windows_images");
     if (!provide) return @"";
-    if (!images[1] || !images[2]) return @" · Missing Wine modules";
+    for (int i = 0; i < wineImageCount; ++i)
+        if (!images[i]) return @" · Missing Wine modules";
     NSCondition *condition = sessionCondition();
     [condition lock];
     BOOL busy = !ended;
@@ -176,7 +178,7 @@ static NSString *bootstrap(void *wine) {
         [fm removeItemAtPath:root error:nil];
         return @" · Wine files unavailable";
     }
-    provide(images, guestMain);
+    provide(images, wineImageCount, guestMain);
     [condition lock];
     sessionRoot = root;
     ended = stopping = ready = NO;
@@ -238,8 +240,8 @@ static NSString *checkImages(NSDictionary *index) {
     if (!header || bound != 10) return @" · Missing Wine imports";
     if (!steam || header(steam) != steam + [modules[@"steam.exe"][@"header"] unsignedIntegerValue])
         return @" · Proton header check failed";
-    NSArray *names = @[@"ntdll.dll", @"kernelbase.dll", @"kernel32.dll"];
-    for (int i = 0; i < (modules[@"kernelbase.dll"] ? 3 : 1); ++i) {
+    NSArray *names = @[@"ntdll.dll", @"kernelbase.dll", @"kernel32.dll", @"ucrtbase.dll"];
+    for (int i = 0; i < (modules[@"kernelbase.dll"] ? wineImageCount : 1); ++i) {
         NSDictionary *module = modules[names[i]];
         uint8_t *base = i ? image(module, &rebased) : nt;
         if (!base) return @" · Wine image load failed";

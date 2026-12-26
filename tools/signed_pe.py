@@ -13,7 +13,7 @@ import pefile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("ntdll.dll", "steam.exe", "lsteamclient.dll")
-LOADER_MODULES = ("kernelbase.dll", "kernel32.dll")
+LOADER_MODULES = ("kernelbase.dll", "kernel32.dll", "ucrtbase.dll")
 
 
 def require(ok, reason):
