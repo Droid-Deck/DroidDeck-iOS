@@ -8,6 +8,7 @@
 #import "Winios/WiniosCursor.h"
 #include <dlfcn.h>
 #include <os/lock.h>
+#include <stdatomic.h>
 #include "Pads.h"
 #include "Gamescope.h"
 
@@ -24,7 +25,9 @@
 @end
 static UIWindow *window;
 static CADisplayLink *frames;
-static bool running;
+static _Atomic bool running;
+static _Atomic unsigned mouse_buttons;
+static bool trackpad_touched;
 static _Atomic double mouse_moved;  // when Steam Input last moved the mouse
 static int state;  // what is on the screen, see controls_composition in app/Controls.m
 static __weak UIWindow *before;
@@ -179,7 +182,7 @@ static void read_pad(void) {
         if (want != shaken[i] && rumble) rumble(i, (shaken[i] = want) >> 16, want);
         steams |= steam_pad(i);
     }
-    if (steams) return;
+    if (steams) { trackpad_touched = false; return; }
     static unsigned (*read)(Pad *);
     if (!read) read = dlsym(RTLD_DEFAULT, "pad_read");
     Pad p = {0};
@@ -189,15 +192,14 @@ static void read_pad(void) {
     for (int i = 0; i < 16; i++) if (p.low & bit[i]) s.buttons |= 1 << i;
     // A finger on the trackpad turns the view as a stick does, by how fast it moves.
     static int16_t x, y;
-    static bool touched;
     static float vx, vy;
     if (p.low & PAD_RIGHT_TOUCH) {
-        if (touched) { vx = vx * .5f + (p.right_x - x) * 6.f; vy = vy * .5f + (p.right_y - y) * 6.f; } else vx = vy = 0;
+        if (trackpad_touched) { vx = vx * .5f + (p.right_x - x) * 6.f; vy = vy * .5f + (p.right_y - y) * 6.f; } else vx = vy = 0;
         x = p.right_x; y = p.right_y;
         s.rx = MIN(MAX(vx, -32767), 32767); s.ry = MIN(MAX(vy, -32767), 32767);
         if (p.low & PAD_RIGHT_CLICK) s.buttons |= 1 << 7;
     }
-    touched = p.low & PAD_RIGHT_TOUCH;
+    trackpad_touched = p.low & PAD_RIGHT_TOUCH;
     winios_gamepad_set_state(0, &s);
 }
 // Keys, text and a mouse that Steam makes of the controller or of its keyboard on the screen (app/SteamInput.m). Any thread.
@@ -205,11 +207,10 @@ __attribute__((visibility("default"))) void game_key(int vk, bool down) { if (ru
 __attribute__((visibility("default"))) void game_text(unsigned c, int vk, bool shift) { if (running) winios_try_post_text(c, vk, shift, 20); }
 __attribute__((visibility("default"))) void game_mouse(int x, int y, int wheel, unsigned buttons) {
     static const unsigned DOWN[] = {0x0002, 0x0008, 0x0020, 0x0080, 0x0080}, UP[] = {0x0004, 0x0010, 0x0040, 0x0100, 0x0100};  // MOUSEEVENTF_*
-    static unsigned was;
     if (!running) return;
+    unsigned was = atomic_exchange(&mouse_buttons, buttons);
     if (x || y) { mouse_moved = CACurrentMediaTime(); winios_pointer(x, y, 0x0001, 0); }
     for (int i = 0; i < 5; i++) if ((was ^ buttons) >> i & 1) winios_pointer(0, 0, buttons >> i & 1 ? DOWN[i] : UP[i], i > 2 ? i - 2 : 0);
-    was = buttons;
     if (wheel) winios_pointer(0, 0, 0x0800, wheel * 120);
 }
 static void game_window_compose(int now);
@@ -219,6 +220,7 @@ static void tell_controls(void) {
 }
 // Steam's menus open over the game, and its pages in place of it. The game goes on.
 static void game_window_compose(int now) {
+    if (now >= 2) trackpad_touched = false;  // Menu can close before the next tick.
     state = now;
     window.hidden = now == 3;
     if (now < 2) [window makeKeyAndVisible]; else [before makeKeyAndVisible];
@@ -240,6 +242,9 @@ void game_window_show(void) {
         window.rootViewController = [GameScreen new];
     }
     for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow && w != window) before = w;
+    // The first contact in a new game has no previous position or buttons.
+    trackpad_touched = false;
+    mouse_buttons = 0;
     running = true;
     state = 0;
     mouse_moved = 0;
@@ -265,6 +270,8 @@ void game_window_hide(void) {
     winios_direct_cursor_show(0);
     for (int i = 0; i < PADS; i++) winios_gamepad_set_vibration(i, 0, 0);
     read_pad();
+    trackpad_touched = false;
+    mouse_buttons = 0;
     for (int i = 0; i < PADS; i++) winios_gamepad_set_state(i, NULL);
     tell_controls();
     winios_compositor_set_hidden(1);
