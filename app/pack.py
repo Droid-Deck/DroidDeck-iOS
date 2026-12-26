@@ -43,6 +43,8 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         with open(os.environ["WIN64_SAMPLE"], "rb") as f:
             page = page.replace(b"/*sample*/", base64.b64encode(f.read()))
     add("console.html", page.replace(b"/*sample*/", b""), 0o644)
+    if os.environ.get("LOCAL_SIGNED_PE") and not os.environ.get("LOCAL_WINDOWS_PACK"):
+        raise RuntimeError("Signed images need the matching Windows pack")
     if os.environ.get("LOCAL_WINDOWS_PACK"):
         if os.environ.get("CI") or not os.environ.get("LOCAL_FEX_LIFT"):
             raise RuntimeError("Signed Wine probe requires a local FEX build")
@@ -52,6 +54,19 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                 raise ValueError("Windows pack does not match windows-pack.json")
             with zipfile.ZipFile(pack) as windows:
                 add("Frameworks/libwindows.dylib", windows.read("libwindows.dylib"), 0o755)
+        if os.environ.get("LOCAL_SIGNED_PE"):
+            folder = Path(os.environ["LOCAL_SIGNED_PE"])
+            raw = (folder / "signed-pe.json").read_bytes()
+            index = json.loads(raw)
+            if index["pack"] != manifest["sha256"] or set(index["modules"]) != {"ntdll.dll", "steam.exe", "lsteamclient.dll"}:
+                raise ValueError("Mismatched signed Windows images")
+            for name, module in index["modules"].items():
+                library = "PE-" + Path(name).stem + ".dylib"
+                data = (folder / library).read_bytes()
+                if module["library"] != library or hashlib.sha256(data).hexdigest() != module["sha256"]:
+                    raise ValueError("Changed signed image " + name)
+                add("Frameworks/" + library, data, 0o755)
+            add("signed-pe.json", raw, 0o644)
     if os.environ.get("LOCAL_FEX_LIFT"):
         if os.environ.get("CI"):
             raise RuntimeError("FEX lift is only enabled in local builds")

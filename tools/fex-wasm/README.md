@@ -28,6 +28,23 @@ Pass `--proton /path/to/Proton` to both builds to include the unchanged `strchrW
 
 This is a compiler test for one function. Proton's complete steam.exe in the Windows pack targets ARM64EC and still needs Wine's loader. The adapter only models the flags read by the fixtures. It uses a private Wasm page and has no shared guest address space with Wine.
 
+### Signed ARM64EC images
+
+On the Windows development host, use pefile 2024.8.26 and LLVM with clang and ld64.lld. From the repository root, with the personal Windows pack matching app/windows-pack.json, run
+
+```powershell
+python tools/signed_pe.py build/wine-pinned.zip build/pe
+python tools/test_signed_pe.py build/wine-pinned.zip build/pe
+$env:LOCAL_WINDOWS_PACK = "build/wine-pinned.zip"
+$env:LOCAL_SIGNED_PE = "build/pe"
+```
+
+Use those options alongside LOCAL_FEX_LIFT. The normal local installer signs the three additional dylibs. The packer excludes this route from CI. Keep the generated files in the ignored build directory.
+
+The linker preserves the pinned ARM64EC PE header, executable bytes and relative section locations. It translates internal data DIR64 entries to ordinary dyld rebases. The diagnostic verifies each pointer after loading, checks Wine's RtlCompareMemory and RtlComputeCrc32 and fills ten ntdll auxiliary import slots in Proton's two images. The lsteamclient RtlImageNtHeader stub is validated against the expected ARM64 instruction sequence and slot before packaging. No executable code is written at runtime.
+
+This tests only the pinned build and one instance of each module. The remaining data sections share a writable, non-executable segment. The probe skips normal Wine process startup, TLS, exceptions, other import libraries, per-process data isolation and FEX transitions. It never calls the Windows entry points. Real startup still needs those facilities from Wine and Madeira.
+
 ## Captured pre-optimization IR to WebAssembly
 
 This standalone experiment tests the boundary before FEX allocates host registers. It leaves DroidDeck's Steam, Peggle and native FEX paths unchanged.

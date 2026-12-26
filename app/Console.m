@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 
 extern bool shell_unlocked(void);
+extern NSString *signed_pe_probe(void);
 extern void shell_note(const char *, ...);
 static _Atomic(bool) active;
 __attribute__((visibility("default"))) bool console_active(void) { return active; }
@@ -37,7 +38,8 @@ static NSString *probeWine(void) {
     bool bridge = dlsym(wine, "lsteamclient_unix_call_funcs") && dlsym(wine, "lsteamclient_unix_call_wow64_funcs");
     bool idle = running && !running() && ready && ready() && dlsym(wine, "windows_start");
     shell_note("Wine probe: idle %d, Proton tables %d, debugger %d", idle, bridge, shell_unlocked());
-    return idle && bridge ? @"Wine loaded · Proton bridge exports found · No guest started" : @"Wine runtime check failed";
+    if (!idle || !bridge) return @"Wine runtime check failed";
+    return [@"Wine loaded · Proton bridge exports found · No guest started" stringByAppendingString:signed_pe_probe()];
 }
 
 @interface WinConsole : UIViewController

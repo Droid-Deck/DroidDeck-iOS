@@ -19,7 +19,7 @@ FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -fr
   -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox -framework UniformTypeIdentifiers)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacFiles MacDraw MacAudio)   # what a Mac has and an iPhone lacks
 APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope WebGame)
-SHELL_PARTS=(shell Setup OwnGames ValveUpdate Unlock Console)                                 # the signed program
+SHELL_PARTS=(shell Setup OwnGames ValveUpdate Unlock Console SignedPE)                        # the signed program
 mkdir -p build
 rm -f build/failed
 
