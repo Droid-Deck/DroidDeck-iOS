@@ -244,7 +244,8 @@ static void tell_memory(void) {
         v.ledger_tag_graphics_footprint >> 20, v.ledger_tag_media_footprint >> 20, v.ledger_tag_network_nonvolatile >> 20, v.internal >> 20, v.compressed >> 20);
 }
 extern void leaks_start(void), sample_threads(void);
-extern bool game_test(void), game_prepare(void);
+extern bool game_test(void);
+extern void game_prepare(void);
 extern void controls_start(UIWindow *over);
 extern void valve_load_rest(void), shell_leave_debugger(void);
 extern bool cef_host_load(void), shell_unlocked(void);
@@ -300,7 +301,7 @@ static void run(void) {
     catch_crashes();
     cef_host_start();
     tell("the browser has started");
-    if (!shell_signed()) game_prepare();
+    game_prepare();
     // Everything that brings code is loaded by now, so what unlocked the app can go. Without a debugger the app is faster, and StikDebug can go to sleep.
     // Development only: with Documents/debugger.txt it stays, to show crashes on the PC.
     if (!cef_host_load()) { not_loaded(@"Steam's web browser did not load."); return; }

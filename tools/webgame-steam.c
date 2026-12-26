@@ -54,14 +54,14 @@ static uint64_t *METHOD steamId(Object *self,uint64_t *id) { *id=number("steamid
 static BOOL METHOD subscribed(Object *self) { return !!number("subscribed"); }
 static unsigned METHOD installDir(Object *self,unsigned app,char *path,unsigned size) {
     const char folder[]="C:\\files";
-    if(app!=3480 || !path || size<sizeof(folder) || GetFileAttributesA("C:\\files\\Peggle.exe")==INVALID_FILE_ATTRIBUTES) return 0;
+    if(app!=number("appid") || !path || size<sizeof(folder) || !number("installed")) return 0;
     memcpy(path,folder,sizeof(folder));
     return sizeof(folder)-1;
 }
-static BOOL METHOD owns(Object *self,unsigned app) { return app==3480 && number("owns3480"); }
+static BOOL METHOD owns(Object *self,unsigned app) { return app==number("appid") && number("owns"); }
 static unsigned METHOD depots(Object *self,unsigned app,unsigned *out,unsigned size) {
     char buf[128]={0};
-    if (app!=3480 || !out || !exchange("depots",buf)) return 0;
+    if (app!=number("appid") || !out || !exchange("depots",buf)) return 0;
     unsigned n=0;
     char *p=buf;
     while (*p && n<size) {
@@ -71,7 +71,7 @@ static unsigned METHOD depots(Object *self,unsigned app,unsigned *out,unsigned s
     }
     return n;
 }
-static BOOL METHOD installed(Object *self,unsigned app) { return app==3480 && number("installed"); }
+static BOOL METHOD installed(Object *self,unsigned app) { return app==number("appid") && number("installed"); }
 static BOOL METHOD low(Object *self) { return !!number("low"); }
 static BOOL METHOD cafe(Object *self) { return !!number("cafe"); }
 static int METHOD buildId(Object *self) { return number("build"); }

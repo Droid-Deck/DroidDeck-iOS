@@ -30,9 +30,11 @@ The helper runs the installed app with `--prepare-steam`. It uses DroidDeck's ex
 
 The signed client uses resources from the matching downloaded Steam build. Repeat preparation, packing and signing for new Steam binaries. The standard unlock path retains its original update mechanism. If the matching downloads have been removed, restore them or prepare another local build.
 
-## Peggle Deluxe
+## Experimental Windows games
 
-Use the controller icon to show the touch controls. With the default Steam layout, aim with the right stick and fire with R2. Steam opens the menu, the three dots open Quick Access, and Steam + X opens Steam's keyboard. Use Done to dismiss it. Quit from Peggle's main menu to let Wine finish saving before returning to Steam. See [device checks and remaining gaps](no-jit-parity.md).
+The default Boxedwine Web build is `st-jit`. For a diagnostic comparison set `BOXEDWINE_TARGET=st` before packing to use its interpreter. Both targets run WebAssembly in WebKit. Keep the same storage origin when comparing builds.
+
+Geometry Wars uses a separate WebKit origin on port 49349. Its default Steam gamepad layout maps to WASD and arrow keys for the two sticks, A for Enter, Menu or B for Escape, and a trigger or bumper for Space. This is a keyboard mapping for one controller. See [device checks](no-jit-parity.md) for gameplay limitations.
 
 The optional 32-bit game runtime uses [Boxedwine 26.1.1](https://github.com/danoon2/Boxedwine/releases/tag/26.1.1) and Wine 11 in WKWebView. Save `Boxedwine-26R2-Web.zip` in `build/boxed`. Run these commands after preparing Steam and before packing the signed build above, in the same shell.
 
@@ -44,9 +46,13 @@ echo "92c72598e456c97494e07a3cb82d677f665e4aae587926b7c239ad991fefbafa  $LOCAL_B
 "$PY" app/web_runtime.py "$LOCAL_BOXEDWINE"
 ```
 
-Use Steam to install Peggle Deluxe (3480), then press Play in the signed client. DroidDeck mounts the installed Windows files and Valve's legacy Steam.dll in Wine. A small Win32 library relays the required Steam interfaces over loopback to the native Steam client. The game stays on the phone. WebKit compiles WebAssembly in its web content process. No debugger or JIT unlock is needed in DroidDeck. This experimental path is specific to Peggle and requires the private signed build. Keep the IPA private.
+Use Steam to install Peggle Deluxe (3480) or Geometry Wars: Retro Evolved (8400), then press Play in the signed client. DroidDeck mounts the installed Windows files and Valve's legacy Steam.dll in Wine. A small Win32 library relays the required Steam interfaces over loopback to the native Steam client. The game stays on the phone. WebKit compiles WebAssembly in its web content process. No debugger or JIT unlock is needed in DroidDeck. These two experimental launch profiles require the private signed build. Keep the IPA private.
 
-Tap the keyboard icon on the left to enter a profile name. Tap again to hide the keys. Drag on the playfield to preview the aim and lift to fire. A short tap aims and fires in one gesture. To save, use **Menu → Main Menu → Leave** and wait for the main menu before closing with **×**. Reopen **Adventure → Continue** to resume. Wine stores changes locally in WebKit's IndexedDB on port 49348. Clearing website data can remove these saves. Steam Cloud sync is unverified.
+### Peggle Deluxe
+
+Use the controller icon to show the touch controls. With the default Steam layout, aim with the right stick and fire with R2. Steam opens the menu, the three dots open Quick Access, and Steam + X opens Steam's keyboard. Use Done to dismiss it. Drag on the playfield to preview the aim and lift to fire. A short tap aims and fires in one gesture.
+
+To save, use **Menu → Main Menu → Leave**, then Quit from Peggle's main menu to let Wine finish saving before returning to Steam. Reopen **Adventure → Continue** to resume. Wine stores changes locally in WebKit's IndexedDB on port 49348. Clearing website data can remove these saves. Steam Cloud sync is unverified.
 
 On an iPhone 15 Plus with iOS 27.3.1 and Steam 1797911173, the first shot in Adventure 1-1 scored 3,240. Reopening from Steam restored the score and nine balls. A drag aimed at a right-side orange peg brought the total to 112,510 with a free ball. Allow about a minute for Wine and the game to load after pressing Play. The blue Wine desktop appears briefly during startup.
 

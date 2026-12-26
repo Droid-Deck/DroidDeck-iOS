@@ -27,21 +27,25 @@ int main(void) {
     str(HKEY_CURRENT_USER,steam,"SteamExe","C:\\files\\steam.exe");
     str(HKEY_CURRENT_USER,active,"SteamClientDll","C:\\files\\lsteamclient.dll");
     RegSetKeyValueA(HKEY_CURRENT_USER,active,"pid",REG_DWORD,&pid,sizeof(pid));
-    SetEnvironmentVariableA("SteamAppId","3480");
-    SetEnvironmentVariableA("SteamGameId","3480");
+    char app[12], exe[128], cmd[MAX_PATH];
+    FILE *launch=fopen("C:\\files\\ddlaunch.ini","r");
+    if (!launch || fscanf(launch,"%11[0-9] %127[A-Za-z0-9.]",app,exe)!=2) return finished(2);
+    fclose(launch);
+    snprintf(cmd,sizeof(cmd),"C:\\files\\%s",exe);
+    SetEnvironmentVariableA("SteamAppId",app);
+    SetEnvironmentVariableA("SteamGameId",app);
     SetEnvironmentVariableA("SteamPath",folder);
     SetEnvironmentVariableA("PATH","C:\\windows\\system32;C:\\windows;C:\\files");
     STARTUPINFOA si = {.cb=sizeof(si)};
     PROCESS_INFORMATION pi = {0};
-    char cmd[] = "C:\\files\\Peggle.exe";
     if (!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,folder,&si,&pi)) {
-        printf("Peggle launch error %lu\n",GetLastError());
+        printf("Game launch error %lu\n",GetLastError());
         return finished(1);
     }
     WaitForSingleObject(pi.hProcess,INFINITE);
     DWORD code=1;
     GetExitCodeProcess(pi.hProcess,&code);
-    printf("Peggle exited %lu\n",code);
+    printf("Game exited %lu\n",code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return finished(code);

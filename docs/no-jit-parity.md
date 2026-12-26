@@ -10,6 +10,7 @@ The JIT baseline comes from the December 23–26 iOS bring-up notes. These are p
 |---|---|---|
 | Steam | Signed-in client with Steam Input and Steam menus | Pinned ARM64 client reached Home. Changing the client build requires signing new components. |
 | Peggle Deluxe | Playable, Steam + X opens the keyboard | Stage 1-1 reached 112,510 and resumed with nine balls. Local WebKit save only. |
+| Geometry Wars: Retro Evolved | Both sticks worked through DirectInput | Steam launched GeometryWars.exe. Menu and pause controls worked. Empty grid at round start on ST-JIT. |
 | Hotline Miami | Install script, launcher and game ran | Pending |
 | Portal | Reported 60 fps | Pending |
 | Vampire Survivors | Unity x64 reached title with saves available | Pending |
@@ -25,6 +26,14 @@ On the development iPhone 15 Plus with iOS 27.3.1, signed Steam build 1797911173
 - 0.3.23 hides Back to the game while the Steam keyboard is open. Use Done to dismiss it. Previously that shortcut left the keyboard active after the game exited.
 - 0.3.23 returned to Play after Quit in the game. The launcher reported exit 0 after the WebKit filesystem sync callback. A second launch worked in the same Steam session.
 - The local save survived installation over 0.3.22 and a relaunch with 3,240 points and nine balls. WebKit stopped during the second run's Steam menu. Exit Game returned to Play and Steam removed the process, but starting another title still prompted to close Peggle.
+
+## Geometry Wars device checks
+
+On the same device Steam launched app 8400 and the native client answered the legacy ownership and depot queries. The official layout provided a Steam gamepad. The browser Gamepad API alone did not reach the game. Mapping its reports to keyboard events made the D-pad, A, B and Menu work in game menus. After Play Game, the HUD and grid appeared but no ship or enemies appeared and the score stayed at zero. Pause still worked. This happened with ST-JIT, the ST interpreter and MT-JIT, including a separate ST-JIT run with audio disabled. Do not count this as playable.
+
+## Switching games
+
+Build 0.3.29 showed Peggle's trial prompt after Geometry Wars. The signed game library was still using initialization from the first launch. Build 0.3.30 shares the existing game's Steam library setup with the JIT path. In a single signed Steam session with the debugger absent, Geometry Wars → Peggle → Geometry Wars reached all three ownership queries without an app ID mismatch. The first two games reported exit zero via their own Quit commands. Peggle offered the same saved board. Geometry Wars still stalled on the empty grid.
 
 ## Gates
 

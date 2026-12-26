@@ -2,7 +2,10 @@
     let lines = 0;
     function log(...values) {
         if (String(values[0]).includes("JIT batching")) return;
-        if (String(values[0]).includes("Showing Window")) document.getElementById("startup")?.remove();
+        if (String(values[0]).includes("Showing Window") && document.getElementById("startup")) {
+            document.getElementById("startup").remove();
+            webkit.messageHandlers.deck.postMessage("mounted");
+        }
         if (lines++ < 500) webkit.messageHandlers.deck.postMessage(values.join(" ").slice(0,500));
     }
     for (const key of ["log","warn","error"]) console[key] = log;
@@ -49,7 +52,7 @@
         const startup = document.createElement("div");
         startup.id = "startup";
         startup.style.cssText = "position:fixed;inset:0;display:grid;place-items:center;background:black;color:white;font:17px system-ui;z-index:9999";
-        startup.textContent = "Starting Peggle Deluxe…";
+        startup.textContent = "Starting Windows game…";
         document.body.append(startup);
         const canvas = document.getElementById("canvas");
         const special = {8:"Backspace",9:"Tab",13:"Enter",16:"ShiftLeft",17:"ControlLeft",18:"AltLeft",
@@ -63,7 +66,29 @@
                 key,code,keyCode:vk,which:vk,shiftKey:shift}));
         }
         let x=400,y=300,buttons=0;
-        window.deckInput = (kind,a,b,c,d) => {
+        let held = new Set();
+        const app = new URLSearchParams(location.search).get("steamid");
+        function updatePad(bits,lt,rt,lx,ly,rx,ry) {
+            // Boxedwine's guest exposes keyboard and mouse only. Geometry Wars uses WASD and arrows.
+            if (app!=="8400") return;
+            const next = new Set();
+            if (lx < -11000) next.add(65);
+            if (lx > 11000) next.add(68);
+            if (ly > 11000) next.add(87);
+            if (ly < -11000) next.add(83);
+            if (rx < -11000 || bits&4) next.add(37);
+            if (rx > 11000 || bits&8) next.add(39);
+            if (ry > 11000 || bits&1) next.add(38);
+            if (ry < -11000 || bits&2) next.add(40);
+            if (bits&0x1000) next.add(13);
+            if (bits&0x2010) next.add(27);
+            if (lt>120 || rt>120 || bits&0x300) next.add(32);
+            for (const key of held) if (!next.has(key)) keyEvent(key,false);
+            for (const key of next) if (!held.has(key)) keyEvent(key,true);
+            held = next;
+        }
+        window.deckInput = (kind,a,b,c,d,e,f,g) => {
+            if (kind==="pad") return updatePad(a,b,c,d,e,f,g);
             if (kind==="key") return keyEvent(a,b);
             if (kind==="text") {
                 if (c) keyEvent(16,true);
@@ -85,6 +110,7 @@
             if (c) canvas.dispatchEvent(new WheelEvent("wheel",{...pos,deltaY:-c,deltaMode:1}));
             buttons=d;
         };
+        webkit.messageHandlers.deck.postMessage("pad-ready");
         const keys = document.createElement("div");
         keys.style.cssText = "position:fixed;left:4vw;bottom:12px;z-index:100;display:grid;grid-template-columns:repeat(3,40px);gap:3px";
         document.body.append(keys);

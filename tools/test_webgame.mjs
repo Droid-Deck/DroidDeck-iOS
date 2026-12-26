@@ -21,7 +21,7 @@ class Event {
 }
 const window = {FS,addEventListener(type,f) { if (type==="DOMContentLoaded") ready=f; }};
 runInNewContext(readFileSync(new URL("../app/webgame.js",import.meta.url),"utf8"),{
-    window,FS,console:{},TextDecoder,TextEncoder,isSecureContext:true,crossOriginIsolated:true,
+    window,FS,location:{search:"?steamid=8400"},URLSearchParams,console:{},TextDecoder,TextEncoder,isSecureContext:true,crossOriginIsolated:true,
     document:{head:element(),body:element(),createElement:element,getElementById:()=>canvas,addEventListener(){}},
     webkit:{messageHandlers:{deck:{postMessage:x=>messages.push(x)}}},
     setInterval:f=>{mount=f;},clearInterval(){},setTimeout:f=>timers.push(f),
@@ -29,6 +29,14 @@ runInNewContext(readFileSync(new URL("../app/webgame.js",import.meta.url),"utf8"
 });
 mount();
 ready();
+window.deckInput("pad",0x1001,0,255,-32768,32767,0,-32768);
+assert.deepEqual(events.map(e=>e.keyCode),[65,87,38,40,13,32]);
+window.deckInput("pad",0x1001,0,255,-32768,32767,0,-32768);
+assert.equal(events.length,6);
+window.deckInput("pad",0,0,0,0,0,0,0);
+assert.equal(events.length,12);
+assert.ok(events.slice(6).every(e=>e.type==="keyup"));
+events.length=0;
 window.deckInput("mouse",20,-10,0,1);
 window.deckInput("mouse",0,0,0,1);
 window.deckInput("mouse",0,0,0,0);
