@@ -38,6 +38,23 @@ int main(void) {
     SetEnvironmentVariableA("PATH","C:\\windows\\system32;C:\\windows;C:\\files");
     STARTUPINFOA si = {.cb=sizeof(si)};
     PROCESS_INFORMATION pi = {0};
+    if (!strcmp(app,"48000")) {
+        const char *dx="C:\\files\\DirectX_Redist";
+        char setup[]="C:\\files\\DirectX_Redist\\DXSETUP.exe /silent";
+        if (GetFileAttributesA("C:\\windows\\limbo-dx.done")==INVALID_FILE_ATTRIBUTES) {
+            DWORD result=1;
+            if (!CreateProcessA(NULL,setup,NULL,NULL,FALSE,0,NULL,dx,&si,&pi)) return finished(GetLastError());
+            WaitForSingleObject(pi.hProcess,INFINITE);
+            GetExitCodeProcess(pi.hProcess,&result);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            if (result) return finished(result);
+            FILE *done=fopen("C:\\windows\\limbo-dx.done","w");
+            if (done) fclose(done);
+        }
+        str(HKEY_CURRENT_USER,"Software\\Wine\\DllOverrides","d3dcompiler_43","native,builtin");
+        str(HKEY_CURRENT_USER,"Software\\Wine\\DllOverrides","d3dx9_43","native,builtin");
+    }
     if (!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,folder,&si,&pi)) {
         printf("Game launch error %lu\n",GetLastError());
         return finished(1);

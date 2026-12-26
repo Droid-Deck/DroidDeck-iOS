@@ -1,6 +1,8 @@
 (() => {
     let lines = 0;
     function log(...values) {
+        if (String(values[0]).includes("wine: Unhandled page fault"))
+            webkit.messageHandlers.deck.postMessage("guest-fault");
         if (String(values[0]).includes("JIT batching")) return;
         if (String(values[0]).includes("Showing Window") && document.getElementById("startup")) {
             document.getElementById("startup").remove();
@@ -30,6 +32,18 @@
                     const xhr = new XMLHttpRequest();
                     xhr.open("GET","steam/"+request,false);
                     xhr.send();
+                    if (request==="ownership") {
+                        if (xhr.status!==200) return 0;
+                        const bytes = Uint8Array.from(atob(xhr.responseText), c=>c.charCodeAt(0));
+                        if (bytes.length!==4116) return 0;
+                        // Keep the signed reply on this open handle and out of the persistent filesystem.
+                        stream.stream_ops = {...stream.stream_ops,read(s,out,start,count,pos) {
+                            const data = bytes.subarray(pos,pos+count);
+                            out.set(data,start);
+                            return data.length;
+                        }};
+                        return length;
+                    }
                     const reply = new Uint8Array(128);
                     if (xhr.status===200) reply.set(new TextEncoder().encode(xhr.responseText).slice(0,127));
                     return write.call(this,stream,reply,0,128,position,false);
@@ -65,24 +79,31 @@
             canvas.dispatchEvent(new KeyboardEvent(down?"keydown":"keyup",{bubbles:true,cancelable:true,
                 key,code,keyCode:vk,which:vk,shiftKey:shift}));
         }
-        let x=400,y=300,buttons=0;
+        let x=0.5,y=0.5,buttons=0;
         let held = new Set();
         const app = new URLSearchParams(location.search).get("steamid");
         function updatePad(bits,lt,rt,lx,ly,rx,ry) {
-            // Boxedwine's guest exposes keyboard and mouse only. Geometry Wars uses WASD and arrows.
-            if (app!=="8400") return;
+            // Boxedwine's guest exposes keyboard and mouse only.
+            if (app!=="8400" && app!=="48000") return;
             const next = new Set();
-            if (lx < -11000) next.add(65);
-            if (lx > 11000) next.add(68);
-            if (ly > 11000) next.add(87);
-            if (ly < -11000) next.add(83);
+            if (app==="48000") {
+                rx=lx; ry=ly;
+                if (bits&0x1000) next.add(38);
+                if (bits&0x4000 || rt>120) next.add(17);
+                if (bits&0x8000) next.add(13);
+            } else {
+                if (lx < -11000) next.add(65);
+                if (lx > 11000) next.add(68);
+                if (ly > 11000) next.add(87);
+                if (ly < -11000) next.add(83);
+                if (bits&0x1000) next.add(13);
+                if (lt>120 || rt>120 || bits&0x300) next.add(32);
+            }
             if (rx < -11000 || bits&4) next.add(37);
             if (rx > 11000 || bits&8) next.add(39);
             if (ry > 11000 || bits&1) next.add(38);
             if (ry < -11000 || bits&2) next.add(40);
-            if (bits&0x1000) next.add(13);
             if (bits&0x2010) next.add(27);
-            if (lt>120 || rt>120 || bits&0x300) next.add(32);
             for (const key of held) if (!next.has(key)) keyEvent(key,false);
             for (const key of next) if (!held.has(key)) keyEvent(key,true);
             held = next;
@@ -99,10 +120,11 @@
             }
             if (kind!=="mouse") return;
             const rect=canvas.getBoundingClientRect();
-            x=Math.max(0,Math.min(799,x+a));
-            y=Math.max(0,Math.min(599,y+b));
-            const pos={bubbles:true,cancelable:true,view:window,clientX:rect.left+x*rect.width/800,
-                clientY:rect.top+y*rect.height/600,buttons:d};
+            const width=canvas.width||800, height=canvas.height||600;
+            x=Math.max(0,Math.min(1-1/width,x+a/width));
+            y=Math.max(0,Math.min(1-1/height,y+b/height));
+            const pos={bubbles:true,cancelable:true,view:window,clientX:rect.left+x*rect.width,
+                clientY:rect.top+y*rect.height,buttons:d};
             if (a || b) canvas.dispatchEvent(new MouseEvent("mousemove",pos));
             for (const [bit,button] of [[1,0],[2,2],[4,1]]) {
                 if ((buttons^d)&bit) canvas.dispatchEvent(new MouseEvent(d&bit?"mousedown":"mouseup",{...pos,button}));

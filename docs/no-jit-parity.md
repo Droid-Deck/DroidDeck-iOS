@@ -11,6 +11,7 @@ The JIT baseline comes from the December 23–26 iOS bring-up notes. These are p
 | Steam | Signed-in client with Steam Input and Steam menus | Pinned ARM64 client reached Home. Changing the client build requires signing new components. |
 | Peggle Deluxe | Playable, Steam + X opens the keyboard | Stage 1-1 reached 112,510 and resumed with nine balls. Local WebKit save only. |
 | Geometry Wars: Retro Evolved | Both sticks worked through DirectInput | Steam launched GeometryWars.exe. Menu and pause controls worked. Empty grid at round start on ST-JIT. |
+| LIMBO | Reached the game after Steam's install script | Reached the loading screen. Guest faulted during loading at 800×600. |
 | Hotline Miami | Install script, launcher and game ran | Pending |
 | Portal | Reported 60 fps | Pending |
 | Vampire Survivors | Unity x64 reached title with saves available | Pending |
@@ -34,6 +35,18 @@ On the same device Steam launched app 8400 and the native client answered the le
 ## Switching games
 
 Build 0.3.29 showed Peggle's trial prompt after Geometry Wars. The signed game library was still using initialization from the first launch. Build 0.3.30 shares the existing game's Steam library setup with the JIT path. In a single signed Steam session with the debugger absent, Geometry Wars → Peggle → Geometry Wars reached all three ownership queries without an app ID mismatch. The first two games reported exit zero via their own Quit commands. Peggle offered the same saved board. Geometry Wars still stalled on the empty grid.
+
+## LIMBO device checks
+
+Steam reported Cloud up to date before the test. The game runs on a separate origin (49350) with no import from the Proton prefix. Steam's script evaluator did not start. Running the game's own DirectX redistributable in that origin and selecting its shader compiler resolved an HLSL error. The game displayed its loading screen in both ST-JIT and ST, then Wine reported a read at 0x44480000 from 0x0045FBDC.
+
+At 1280×720 the same instruction read 0x44A00000. Both addresses are the respective screen widths interpreted as IEEE 754 single-precision values. Changing the windowed setting in the archive or using Wine's built-in d3dx9_43 did not resolve the fault. The cause is unknown.
+
+The Win32 guest uses SteamClient012 and then SteamClient010. The signed native client answered the ownership and subscription calls. Returning a Remote Storage interface does not implement its methods. No Cloud round trip has been verified.
+
+To check the method order against a local checkout of Valve's Proton, run `python tools/check_webgame_slots.py path/to/Proton`. The check compares assigned slots with generated wrappers in `lsteamclient`. It does not test parameter layout, return values, callback delivery or game behavior.
+
+In 0.3.44 the failure screen returned to Steam after the Wine fault. In the same session Peggle resumed its local board. A right-stick aim and R2 shot took the score to 9,000 with eight balls left. Leaving the board and quitting through Peggle's menu returned to Steam's Play button.
 
 ## Gates
 

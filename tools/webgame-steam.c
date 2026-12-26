@@ -2,14 +2,20 @@
 #include <stdint.h>
 #include <stdio.h>
 
-// Win32 SteamClient017 calls used by Valve's legacy Steam.dll. Each request is handled by the running Steam client.
+// SteamClient010 has a master server updater before its matchmaking servers.
 #define METHOD __attribute__((thiscall))
 typedef struct { void **methods; } Object;
 static void *clientMethods[37], *userMethods[29], *appsMethods[34];
 static Object client={clientMethods}, user={userMethods}, apps={appsMethods};
+static void *oldMethods[24];
+static Object oldClient={oldMethods};
 static int pipeId, userId;
 static void *utilsMethods[34];
 static Object utils={utilsMethods};
+static void *ticketMethods[1];
+static Object ticket={ticketMethods};
+static void *statsMethods[64], *otherMethods[128];
+static Object stats={statsMethods}, other={otherMethods};
 
 static int exchange(const char *name, char *result) {
     char request[128]={0};
@@ -35,17 +41,62 @@ static uint64_t number(const char *name) {
 }
 static int METHOD create(Object *self) { return pipeId=(int)number("pipe"); }
 static BOOL METHOD release(Object *self,int p) { return p==pipeId && number("release"); }
+static BOOL METHOD shutdownClient(Object *self) { return !!number("shutdown"); }
+static BOOL METHOD requestStats(Object *self) { return !!number("requestStats"); }
 static int METHOD connectUser(Object *self,int p) { return p==pipeId ? (userId=(int)number("connect")) : 0; }
 static void METHOD disconnect(Object *self,int p,int u) { if(p==pipeId && u==userId) number("disconnect"); }
+static Object *missing(const char *version) {
+    char call[72];
+    snprintf(call,sizeof(call),"unsupported_%.56s",version);
+    number(call);
+    return NULL;
+}
 static Object *METHOD getUser(Object *self,int u,int p,const char *version) {
-    return p==pipeId && u==userId && !strcmp(version,"SteamUser019") && number("user") ? &user : NULL;
+    if (strcmp(version,"SteamUser019") && strcmp(version,"SteamUser017") && strcmp(version,"SteamUser016") &&
+        strcmp(version,"SteamUser014")) return missing(version);
+    return p==pipeId && u==userId && number("user") ? &user : NULL;
 }
 static Object *METHOD getApps(Object *self,int u,int p,const char *version) {
-    return p==pipeId && u==userId && !strcmp(version,"STEAMAPPS_INTERFACE_VERSION008") && number("apps") ? &apps : NULL;
+    if (strcmp(version,"STEAMAPPS_INTERFACE_VERSION008") && strcmp(version,"STEAMAPPS_INTERFACE_VERSION006") &&
+        strcmp(version,"STEAMAPPS_INTERFACE_VERSION004") && strcmp(version,"STEAMAPPS_INTERFACE_VERSION003")) return missing(version);
+    return p==pipeId && u==userId && number("apps") ? &apps : NULL;
 }
 static int METHOD handle(Object *self) { return (int)number("handle"); }
 static Object *METHOD getUtils(Object *self,int p,const char *version) {
-    return p==pipeId && !strcmp(version,"SteamUtils009") && number("utils") ? &utils : NULL;
+    if (strcmp(version,"SteamUtils009") && strcmp(version,"SteamUtils006") && strcmp(version,"SteamUtils005") &&
+        strcmp(version,"SteamUtils004")) return missing(version);
+    return p==pipeId && number("utils") ? &utils : NULL;
+}
+static Object *METHOD generic(Object *self,int u,int p,const char *version) {
+    if (!strcmp(version,"STEAMAPPTICKET_INTERFACE_VERSION001"))
+        return p==pipeId && u==userId && number("ticket") ? &ticket : NULL;
+    if (!strncmp(version,"SteamUser0",10)) return getUser(self,u,p,version);
+    if (!strncmp(version,"SteamUtils",10)) return getUtils(self,p,version);
+    if (!strncmp(version,"STEAMAPPS_",10)) return getApps(self,u,p,version);
+    if (p!=pipeId || u!=userId || strlen(version)>60) return NULL;
+    char call[72];
+    snprintf(call,sizeof(call),"iface_%s",version);
+    if (!number(call)) return NULL;
+    return !strncmp(version,"STEAMUSERSTATS_INTERFACE_VERSION",32) ? &stats : &other;
+}
+static unsigned METHOD ownership(Object *self,unsigned app,void *data,unsigned capacity,unsigned *appAt,
+                                 unsigned *userAt,unsigned *sigAt,unsigned *sigSize) {
+    if (!data || !capacity || app!=number("appid")) return 0;
+    char request[128]="ownership";
+    struct { unsigned size,app,user,sig,len; unsigned char bytes[4096]; } reply={0};
+    HANDLE file=CreateFileA("C:\\ddsteam.bin",GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,NULL);
+    if (file==INVALID_HANDLE_VALUE) return 0;
+    DWORD n=0;
+    int ok=WriteFile(file,request,sizeof(request),&n,NULL) && n==sizeof(request) &&
+        SetFilePointer(file,0,NULL,FILE_BEGIN)==0 && ReadFile(file,&reply,sizeof(reply),&n,NULL) && n==sizeof(reply);
+    CloseHandle(file);
+    if (!ok || !reply.size || reply.size>capacity || reply.size>sizeof(reply.bytes)) return 0;
+    memcpy(data,reply.bytes,reply.size);
+    if (appAt) *appAt=reply.app;
+    if (userAt) *userAt=reply.user;
+    if (sigAt) *sigAt=reply.sig;
+    if (sigSize) *sigSize=reply.len;
+    return reply.size;
 }
 static unsigned METHOD appId(Object *self) { return number("appid"); }
 static unsigned METHOD universe(Object *self) { return number("universe"); }
@@ -84,14 +135,25 @@ static void METHOD unsupported(Object *self) {
     MessageBoxA(NULL,"This version of the game requested an unsupported Steam interface.","DroidDeck",MB_ICONERROR);
     ExitProcess(99);
 }
+#define SLOT(n) static void METHOD slot##n(Object *self) { missing(#n); unsupported(self); }
+#define ALL(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31) X(32) X(33) X(34) X(35) X(36)
+ALL(SLOT)
+#define ENTRY(n) slot##n,
+static void *fallback[]={ALL(ENTRY)};
 __declspec(dllexport) void * __cdecl CreateInterface(const char *name,int *error) {
-    for (unsigned i=0; i<37; ++i) clientMethods[i]=unsupported;
-    for (unsigned i=0; i<29; ++i) userMethods[i]=unsupported;
-    for (unsigned i=0; i<34; ++i) appsMethods[i]=utilsMethods[i]=unsupported;
+    memcpy(clientMethods,fallback,sizeof(clientMethods));
+    memcpy(userMethods,fallback,sizeof(userMethods));
+    memcpy(utilsMethods,fallback,sizeof(utilsMethods));
+    memcpy(appsMethods,fallback,sizeof(appsMethods));
+    for (unsigned i=0; i<128; i++) otherMethods[i]=i<37 ? fallback[i] : (void *)unsupported;
+    memcpy(statsMethods,otherMethods,sizeof(statsMethods));
+    statsMethods[0]=requestStats;
     clientMethods[9]=getUtils;
     utilsMethods[9]=appId;
     utilsMethods[2]=universe;
-    if(strcmp(name,"SteamClient017") || !number("client")) {
+    int old=!strcmp(name,"SteamClient010");
+    if((strcmp(name,"SteamClient017") && strcmp(name,"SteamClient012") && !old) || !number("client")) {
+        if (!strncmp(name,"Steam",5)) missing(name);
         if(error) *error=1;
         return NULL;
     }
@@ -100,6 +162,16 @@ __declspec(dllexport) void * __cdecl CreateInterface(const char *name,int *error
     clientMethods[2]=connectUser;
     clientMethods[4]=disconnect;
     clientMethods[5]=getUser;
+    clientMethods[8]=generic;
+    clientMethods[10]=generic;
+    clientMethods[11]=generic;
+    clientMethods[12]=generic;
+    clientMethods[13]=generic;
+    clientMethods[17]=generic;
+    clientMethods[16]=generic;
+    clientMethods[22]=shutdownClient;
+    clientMethods[23]=generic;
+    ticketMethods[0]=ownership;
     clientMethods[15]=getApps;
     userMethods[0]=handle;
     userMethods[1]=logged;
@@ -115,5 +187,17 @@ __declspec(dllexport) void * __cdecl CreateInterface(const char *name,int *error
     appsMethods[4]=language;
     appsMethods[6]=owns;
     if(error) *error=0;
+    if (old) {
+        memcpy(oldMethods,clientMethods,sizeof(oldMethods));
+        oldMethods[11]=unsupported;
+        oldMethods[12]=generic;
+        oldMethods[13]=generic;
+        oldMethods[14]=generic;
+        oldMethods[15]=unsupported;
+        oldMethods[16]=getApps;
+        oldMethods[17]=generic;
+        oldMethods[18]=generic;
+        return &oldClient;
+    }
     return &client;
 }

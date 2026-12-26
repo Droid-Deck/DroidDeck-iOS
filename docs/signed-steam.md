@@ -36,6 +36,8 @@ The default Boxedwine Web build is `st-jit`. For a diagnostic comparison set `BO
 
 Geometry Wars uses a separate WebKit origin on port 49349. Its default Steam gamepad layout maps to WASD and arrow keys for the two sticks, A for Enter, Menu or B for Escape, and a trigger or bumper for Space. This is a keyboard mapping for one controller. See [device checks](no-jit-parity.md) for gameplay limitations.
 
+LIMBO (48000) is a launch diagnostic on port 49350. It runs its bundled DirectX installer once in that Wine environment. It reaches the loading screen but currently faults there. The native client handles the game's Steam ownership requests. The bridge does not implement Cloud file access, achievements or general callbacks.
+
 The optional 32-bit game runtime uses [Boxedwine 26.1.1](https://github.com/danoon2/Boxedwine/releases/tag/26.1.1) and Wine 11 in WKWebView. Save `Boxedwine-26R2-Web.zip` in `build/boxed`. Run these commands after preparing Steam and before packing the signed build above, in the same shell.
 
 ```bash

@@ -29,8 +29,10 @@ static NSData *archive(NSString *program, unsigned app) {
             entries[name] = [folder stringByAppendingPathComponent:name];
     }
     NSString *legacy = valve_for_windows();
-    entries[@"Steam.dll"] = [legacy stringByAppendingPathComponent:@"Steam.dll"];
-    entries[@"steamclient.dll"] = [legacy.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"steamclient.dll"];
+    if (app == 3480 || app == 8400) {
+        entries[@"Steam.dll"] = [legacy stringByAppendingPathComponent:@"Steam.dll"];
+        entries[@"steamclient.dll"] = [legacy.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"steamclient.dll"];
+    }
     entries[@"lsteamclient.dll"] = resource(@"bridge.bin");
     entries[@"steam.exe"] = resource(@"launcher.bin");
     entries[@"ddlaunch.ini"] = [[NSString stringWithFormat:@"%u %@ ", app, program.lastPathComponent] dataUsingEncoding:NSUTF8StringEncoding];
@@ -183,7 +185,6 @@ void *web_game_function(const char *name) {
     if (self.over) self.over(self.exitCode);
 }
 - (void)show:(NSString *)program app:(unsigned)app {
-    self.port = app == 3480 ? 49348 : 49349;
     self.appID = app;
     for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow) self.steam = w;
     self.screen = self.steam.windowScene ? [[UIWindow alloc] initWithWindowScene:self.steam.windowScene]
@@ -210,14 +211,30 @@ void *web_game_function(const char *name) {
         dispatch_async(dispatch_get_main_queue(), ^{ if (current == self) [self start:game]; });
     });
 }
+- (void)failed:(NSString *)message {
+    if (current != self || self.exitCode) return;
+    self.exitCode = 1;
+    self.archiveData = nil;
+    self.web.hidden = YES;
+    self.status.numberOfLines = 0;
+    self.status.text = message;
+    UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem];
+    [back setTitle:@"Return to Steam" forState:UIControlStateNormal];
+    back.frame = CGRectMake(0,0,200,48);
+    back.center = CGPointMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds)+56);
+    back.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleRightMargin|
+        UIViewAutoresizingFlexibleTopMargin|UIViewAutoresizingFlexibleBottomMargin;
+    [back addTarget:self action:@selector(finish) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:back];
+}
 - (void)start:(NSData *)game {
-    if (!game) { self.status.text = @"Steam could not read the game files."; return; }
+    if (!game) { [self failed:@"Steam could not read the game files."]; return; }
     int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     struct sockaddr_in address = {.sin_family=AF_INET,.sin_addr.s_addr=htonl(INADDR_LOOPBACK),.sin_port=htons(self.port)};
     setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&one,sizeof one);
     if (s<0 || bind(s,(void *)&address,sizeof address) || listen(s,16)) {
         if (s>=0) close(s);
-        self.status.text = @"Cannot start the local Wine server.";
+        [self failed:@"Cannot start the local Wine server."];
         return;
     }
     NSString *prefix = [NSString stringWithFormat:@"/%@/", NSUUID.UUID.UUIDString];
@@ -252,16 +269,18 @@ void *web_game_function(const char *name) {
     self.web.opaque = NO;
     [self.view insertSubview:self.web aboveSubview:self.status];
     // The archive name is part of Boxedwine's existing IndexedDB save path.
-    NSString *url = [NSString stringWithFormat:@"http://localhost:%u%@boxedwine.html?root=wine.zip&app=peggle.zip&p=steam.exe&auto=true&wine-override=nomono&resolution=800x600&storage=indexeddb&rootfs=indexeddb&sound=true&steamid=%u",self.port,prefix,self.appID];
+    NSString *resolution = self.appID == 48000 ? @"1280x720" : @"800x600";
+    NSString *url = [NSString stringWithFormat:@"http://localhost:%u%@boxedwine.html?root=wine.zip&app=peggle.zip&p=steam.exe&auto=true&wine-override=nomono&resolution=%@&storage=indexeddb&rootfs=indexeddb&sound=true&steamid=%u",self.port,prefix,resolution,self.appID];
     [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]];
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if ([message.body isEqual:@"mounted"]) self.archiveData = nil;
     if ([message.body isEqual:@"pad-ready"]) web_pad(0);
+    if ([message.body isEqual:@"guest-fault"]) [self failed:@"The Windows game stopped unexpectedly."];
     if ([message.body isKindOfClass:NSString.class]) probe_log("WebGame: %.500s", [message.body UTF8String]);
     if (message.frameInfo.isMainFrame && [message.body isKindOfClass:NSDictionary.class] &&
         [message.body[@"exit"] isKindOfClass:NSNumber.class]) {
-        self.exitCode = [message.body[@"exit"] intValue];
+        if (!self.exitCode) self.exitCode = [message.body[@"exit"] intValue];
         probe_log("WebGame: guest exited %d", self.exitCode);
         [self finish];
     }
@@ -272,10 +291,11 @@ void *web_game_function(const char *name) {
     [self finish];
 }
 @end
-bool web_game(NSString *program, unsigned app, void (*over)(int)) {
+bool web_game(NSString *program, unsigned app, unsigned port, void (*over)(int)) {
     if (shell_unlocked() || ![NSFileManager.defaultManager fileExistsAtPath:resource(@"wine.zip")]) return false;
     dispatch_async(dispatch_get_main_queue(), ^{
         current = [WebGame new]; current.over = over;
+        current.port = port;
         [current show:program app:app];
     });
     return true;

@@ -341,7 +341,7 @@ void game_prepare(void) {
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
 
 // The Wine guest has a separate address space. Keep all Steam objects and handles in the native process.
-static void *web_client, *web_user, *web_apps, *web_utils;
+static void *web_client, *web_user, *web_apps, *web_utils, *web_stats;
 static int web_pipe, web_account;
 static unsigned web_app;
 static bool web_connect(unsigned app) {
@@ -357,7 +357,7 @@ void web_disconnect(void) {
             if (web_account) ((void (*)(void *,int,int))slot(web_client,4))(web_client,web_pipe,web_account);
             ((bool (*)(void *,int))slot(web_client,1))(web_client,web_pipe);
         }
-        web_user = web_apps = NULL;
+        web_user = web_apps = web_stats = NULL;
         web_account = web_pipe = 0;
         web_client = web_utils = NULL;
     }
@@ -366,6 +366,7 @@ NSString *web_steam(NSString *call) {
     @synchronized (@"DroidDeckSteamGuest") {
         if (!web_client) return nil;
         if ([call isEqual:@"client"]) return @"1";
+        if ([call isEqual:@"shutdown"] && !web_pipe) return @(((bool (*)(void *))slot(web_client,22))(web_client)).stringValue;
         if ([call isEqual:@"pipe"] && !web_pipe) {
             web_pipe = ((int (*)(void *))slot(web_client,0))(web_client);
             return @(web_pipe).stringValue;
@@ -373,7 +374,7 @@ NSString *web_steam(NSString *call) {
         if (!web_pipe) return nil;
         if ([call isEqual:@"release"]) {
             bool ok = ((bool (*)(void *,int))slot(web_client,1))(web_client,web_pipe);
-            web_pipe = 0; web_account = 0; web_user = web_apps = web_utils = NULL;
+            web_pipe = 0; web_account = 0; web_user = web_apps = web_utils = web_stats = NULL;
             return @(ok).stringValue;
         }
         if ([call isEqual:@"connect"]) {
@@ -391,9 +392,35 @@ NSString *web_steam(NSString *call) {
         }
         if (web_utils && [call isEqual:@"universe"]) return @(((unsigned (*)(void *))slot(web_utils,2))(web_utils)).stringValue;
         if (!web_account) return nil;
+        if ([call hasPrefix:@"iface_"]) {
+            NSString *version = [call substringFromIndex:6];
+            NSDictionary *interfaces = @{@"SteamFriends":@8, @"SteamMatchMaking":@10, @"SteamMatchMakingServers":@11,
+                @"STEAMUSERSTATS_INTERFACE_VERSION":@13, @"SteamNetworking":@16, @"STEAMREMOTESTORAGE_INTERFACE_VERSION":@17,
+                @"STEAMHTTP_INTERFACE_VERSION":@23};
+            if (version.length < 4) return nil;
+            NSNumber *method = interfaces[[version substringToIndex:version.length-3]];
+            if (!method) return nil;
+            typedef void *(*Interface)(void *,int,int,const char *);
+            void *result = ((Interface)slot(web_client,method.intValue))(web_client,web_account,web_pipe,version.UTF8String);
+            if (method.intValue == 13) web_stats = result;
+            return result ? @"1" : nil;
+        }
+        if (web_stats && [call isEqual:@"requestStats"]) return @(((bool (*)(void *))slot(web_stats,0))(web_stats)).stringValue;
+        if ([call isEqual:@"ticket"] || [call isEqual:@"ownership"]) {
+            typedef void *(*Generic)(void *,int,int,const char *);
+            void *tickets = ((Generic)slot(web_client,12))(web_client,web_account,web_pipe,"STEAMAPPTICKET_INTERFACE_VERSION001");
+            if ([call isEqual:@"ticket"]) return @(tickets != NULL).stringValue;
+            if (!tickets || !web_utils || ((unsigned (*)(void *))slot(web_utils,9))(web_utils) != web_app) return nil;
+            typedef unsigned (*Read)(void *,unsigned,void *,unsigned,unsigned *,unsigned *,unsigned *,unsigned *);
+            struct { unsigned size, appOffset, userOffset, signatureOffset, signatureSize; uint8_t bytes[4096]; } reply = {0};
+            reply.size = ((Read)slot(tickets,0))(tickets,web_app,reply.bytes,sizeof reply.bytes,
+                &reply.appOffset,&reply.userOffset,&reply.signatureOffset,&reply.signatureSize);
+            if (!reply.size || reply.size > sizeof reply.bytes) return nil;
+            return [[NSData dataWithBytes:&reply length:sizeof reply] base64EncodedStringWithOptions:0];
+        }
         if ([call isEqual:@"disconnect"]) {
             ((void (*)(void *,int,int))slot(web_client,4))(web_client,web_pipe,web_account);
-            web_account = 0; web_user = web_apps = NULL;
+            web_account = 0; web_user = web_apps = web_stats = NULL;
             return @"0";
         }
         typedef void *(*Interface)(void *,int,int,const char *);
@@ -680,17 +707,20 @@ static void watch_for_picture(uint64_t game) {
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
         dispatch_async(dispatch_get_main_queue(), ^{ told(); });  // about the game before
-        extern bool shell_signed(void), web_game(NSString *, unsigned, void (*)(int));
+        extern bool shell_signed(void), web_game(NSString *, unsigned, unsigned, void (*)(int));
         if (shell_signed() && argv[0] && argv[1] && argv[2]) {
             NSString *program = @(argv[2]);
             const char *id = value(env, "SteamAppId") ?: value(env, "STEAM_COMPAT_APP_ID");
             probe_log("signed launch: %s %s", id ?: "-", program.lastPathComponent.UTF8String);
-            NSDictionary *programs = @{@"3480":@"Peggle.exe", @"8400":@"GeometryWars.exe"};
-            NSString *exe = id ? programs[@(id)] : nil;
+            // The local port is part of the origin that owns this game's WebKit saves.
+            NSDictionary *profiles = @{@"3480":@[@"Peggle.exe",@49348], @"8400":@[@"GeometryWars.exe",@49349],
+                                       @"48000":@[@"limbo.exe",@49350]};
+            NSArray *profile = id ? profiles[@(id)] : nil;
+            NSString *exe = profile.firstObject;
             if (exe && [program.lastPathComponent caseInsensitiveCompare:exe] == NSOrderedSame) {
                 unsigned app = (unsigned)atoi(id);
                 if (!web_connect(app)) return false;
-                if (web_game([program.stringByDeletingLastPathComponent stringByAppendingPathComponent:exe], app, over)) return true;
+                if (web_game([program.stringByDeletingLastPathComponent stringByAppendingPathComponent:exe], app, [profile.lastObject unsignedIntValue], over)) return true;
                 web_disconnect();
                 return false;
             }
