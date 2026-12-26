@@ -4,12 +4,12 @@ from pathlib import Path
 import re
 
 
-def verify_child(wine, status):
+def verify_child(wine, status, round_trip=False):
     patterns = [
         r'NtCreateUserProcess: image=.*wine-call\.exe"',
         r'\[Wine child\] teb=0x[0-9a-f]+ child_peb=(0x[0-9a-f]+) \(parent_peb=(0x[0-9a-f]+)\)',
         r'\[Wine child\] init_first_thread ret=0, pid=[1-9]\d*, tid=[1-9]\d*',
-        r'\[x64-image\] .*wine-call\.exe" (0x[0-9a-f]+)\+0x4000 mapped without a pool copy',
+        r'\[x64-image\] .*wine-call\.exe" (0x[0-9a-f]+)\+(0x[45]000) mapped without a pool copy',
         r'\[Wine child\] PE loaded: Machine=0x8664 TransferAddress=(0x[0-9a-f]+) ImageBase=(0x[0-9a-f]+)',
         rf'\[Wine child thread\] child exited with code {status}\b',
         rf'NtTerminateProcess\(handle=0x0, exit_code={status:#x}\)',
@@ -23,18 +23,28 @@ def verify_child(wine, status):
             raise ValueError(f"Missing Wine child evidence for {pattern}")
         values.extend(int(value, 16) for value in match.groups())
         wine = wine[match.end():]
-    child, parent, mapping, entry, base = values
+    child, parent, mapping, size, entry, base = values
+    if round_trip and size != 0x5000:
+        raise ValueError("Wrong child image size for writable fixture")
     if not child or not parent or child == parent or not base or base != mapping or entry != base + 4096:
         raise ValueError("Inconsistent child process or entry address")
     return base
 
 
-def verify_snapshot(text, base):
+def verify_snapshot(text, base, round_trip=False):
     run = text.rsplit("Signed Wine: starting server", 1)[-1]
-    snapshot = re.search(r"Signed Wine: snapshot 16384 bytes at (0x[0-9a-f]+)", run)
-    data = re.search(r"Signed Wine: CRC input from child RVA 8192 at (0x[0-9a-f]+)", run)
-    if not snapshot or not data or snapshot.end() > data.start() or int(snapshot[1], 16) != base or int(data[1], 16) != base + 8192:
+    snapshot = re.search(r"Signed Wine: snapshot (16384|20480) bytes at (0x[0-9a-f]+)", run)
+    data = re.search(r"Signed Wine: CRC input from child RVA (\d+) at (0x[0-9a-f]+)", run)
+    if not snapshot or not data or snapshot.end() > data.start() or int(snapshot[2], 16) != base:
         raise ValueError("Snapshot or CRC input does not match Wine's mapped child")
+    offset = int(snapshot[1]) - 8192
+    if int(data[1]) != offset or int(data[2], 16) != base + offset:
+        raise ValueError("CRC input does not match the guest data address")
+    if round_trip or offset == 12288:
+        fill = re.search(r"Signed Wine: RtlFillMemory child RVA 12296 at (0x[0-9a-f]+), 1 bytes, first 57\b",
+                         run[snapshot.end():data.start()])
+        if offset != 12288 or not fill or int(fill[1], 16) != base + offset + 8:
+            raise ValueError("Missing mapped Wine write before CRC")
 
 
 def sessions(text, loader=False, apiset=False, kernel=False, attach=False, ucrt=False, helper=False, child=False,
@@ -115,10 +125,12 @@ if __name__ == "__main__":
     mode.add_argument("--steam-windows", action="store_true", help="check the child with Proton's Steam windows")
     parser.add_argument("--steam-log", type=Path, help="require live SteamClient017 connections in probe.log")
     parser.add_argument("--mapped", action="store_true", help="match the last snapshot and CRC pointer to Wine's image base")
+    parser.add_argument("--round-trip", action="store_true", help="require Wine to modify the child buffer before CRC")
     args = parser.parse_args()
     if args.steam_log and not args.steam_windows:
         parser.error("--steam-log needs --steam-windows")
     args.child |= args.steam_windows
+    args.mapped |= args.round_trip
     if args.mapped and not args.child:
         parser.error("--mapped needs --child or --steam-windows")
     args.steam_dlls |= args.helper or args.child
@@ -167,9 +179,9 @@ if __name__ == "__main__":
         if args.steam_dlls and "module not found for forward" in wine:
             parser.error("Unresolved forwarded export")
         if args.child:
-            base = verify_child(wine, results[-1])
+            base = verify_child(wine, results[-1], args.round_trip)
             if args.mapped:
-                verify_snapshot(args.log.read_text(encoding="utf-8", errors="replace"), base)
+                verify_snapshot(args.log.read_text(encoding="utf-8", errors="replace"), base, args.round_trip)
         if args.helper:
             for command in ("steam-runtime-steam-remote", "steam"):
                 _, found, wine = wine.partition(f"signed Proton command forwarding: {command}\n")

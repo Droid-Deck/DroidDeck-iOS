@@ -6,6 +6,7 @@ extern void shell_note(const char *, ...);
 extern bool shell_unlocked(void);
 
 static uint32_t (*wineCRC)(uint32_t, const void *, int);
+static void (*wineFill)(void *, size_t, uint8_t);
 static NSCondition *sessionCondition(void) {
     static NSCondition *lock;
     static dispatch_once_t once;
@@ -40,7 +41,7 @@ void signed_pe_finish(bool success) {
 
 static const uint8_t *childEntry;
 
-enum { entryRVA = 4096, fixtureSize = 16384 };
+enum { entryRVA = 4096, fixtureSize = 20480, dataRVA = 0x3000, dataSize = 16 };
 
 NSDictionary *signed_pe_lift(void *library) {
     const char *(*lift)(const uint8_t *) = dlsym(library, "fex_lift_mapped");
@@ -101,32 +102,50 @@ static int guestMain(const uint8_t *entry) {
     }
 }
 
-void signed_pe_crc(uint32_t initial, NSData *bytes, NSUInteger rva, void (^reply)(id, NSString *)) {
-    if (!wineCRC || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE") || bytes.length > 4096) {
+void signed_pe_call(NSString *name, uint32_t argument, NSData *bytes, NSUInteger rva, NSUInteger size,
+                    void (^reply)(id, NSString *)) {
+    BOOL fill = [name isEqualToString:@"RtlFillMemory"];
+    if (!wineCRC || !wineFill || shell_unlocked() || getenv("WINE_IOS_JIT_SIZE") ||
+        (!fill && ![name isEqualToString:@"RtlComputeCrc32"]) ||
+        bytes.length != dataSize || !size || rva < dataRVA || rva >= dataRVA + dataSize ||
+        size > dataRVA + dataSize - rva) {
         reply(nil, @"Signed Wine unavailable");
         return;
     }
     BOOL live = [NSBundle.mainBundle pathForResource:@"windows" ofType:@"state"] != nil;
     void (^work)(void) = ^{
-        const void *input = bytes.bytes;
+        uint8_t local[dataSize], *region = local;
         if (live) {
-            if (!childEntry || !bytes.length || rva < 0x2000 || rva >= 0x2080 || bytes.length > 0x2080 - rva ||
-                memcmp(childEntry + (rva - entryRVA), input, bytes.length)) {
+            region = (uint8_t *)childEntry + (dataRVA - entryRVA);
+            if (fill && vm_write(mach_task_self(), (vm_address_t)region, (vm_offset_t)bytes.bytes, dataSize)) {
+                dispatch_async(dispatch_get_main_queue(), ^{ reply(nil, @"Wine child data is not writable"); });
+                return;
+            }
+            if (memcmp(region, bytes.bytes, dataSize)) {
                 dispatch_async(dispatch_get_main_queue(), ^{ reply(nil, @"Wine child data mismatch"); });
                 return;
             }
-            input = childEntry + (rva - entryRVA);
-            shell_note("Signed Wine: CRC input from child RVA %zu at %p", (size_t)rva, input);
+        } else memcpy(local, bytes.bytes, dataSize);
+        uint8_t *buffer = region + (rva - dataRVA);
+        uint32_t value = 0;
+        if (fill) {
+            wineFill(buffer, size, (uint8_t)argument);
+            if (live) shell_note("Signed Wine: RtlFillMemory child RVA %zu at %p, %zu bytes, first %u",
+                                 (size_t)rva, buffer, (size_t)size, buffer[0]);
+        } else {
+            if (live) shell_note("Signed Wine: CRC input from child RVA %zu at %p", (size_t)rva, buffer);
+            value = wineCRC(argument, buffer, (int)size);
+            shell_note("Wine call: %zu bytes, CRC32 %08X, Wine thread %d, debugger %d",
+                       (size_t)size, value, live, shell_unlocked());
         }
-        uint32_t value = wineCRC(initial, input, (int)bytes.length);
-        shell_note("Wine call: %zu bytes, CRC32 %08X, Wine thread %d, debugger %d",
-                   (size_t)bytes.length, value, live, shell_unlocked());
-        dispatch_async(dispatch_get_main_queue(), ^{ reply(@(value), nil); });
+        NSMutableArray *updated = [NSMutableArray arrayWithCapacity:dataSize];
+        for (unsigned i = 0; i < dataSize; i++) [updated addObject:@(region[i])];
+        dispatch_async(dispatch_get_main_queue(), ^{ reply(@{@"value": @(value), @"data": updated}, nil); });
     };
     if (!live) { work(); return; }
     NSCondition *condition = sessionCondition();
     [condition lock];
-    BOOL accepted = ready && !stopping && !request;
+    BOOL accepted = ready && childEntry && !stopping && !request;
     if (accepted) {
         request = work;
         [condition signal];
@@ -283,7 +302,7 @@ static NSString *checkImages(NSDictionary *index) {
     uint8_t *nt = image(modules[@"ntdll.dll"], &rebased);
     if (!nt) return @" · ntdll load failed";
     NSUInteger end = [modules[@"ntdll.dll"][@"split"] unsignedIntegerValue];
-    for (NSString *name in @[@"RtlCompareMemory", @"RtlComputeCrc32", @"RtlImageNtHeader"]) {
+    for (NSString *name in @[@"RtlCompareMemory", @"RtlComputeCrc32", @"RtlImageNtHeader", @"RtlFillMemory"]) {
         NSUInteger rva = [checks[name] unsignedIntegerValue];
         if (rva < 65536 || rva >= end || rva % 4) return @" · Invalid Wine export";
     }
@@ -330,6 +349,7 @@ static NSString *checkImages(NSDictionary *index) {
         initialData[i] = [NSData dataWithBytes:writable[i] length:[module[@"size"] unsignedIntegerValue] - split];
     }
     wineCRC = crc;
+    wineFill = (void *)(nt + [checks[@"RtlFillMemory"] unsignedIntegerValue]);
     shell_note("Signed PE: %u rebases, %u imports, Proton stub OK, CRC32 CBF43926, debugger %d", rebased, bound, shell_unlocked());
     return [NSString stringWithFormat:@" · ARM64EC ntdll CRC32 passed · %u rebases · %u imports", rebased, bound];
 }

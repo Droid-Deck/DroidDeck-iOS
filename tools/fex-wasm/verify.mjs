@@ -13,7 +13,7 @@ async function compile(wabt, text, win64, guest=null) {
 }
 
 export async function verifyWineCall(wabt,text,guest,invoke) {
-  if (guest.imports.join()!=='RtlComputeCrc32' || guest.entry!==4096) throw Error('Wrong PE fixture');
+  if (guest.imports.join()!=='RtlComputeCrc32,RtlFillMemory' || guest.entry!==4096) throw Error('Wrong PE fixture');
   if (guest.mapped && BigInt(/^IR-pre (0x[0-9a-f]+):/m.exec(text)?.[1] ?? 0)!==guest.base+BigInt(guest.entry))
     throw Error('Wine mapping and FEX entry disagree');
   const {instance}=await compile(wabt,text,true,guest);
@@ -23,13 +23,26 @@ export async function verifyWineCall(wabt,text,guest,invoke) {
   const stop=0x76543210n;
   view.setBigUint64(top,stop,true);
   const {run}=instance.exports;
-  const [target,sp,,initial,ptr,length,next,link]=run(0n,stack,0n);
-  if (target!==1n || sp!==stack-48n || !next || link!==view.getBigUint64(top-48,true) ||
-      link!==guest.base+BigInt(guest.entry+25) || ptr<guest.base || length>4096n ||
-      ptr+length>guest.base+BigInt(guest.image.length)) throw Error('Invalid Win64 call frame');
-  const data=new Uint8Array(view.buffer,Number(ptr-guest.base),Number(length));
-  const value=await invoke(Number(initial),Array.from(data),Number(ptr-guest.base));
-  const [pc,end,exit]=run(next,sp+8n,BigInt(value));
+  const region=new Uint8Array(view.buffer,0x3000,16);
+  let frame=run(0n,stack,0n), value;
+  for (const [expected,offset] of [['RtlFillMemory',50],['RtlComputeCrc32',67]]) {
+    const [target,sp,,rcx,rdx,r8,next,link]=frame;
+    const name=guest.imports[Number(target)-1];
+    if (name!==expected || sp!==stack-48n || !next || link!==view.getBigUint64(top-48,true) ||
+        link!==guest.base+BigInt(guest.entry+offset)) throw Error('Invalid Win64 call frame');
+    const fill=name==='RtlFillMemory';
+    const [ptr,length,arg]=fill ? [rcx,rdx,r8&255n] : [rdx,r8&0xffffffffn,rcx&0xffffffffn];
+    const rva=ptr-guest.base;
+    if (rva<0x3000n || length<=0n || rva+length>0x3010n) throw Error('Invalid Wine buffer');
+    const reply=await invoke({name,rva:Number(rva),size:Number(length),argument:Number(arg),data:Array.from(region)});
+    if (!Number.isInteger(reply.value) || reply.value<0 || reply.value>0xffffffff ||
+        !Array.isArray(reply.data) || reply.data.length!==region.length ||
+        reply.data.some(x=>!Number.isInteger(x)||x<0||x>255)) throw Error('Invalid Wine response');
+    region.set(reply.data);
+    value=reply.value;
+    frame=run(next,sp+8n,BigInt(value));
+  }
+  const [pc,end,exit]=frame;
   if (pc!==stop || end!==stack+8n || exit!==0n) throw Error('Wine call or guest return failed');
   return {exit:Number(exit),crc:value};
 }

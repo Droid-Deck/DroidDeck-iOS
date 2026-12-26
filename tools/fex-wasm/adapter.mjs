@@ -29,7 +29,9 @@ export function lower({version, ops}, win64=false, guest=null) {
   const c = n => '(i64.const '+n+')';
   const u32 = e => '(i64.and '+e+' '+c('0xffffffff')+')';
   const addr = e => guest ? '(call $address '+e+')' : '(i32.wrap_i64 '+e+')';
+  const saved = guest ? [3,5,6,7,12,13,14,15].map(i=>'r'+i) : [];
   if (guest) {
+    for (const r of saved) set(r,'(global.get $saved_'+r+')');
     set('r0','(local.get $rax)');
     set('r4','(local.get $rsp)');
     set('r8',c(0));
@@ -38,7 +40,7 @@ export function lower({version, ops}, win64=false, guest=null) {
     set(win64?'r2':'r1', '(i64.extend_i32_u (local.get $count))');
     set('r4', c(8192));
   }
-  set('r7', c(4096));
+  if (!guest) set('r7', c(4096));
   const blockId = target => {
     const index = blocks.indexOf(target);
     if (index<0) throw Error('Unsupported block target');
@@ -87,6 +89,14 @@ export function lower({version, ops}, win64=false, guest=null) {
         if (!guest || width!==64) fail();
         put(c(guest.base+BigInt(guest.entry)+BigInt(imm(a))));
         break;
+      case 'Bfi': {
+        const bits=BigInt(imm(a)), shift=BigInt(imm(b));
+        if (!bits || shift+bits>BigInt(width)) fail();
+        const mask=((1n<<bits)-1n)<<shift;
+        put('(i64.or (i64.and '+get(d)+' '+c(BigInt.asUintN(64,~mask))+') '+
+            '(i64.and (i64.shl '+get(args[3])+' '+c(shift)+') '+c(mask)+'))');
+        break;
+      }
       case 'Bfe': {
         const mask=(1n<<BigInt(imm(a)))-1n;
         put('(i64.and (i64.shr_u '+get(d)+' '+c(imm(b))+') '+c(mask)+')');
@@ -178,7 +188,7 @@ export function lower({version, ops}, win64=false, guest=null) {
         emit('(br_if $again (i64.eqz (i64.and '+get('nzcv')+' '+c('0x40000000')+'))))');
         break;
       case 'LoadMemTSO':
-        if (guest && a==='GPR' && width===64 && args.slice(2).join()==='%Invalid,i64,SXTX,#0x1') {
+        if (guest && a==='GPR' && width===64 && /^%Invalid,i(8|64),SXTX,#0x1$/.test(args.slice(2).join())) {
           put('(i64.load '+addr(get(b))+')');
           break;
         }
@@ -203,6 +213,7 @@ export function lower({version, ops}, win64=false, guest=null) {
         break;
       case 'ExitFunction':
         if (guest && b==='Call') {
+          for (const r of saved) emit('(global.set $saved_'+r+' '+get(r)+')');
           emit('(return '+[get(a),get('r4'),get('r0'),get('r1'),get('r2'),get('r8'),blockId(args[3]),get(d)].join(' ')+')');
           branches++;
           break;
@@ -216,6 +227,7 @@ export function lower({version, ops}, win64=false, guest=null) {
   if (!returns||!branches) throw Error('Incomplete control flow');
   if (win64) emit('unreachable ) unreachable');
   const signature = guest ? '(import "pe" "memory" (memory 1)) '+
+    saved.map(r=>'(global $saved_'+r+' (mut i64) (i64.const 0))').join(' ')+
     '(func $address (param $va i64) (result i32) (local.set $va (i64.sub (local.get $va) '+c(guest.base)+')) '+
     '(if (i64.gt_u (local.get $va) (i64.const 0xffffffff)) (then unreachable)) (i32.wrap_i64 (local.get $va))) '+
     '(func (export "run") (param $resume i64) (param $rsp i64) (param $rax i64) (result i64 i64 i64 i64 i64 i64 i64 i64)' :
