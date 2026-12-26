@@ -25,6 +25,7 @@ static const uint8_t MODIFIERS[] = {0xA2, 0xA0, 0xA4, 0x5B, 0xA3, 0xA1, 0xA5, 0x
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 enum { PADS = 4 };
+static uint8_t mouse_buttons;
 static bool used, pad[PADS];        // Steam has made a device; and these controllers
 static uint8_t pad_now[PADS][20], keys_now[8];
 
@@ -112,6 +113,19 @@ static void keyboard(const uint8_t *now) {
         if (now[i] >= 4 && now[i] - 4u < sizeof KEYS && !held(was, now[i])) key(KEYS[now[i] - 4], true);
     }
 }
+// Remember only buttons sent to the game. While Steam has focus, allow
+// releases through without forwarding motion, scroll or new presses.
+static void pointer_report(const uint8_t *report, bool focused) {
+    typeof(game_mouse) *mouse = GAME(game_mouse);
+    os_unfair_lock_lock(&lock);
+    uint8_t was = mouse_buttons;
+    uint8_t now = focused ? report[0] : (was & report[0]);
+    mouse_buttons = mouse ? now : 0;
+    os_unfair_lock_unlock(&lock);
+    if (!mouse) return;
+    if (focused) mouse((int8_t)report[1], (int8_t)report[2], (int8_t)report[3], now);
+    else if (was != now) mouse(0, 0, 0, now);
+}
 EX bool SteamInput_Available(void) { return true; }
 EX bool SteamInput_Create(const char *name, const char *maker, const char *serial, uint32_t vendor, uint32_t product, uint32_t kind, const uint8_t *description, uint32_t size) {
     probe_log("steam input: %s", name);
@@ -142,13 +156,15 @@ EX bool SteamInput_Send(const char *name, const uint8_t *report, uint32_t size) 
         typeof(game_pad) *now = GAME(game_pad);
         for (int i = 0; now && i < PADS; i++) if (all || i == slot) now(i);
     } else if (!strcmp(name, "Mouse-1") && size == 4) {
-        typeof(game_mouse) *mouse = GAME(game_mouse);
-        if (mouse && controls_to_game()) mouse((int8_t)report[1], (int8_t)report[2], (int8_t)report[3], report[0]);
+        pointer_report(report, controls_to_game());
     } else if (!strcmp(name, "Keyboard-1") && size == 8 && (controls_to_game() || !memcmp(report, (uint8_t[8]){0}, 8))) keyboard(report);
     return true;
 }
 EX void SteamInput_Destroy(const char *name) {
     probe_log("steam input: %s gone", name);
+    // A layout can disappear without sending a final neutral report.
+    if (!strcmp(name, "Keyboard-1")) keyboard((const uint8_t[8]){0});
+    if (!strcmp(name, "Mouse-1")) pointer_report((const uint8_t[4]){0}, false);
     os_unfair_lock_lock(&lock);
     int n = pad_number(name);
     follow_order();
